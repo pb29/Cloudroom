@@ -1,0 +1,16 @@
+services:
+  cloudroom:
+    build: .
+    image: cloudroom-server:latest
+    container_name: cloudroom
+    restart: unless-stopped
+    ports:
+      - "8008:8080"
+    environment:
+      CLOUDROOM_MAX_ROOM_SIZE: "16"
+      CLOUDROOM_MAX_ROOMS: "2000"
+      CLOUDROOM_MAX_CONNECTIONS: "4000"
+      CLOUDROOM_TRUST_PROXY: "1"
+    volumes:
+      - /volume3/docker/cloudroom/data:/data
+    mem_limit: 1024m

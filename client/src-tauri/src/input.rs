@@ -1,0 +1,523 @@
+#[cfg(not(windows))]
+use rdev::{Button, EventType, Key};
+use serde::Serialize;
+use std::{collections::{HashMap, HashSet}, sync::Mutex};
+#[cfg(not(windows))]
+use std::{sync::Arc, time::{Duration, Instant}};
+use tauri::{AppHandle, Emitter};
+#[cfg(not(windows))]
+use std::sync::mpsc;
+#[cfg(windows)]
+use std::sync::OnceLock;
+
+#[cfg(windows)]
+struct PenDeviceState {
+    preparsed: HashMap<usize, Vec<u32>>,
+    contacts: HashMap<usize, PenContact>,
+    pressed_keys: HashSet<u32>,
+    pressed_mouse: HashSet<u16>,
+    app: AppHandle,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct PenContact {
+    touching: bool,
+    stroke_emitted: bool,
+    position: Option<(u32, u32)>,
+}
+
+#[cfg(windows)]
+static PEN_DEVICE_STATE: OnceLock<Mutex<PenDeviceState>> = OnceLock::new();
+
+#[cfg(windows)]
+pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app: AppHandle) {
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
+
+    let _ = PEN_DEVICE_STATE.set(Mutex::new(PenDeviceState {
+        preparsed: HashMap::new(),
+        contacts: HashMap::new(),
+        pressed_keys: HashSet::new(),
+        pressed_mouse: HashSet::new(),
+        app,
+    }));
+    // Background input is observed with Raw Input; no low-level keyboard hook
+    // runs in the game's input path and no NOLEGACY flag suppresses game input.
+    let devices = [
+        RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // keyboard
+        RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // mouse
+        RAWINPUTDEVICE { usUsagePage: 0x0D, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // digitizer pen
+    ];
+    let registered = unsafe {
+        RegisterRawInputDevices(
+            devices.as_ptr(),
+            devices.len() as u32,
+            std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+        )
+    };
+    if registered == 0 {
+        crate::diagnostic_log(format!(
+            "Windows pen Raw Input registration failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    } else {
+        crate::diagnostic_log("Windows Raw Input registered for keyboard, mouse, and digitizer pen with RIDEV_INPUTSINK");
+    }
+}
+
+#[cfg(windows)]
+pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
+    use windows_sys::Win32::{
+        Devices::HumanInterfaceDevice::{HidP_GetUsages, HidP_GetUsageValue, HidP_Input},
+        UI::Input::{
+            GetRawInputData, GetRawInputDeviceInfoW, RAWINPUT, RIDI_PREPARSEDDATA, RID_INPUT,
+            RIM_TYPEHID,
+        },
+    };
+
+    let Some(state_lock) = PEN_DEVICE_STATE.get() else { return };
+    let mut byte_count = 0u32;
+    let header_size = std::mem::size_of::<windows_sys::Win32::UI::Input::RAWINPUTHEADER>() as u32;
+    let raw_handle = lparam as windows_sys::Win32::UI::Input::HRAWINPUT;
+    let queried = unsafe { GetRawInputData(raw_handle, RID_INPUT, std::ptr::null_mut(), &mut byte_count, header_size) };
+    if queried == u32::MAX || byte_count < header_size {
+        return;
+    }
+    let mut aligned = vec![0usize; (byte_count as usize).div_ceil(std::mem::size_of::<usize>())];
+    let read = unsafe {
+        GetRawInputData(
+            raw_handle,
+            RID_INPUT,
+            aligned.as_mut_ptr().cast(),
+            &mut byte_count,
+            header_size,
+        )
+    };
+    if read == u32::MAX || read < header_size {
+        return;
+    }
+    let raw = unsafe { &*aligned.as_ptr().cast::<RAWINPUT>() };
+    let device_id = raw.header.hDevice as usize;
+    if raw.header.dwType == windows_sys::Win32::UI::Input::RIM_TYPEKEYBOARD {
+        if read < header_size + std::mem::size_of::<windows_sys::Win32::UI::Input::RAWKEYBOARD>() as u32 { return; }
+        let key = unsafe { raw.data.keyboard };
+        if key.VKey == 0xFF { return; } // Windows marks untranslatable scan codes this way.
+        let released = key.Flags & 0x01 != 0; // RI_KEY_BREAK
+        let key_identity = (u32::from(key.MakeCode) << 16)
+            | (u32::from(key.VKey) << 8)
+            | u32::from(key.Flags & 0x06);
+        let (kind, app) = {
+            let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
+            let kind = if released {
+                if !state.pressed_keys.remove(&key_identity) { return; }
+                raw_key_release_kind(key.VKey)
+            } else if state.pressed_keys.insert(key_identity) {
+                raw_key_down_kind(key.VKey)
+            } else {
+                None
+            };
+            (kind, state.app.clone())
+        };
+        if let Some(kind) = kind {
+            let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+        }
+        return;
+    }
+    if raw.header.dwType == windows_sys::Win32::UI::Input::RIM_TYPEMOUSE {
+        if read < header_size + std::mem::size_of::<windows_sys::Win32::UI::Input::RAWMOUSE>() as u32 { return; }
+        let mouse = unsafe { raw.data.mouse };
+        let buttons = unsafe { mouse.Anonymous.Anonymous };
+        let flags = buttons.usButtonFlags;
+        let mut kinds = Vec::with_capacity(4);
+        let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
+        for (button, down_flag, up_flag, hold_kind, release_kind) in [
+            (0u16, 0x0001u16, 0x0002u16, 11u8, 8u8), // left
+            (1, 0x0010, 0x0020, 12, 9), // middle
+            (3, 0x0004, 0x0008, 13, 10), // right
+        ] {
+            if flags & down_flag != 0 && state.pressed_mouse.insert(button) {
+                kinds.push(hold_kind);
+            }
+            if flags & up_flag != 0 && state.pressed_mouse.remove(&button) {
+                kinds.push(release_kind);
+            }
+        }
+        if flags & 0x0040 != 0 { kinds.push(4); } // XBUTTON1/back
+        if flags & 0x0100 != 0 { kinds.push(5); } // XBUTTON2/forward
+        if flags & 0x0400 != 0 || flags & 0x0800 != 0 { kinds.push(2); } // wheel
+        let app = state.app.clone();
+        drop(state);
+        for kind in kinds {
+            let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+        }
+        return;
+    }
+    if raw.header.dwType != RIM_TYPEHID {
+        return;
+    }
+    let hid = unsafe { raw.data.hid };
+    if hid.dwSizeHid == 0 || hid.dwCount == 0 {
+        return;
+    }
+    let mut state = match state_lock.lock() {
+        Ok(state) => state,
+        Err(_) => return,
+    };
+    if !state.preparsed.contains_key(&device_id) {
+        let mut size = 0u32;
+        let queried = unsafe {
+            GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_PREPARSEDDATA, std::ptr::null_mut(), &mut size)
+        };
+        if queried == u32::MAX || size == 0 {
+            return;
+        }
+        let mut preparsed = vec![0u32; (size as usize).div_ceil(std::mem::size_of::<u32>())];
+        let read = unsafe {
+            GetRawInputDeviceInfoW(
+                raw.header.hDevice,
+                RIDI_PREPARSEDDATA,
+                preparsed.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if read == u32::MAX {
+            return;
+        }
+        state.preparsed.insert(device_id, preparsed);
+        crate::diagnostic_log("Windows pen Raw Input device descriptor loaded");
+    }
+    let preparsed = match state.preparsed.get(&device_id) {
+        Some(bytes) => bytes.as_ptr() as isize,
+        None => return,
+    };
+    let report_bytes = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!(hid.bRawData),
+            (hid.dwSizeHid as usize).saturating_mul(hid.dwCount as usize),
+        )
+    };
+    let report_size = hid.dwSizeHid as usize;
+    let mut emitted_kinds = Vec::new();
+    for report in report_bytes.chunks_exact(report_size) {
+        let mut usages = [0u16; 64];
+        let mut usage_count = usages.len() as u32;
+        let usage_status = unsafe {
+            HidP_GetUsages(
+                HidP_Input,
+                0x0D,
+                0,
+                usages.as_mut_ptr(),
+                &mut usage_count,
+                preparsed,
+                report.as_ptr() as *mut u8,
+                report.len() as u32,
+            )
+        };
+        if usage_status != 0 {
+            continue;
+        }
+        // Digitizer usage 0x42 is Tip Switch. In-range (0x32) alone is hover,
+        // so it must not trigger a tap or stroke sound.
+        let touching = usages[..(usage_count as usize).min(usages.len())].contains(&0x42);
+        let read_position = |page: u16, usage: u16| -> Option<u32> {
+            let mut value = 0u32;
+            let status = unsafe {
+                HidP_GetUsageValue(
+                    HidP_Input,
+                    page,
+                    0,
+                    usage,
+                    &mut value,
+                    preparsed,
+                    report.as_ptr() as *const u8,
+                    report.len() as u32,
+                )
+            };
+            (status == 0).then_some(value)
+        };
+        let position = match (read_position(0x0D, 0x30), read_position(0x0D, 0x31)) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => match (read_position(0x01, 0x30), read_position(0x01, 0x31)) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            },
+        };
+        let mut emitted_kind = None;
+        {
+            let contact = state.contacts.entry(device_id).or_default();
+            if touching && !contact.touching {
+                contact.touching = true;
+                contact.stroke_emitted = false;
+                contact.position = position;
+                emitted_kind = Some(32);
+            } else if touching {
+                let moved = position.zip(contact.position).is_some_and(|(current, previous)| current != previous);
+                if moved && !contact.stroke_emitted {
+                    contact.stroke_emitted = true;
+                    emitted_kind = Some(33);
+                }
+                if position.is_some() {
+                    contact.position = position;
+                }
+            } else if contact.touching {
+                contact.touching = false;
+                contact.stroke_emitted = false;
+                contact.position = None;
+            }
+        }
+        if let Some(kind) = emitted_kind {
+            emitted_kinds.push(kind);
+            crate::diagnostic_log(if kind == 32 {
+                "Windows pen tip contact detected (kind 32)"
+            } else {
+                "Windows pen stroke detected (kind 33)"
+            });
+        }
+    }
+    let app = state.app.clone();
+    drop(state);
+    for kind in emitted_kinds {
+        let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+    }
+}
+
+#[cfg(windows)]
+fn raw_key_down_kind(vk: u16) -> Option<u8> {
+    Some(match vk {
+        0x09 => 17, // Tab
+        0x14 => 18, // Caps Lock
+        0x10 | 0xA0 | 0xA1 => 19, // Shift
+        0x11 | 0xA2 | 0xA3 => 20, // Ctrl
+        0x12 | 0xA4 | 0xA5 => 21, // Alt
+        0x0D => 22, // Enter
+        0x1B => 23, // Escape
+        0x20 => 44, // Space
+        0x08 => 45, // Backspace
+        0x5A | 0x58 | 0x43 | 0x56 | 0x42 | 0x4E | 0x4D | 0xBC | 0xBE | 0xBF => 40,
+        0x41 | 0x53 | 0x44 | 0x46 | 0x47 | 0x48 | 0x4A | 0x4B | 0x4C | 0xBA | 0xDE => 41,
+        0x51 | 0x57 | 0x45 | 0x52 | 0x54 | 0x59 | 0x55 | 0x49 | 0x4F | 0x50 | 0xDB | 0xDD => 42,
+        0x30..=0x39 | 0xBB | 0xBD => 43,
+        _ => 49,
+    })
+}
+
+#[cfg(windows)]
+fn raw_key_release_kind(vk: u16) -> Option<u8> {
+    match vk {
+        0x10 | 0xA0 | 0xA1 => Some(46),
+        0x11 | 0xA2 | 0xA3 => Some(47),
+        0x12 | 0xA4 | 0xA5 => Some(48),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InputEvent {
+    kind: u8,
+    velocity: u8,
+}
+
+#[cfg(not(windows))]
+enum HookOutput {
+    Input(InputEvent),
+    Log(String),
+}
+
+#[cfg(windows)]
+pub fn start(_app: AppHandle) {
+    crate::diagnostic_log("Windows low-level keyboard/mouse hook disabled; background Raw Input will handle devices after window setup");
+}
+
+#[cfg(not(windows))]
+pub fn start(app: AppHandle) {
+    crate::diagnostic_log("input hook thread starting");
+    let (output_tx, output_rx) = mpsc::channel::<HookOutput>();
+    let dispatch_app = app.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("cloudroom-input-dispatch".into())
+        .spawn(move || {
+            while let Ok(output) = output_rx.recv() {
+                match output {
+                    HookOutput::Input(input) => {
+                        if let Err(error) = dispatch_app.emit("global-input", input) {
+                            crate::diagnostic_log(format!("failed to emit global-input: {error}"));
+                        }
+                    }
+                    HookOutput::Log(message) => crate::diagnostic_log(message),
+                }
+            }
+        })
+    {
+        crate::diagnostic_log(format!("failed to start input dispatch thread: {error}"));
+        return;
+    }
+    let spawn_result = std::thread::Builder::new()
+        .name("cloudroom-global-input".into())
+        .spawn(move || {
+            let pressed = Arc::new(Mutex::new(HashSet::<String>::new()));
+            let pressed_events = Arc::clone(&pressed);
+            let output_tx = output_tx.clone();
+            let mut callback_started = false;
+            let mut last_logged = HashMap::<String, Instant>::new();
+            let mut mouse_presses = HashSet::<String>::new();
+            let result = rdev::listen(move |event| {
+                let interesting_event = matches!(&event.event_type,
+                    EventType::KeyPress(_) | EventType::KeyRelease(_) |
+                    EventType::ButtonPress(_) | EventType::ButtonRelease(_) | EventType::Wheel { .. });
+                if interesting_event && !callback_started {
+                    callback_started = true;
+                    let _ = output_tx.send(HookOutput::Log("input hook callback is receiving keyboard/mouse events".into()));
+                }
+                match &event.event_type {
+                    EventType::MouseMove { .. } => {}
+                    EventType::ButtonPress(button) => {
+                        if let (Some(_down_kind), Some(hold_kind), Some(_)) =
+                            (mouse_down(*button), mouse_hold(*button), mouse_release(*button))
+                        {
+                            mouse_presses.insert(format!("button:{button:?}"));
+                            let _ = output_tx.send(HookOutput::Input(InputEvent { kind: hold_kind, velocity: 255 }));
+                        }
+                    }
+                    _ => {}
+                }
+                let defer_mouse_down = matches!(&event.event_type, EventType::ButtonPress(button)
+                    if mouse_presses.contains(&format!("button:{button:?}")));
+                if let EventType::ButtonRelease(button) = &event.event_type {
+                    mouse_presses.remove(&format!("button:{button:?}"));
+                }
+                if let Some((kind, down, key_id)) = classify(&event.event_type) {
+                    let should_emit = if let Some(key_id) = key_id {
+                        if let Ok(mut keys) = pressed_events.lock() {
+                            if down { keys.insert(key_id) } else { keys.remove(&key_id) }
+                        } else { false }
+                    } else { true };
+                    if should_emit {
+                        if let Some(kind) = kind.filter(|_| !(defer_mouse_down && down)) {
+                            let label = format!("kind:{kind}");
+                            let now = Instant::now();
+                            if last_logged.get(&label).map_or(true, |last| now.duration_since(*last) >= Duration::from_millis(100)) {
+                                last_logged.insert(label, now);
+                                let _ = output_tx.send(HookOutput::Log(format!("input hook recognized {} as sound kind {kind}", event_class(&event.event_type))));
+                            }
+                            let _ = output_tx.send(HookOutput::Input(InputEvent { kind, velocity: 255 }));
+                        }
+                    }
+                } else if interesting_event {
+                    let event_name = event_class(&event.event_type);
+                    let label = format!("unmapped:{event_name}");
+                    let now = Instant::now();
+                    if last_logged.get(&label).map_or(true, |last| now.duration_since(*last) >= Duration::from_millis(500)) {
+                        last_logged.insert(label, now);
+                        let _ = output_tx.send(HookOutput::Log(format!("input hook has no sound mapping for {event_name}")));
+                    }
+                }
+            });
+            if let Err(error) = result {
+                crate::diagnostic_log(format!("global input hook stopped with error: {error:?}"));
+                let _ = app.emit("global-input-error", format!("{error:?}"));
+            } else {
+                crate::diagnostic_log("global input hook stopped normally");
+            }
+        });
+    if let Err(error) = spawn_result {
+        crate::diagnostic_log(format!("failed to start global input hook thread: {error}"));
+    }
+}
+
+#[cfg(not(windows))]
+fn event_class(event: &EventType) -> &'static str {
+    match event {
+        EventType::KeyPress(_) => "key press",
+        EventType::KeyRelease(_) => "key release",
+        EventType::ButtonPress(_) => "mouse button press",
+        EventType::ButtonRelease(_) => "mouse button release",
+        EventType::Wheel { .. } => "mouse wheel",
+        _ => "other input",
+    }
+}
+
+#[cfg(not(windows))]
+fn classify(event: &EventType) -> Option<(Option<u8>, bool, Option<String>)> {
+    let (kind, down) = match event {
+        EventType::KeyPress(key) => (Some(key_down(*key)?), true),
+        EventType::KeyRelease(key) => (key_up(*key), false),
+        EventType::ButtonPress(button) => (Some(mouse_down(*button)?), true),
+        EventType::ButtonRelease(button) => (mouse_release(*button), false),
+        EventType::Wheel { .. } => return Some((Some(2), true, None)),
+        _ => return None,
+    };
+    let id = match event {
+        EventType::KeyPress(key) | EventType::KeyRelease(key) => Some(format!("key:{key:?}")),
+        EventType::ButtonPress(button) | EventType::ButtonRelease(button) => Some(format!("button:{button:?}")),
+        _ => None,
+    };
+    Some((kind, down, id))
+}
+
+#[cfg(not(windows))]
+fn key_down(key: Key) -> Option<u8> {
+    Some(match key {
+        Key::Tab => 17,
+        Key::CapsLock => 18,
+        Key::ShiftLeft | Key::ShiftRight => 19,
+        Key::ControlLeft | Key::ControlRight => 20,
+        Key::Alt | Key::AltGr => 21,
+        Key::Return => 22,
+        Key::Escape => 23,
+        Key::Space => 44,
+        Key::Backspace => 45,
+        Key::KeyZ | Key::KeyX | Key::KeyC | Key::KeyV | Key::KeyB | Key::KeyN | Key::KeyM
+        | Key::Comma | Key::Dot | Key::Slash => 40,
+        Key::KeyA | Key::KeyS | Key::KeyD | Key::KeyF | Key::KeyG | Key::KeyH | Key::KeyJ
+        | Key::KeyK | Key::KeyL | Key::SemiColon | Key::Quote => 41,
+        Key::KeyQ | Key::KeyW | Key::KeyE | Key::KeyR | Key::KeyT | Key::KeyY | Key::KeyU
+        | Key::KeyI | Key::KeyO | Key::KeyP | Key::LeftBracket | Key::RightBracket => 42,
+        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7
+        | Key::Num8 | Key::Num9 | Key::Num0 | Key::Equal | Key::Minus => 43,
+        // Includes OS keys, arrows, navigation keys, and keys outside the named sound map.
+        _ => 49,
+    })
+}
+
+#[cfg(not(windows))]
+fn key_up(key: Key) -> Option<u8> {
+    match key {
+        Key::ShiftLeft | Key::ShiftRight => Some(46),
+        Key::ControlLeft | Key::ControlRight => Some(47),
+        Key::Alt | Key::AltGr => Some(48),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn mouse_down(button: Button) -> Option<u8> {
+    match button {
+        Button::Left => Some(0),
+        Button::Middle => Some(1),
+        Button::Right => Some(3),
+        Button::Unknown(4) => Some(4),
+        Button::Unknown(5) => Some(5),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn mouse_release(button: Button) -> Option<u8> {
+    match button {
+        Button::Left => Some(8),
+        Button::Middle => Some(9),
+        Button::Right => Some(10),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn mouse_hold(button: Button) -> Option<u8> {
+    match button {
+        Button::Left => Some(11),
+        Button::Middle => Some(12),
+        Button::Right => Some(13),
+        _ => None,
+    }
+}

@@ -1,0 +1,13 @@
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/target
+client
+apps
+src
+words
+tools
+tests
+*.png
+.git

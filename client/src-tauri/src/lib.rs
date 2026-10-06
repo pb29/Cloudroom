@@ -1,0 +1,441 @@
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
+use futures_util::{SinkExt, StreamExt};
+use tauri::{Emitter, Manager, State};
+use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message}, MaybeTlsStream, WebSocketStream};
+
+pub mod protocol;
+mod input;
+static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+type SessionStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type SessionWriter = futures_util::stream::SplitSink<SessionStream, Message>;
+
+#[derive(Default)]
+struct SessionState {
+    writer: tokio::sync::Mutex<Option<SessionWriter>>,
+    generation: AtomicU64,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn constrain_live_resize(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    _subclass_id: usize,
+    _reference_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    if message == 0x00FF { // WM_INPUT
+        unsafe { input::handle_raw_input(lparam); }
+    }
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::{
+                WM_NCDESTROY, WM_SIZING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
+                WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+            },
+        },
+    };
+
+    if message == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(constrain_live_resize), 1) };
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
+    if message != WM_SIZING || lparam == 0 {
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
+
+    const MIN_ASPECT: f64 = 930.0 / 810.0;
+    // Keep the design canvas visible through the settings panel's lower edge
+    // (y=641), including the version label at y=624.
+    const MAX_ASPECT: f64 = 951.0 / 641.0;
+    let rect = unsafe { &mut *(lparam as *mut RECT) };
+    let width = (rect.right - rect.left).max(1) as f64;
+    let height = (rect.bottom - rect.top).max(1) as f64;
+    let ratio = width / height;
+    if (MIN_ASPECT..=MAX_ASPECT).contains(&ratio) {
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
+
+    let edge = wparam as u32;
+    let horizontal_edge = matches!(edge, WMSZ_LEFT | WMSZ_RIGHT);
+    let vertical_edge = matches!(edge, WMSZ_TOP | WMSZ_BOTTOM);
+    let corner = matches!(edge, WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT);
+
+    if horizontal_edge || (corner && ratio < MIN_ASPECT) {
+        let bounded_width = if ratio < MIN_ASPECT {
+            (height * MIN_ASPECT).ceil() as i32
+        } else {
+            (height * MAX_ASPECT).floor() as i32
+        };
+        if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+            rect.left = rect.right - bounded_width;
+        } else {
+            rect.right = rect.left + bounded_width;
+        }
+    } else if vertical_edge || corner {
+        let bounded_height = if ratio < MIN_ASPECT {
+            (width / MIN_ASPECT).floor() as i32
+        } else {
+            (width / MAX_ASPECT).ceil() as i32
+        };
+        if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+            rect.top = rect.bottom - bounded_height;
+        } else {
+            rect.bottom = rect.top + bounded_height;
+        }
+    }
+    1
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Preferences {
+    server_url: String,
+    username: Option<String>,
+    token: Option<String>,
+    is_guest: bool,
+    nickname: String,
+    volume: u8,
+    speaker_device: Option<String>,
+    speaker_device_name: Option<String>,
+    keyboard_volume: u8,
+    mouse_volume: u8,
+    tablet_volume: u8,
+    keyboard_sound: String,
+    mouse_sound: String,
+    tablet_sound: String,
+    listen_self: bool,
+    minimize_to_tray: bool,
+    others_use_my_sounds: bool,
+    spatial_audio: bool,
+    channel_balance: u8,
+    window_width: u32,
+    window_height: u32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            server_url: "https://cr.nanliburusu.com/".into(), username: None, token: None,
+            is_guest: false, nickname: String::new(), volume: 80,
+            speaker_device: None, speaker_device_name: None,
+            keyboard_volume: 100, mouse_volume: 100, tablet_volume: 100,
+            keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
+            listen_self: false, minimize_to_tray: true, others_use_my_sounds: false, spatial_audio: true,
+            channel_balance: 60, window_width: 951, window_height: 692,
+        }
+    }
+}
+
+fn settings_path() -> Result<PathBuf, String> {
+    directories::ProjectDirs::from("", "Cloudroom", "Cloudroom")
+        .map(|dirs| dirs.config_dir().join("settings.json"))
+        .ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
+}
+
+fn diagnostic_log_path() -> Result<PathBuf, String> {
+    directories::ProjectDirs::from("", "Cloudroom", "Cloudroom")
+        .map(|dirs| dirs.data_local_dir().join("cloudroom.log"))
+        .ok_or_else(|| "로그 폴더를 찾지 못했습니다.".to_owned())
+}
+
+pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
+    let Ok(path) = diagnostic_log_path() else { return; };
+    let Some(parent) = path.parent() else { return; };
+    let Ok(_guard) = DIAGNOSTIC_LOG_LOCK.lock() else { return; };
+    if fs::create_dir_all(parent).is_err() { return; }
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 2 * 1024 * 1024) {
+        let previous = parent.join("cloudroom.previous.log");
+        let _ = fs::remove_file(&previous);
+        let _ = fs::rename(&path, previous);
+    }
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{timestamp} {}", message.as_ref());
+    }
+}
+
+#[tauri::command]
+fn write_diagnostic_log(message: String) {
+    diagnostic_log(message);
+}
+
+#[tauri::command]
+fn get_diagnostic_log_path() -> Result<String, String> {
+    diagnostic_log_path().map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn load_settings() -> Preferences {
+    settings_path().ok().and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_settings(settings: Preferences) -> Result<(), String> {
+    let path = settings_path()?;
+    let parent = path.parent().ok_or_else(|| "설정 폴더 경로가 올바르지 않습니다.".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn api_request(
+    server_url: String,
+    method: String,
+    path: String,
+    token: Option<String>,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let address = server_url.trim();
+    let address = if address.contains("://") {
+        address.to_owned()
+    } else if address.starts_with("localhost") || address.starts_with("127.0.0.1") || address.starts_with("[::1]") {
+        format!("http://{address}")
+    } else {
+        format!("https://{address}")
+    };
+    let mut base = reqwest::Url::parse(&address).map_err(|_| "invalid_server_url".to_owned())?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err("invalid_server_url".into());
+    }
+    if !base.path().ends_with('/') {
+        base.set_path(&format!("{}/", base.path()));
+    }
+    if !path.starts_with("api/") {
+        return Err("invalid_api_path".into());
+    }
+    let url = base.join(&path).map_err(|_| "invalid_api_path".to_owned())?;
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "invalid_method".to_owned())?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let mut request = client.request(method, url);
+    if let Some(token) = token.filter(|value| !value.is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND && path == "api/client-version" {
+        return Ok(serde_json::Value::Null);
+    }
+    let value = response.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(value.get("error").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| format!("http_{}", status.as_u16())));
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+async fn connect_session(
+    app: tauri::AppHandle,
+    session: State<'_, SessionState>,
+    server_url: String,
+    nickname: String,
+    token: Option<String>,
+    key_sound: String,
+    mouse_sound: String,
+    pen_sound: String,
+    create: bool,
+    code: Option<String>,
+) -> Result<String, String> {
+    if let Some(mut previous) = session.writer.lock().await.take() {
+        let _ = previous.send(Message::Close(None)).await;
+    }
+    let mut address = reqwest::Url::parse(&if server_url.contains("://") { server_url.clone() } else { format!("https://{server_url}") })
+        .map_err(|_| "invalid_server_url".to_owned())?;
+    let socket_scheme = match address.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        _ => return Err("invalid_server_url".into()),
+    };
+    address.set_scheme(socket_scheme).map_err(|_| "invalid_server_url".to_owned())?;
+    let base_path = address.path().trim_end_matches('/');
+    address.set_path(&format!("{base_path}/ws"));
+    address.set_query(None);
+    address.query_pairs_mut().append_pair("nick", &nickname);
+
+    let mut request = address.as_str().into_client_request().map_err(|e| e.to_string())?;
+    if let Some(token) = token.filter(|value| !value.is_empty()) {
+        let value = format!("Bearer {token}");
+        request.headers_mut().insert(AUTHORIZATION, value.parse().map_err(|_| "invalid_token".to_owned())?);
+    }
+
+    let (stream, response) = tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async(request))
+        .await.map_err(|_| "websocket_timeout".to_owned())?
+        .map_err(|e| match e {
+            tokio_tungstenite::tungstenite::Error::Http(response) => format!("websocket_http_{}", response.status().as_u16()),
+            other => format!("websocket_connect: {other}"),
+        })?;
+    let (mut writer, mut reader) = stream.split();
+    let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound}).to_string();
+    writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
+    let control = if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
+    writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
+    let initial_message = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            match reader.next().await {
+                Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
+                Some(Ok(Message::Close(frame))) => {
+                    let reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
+                    return Err(format!("websocket_closed_before_join: {reason}"));
+                }
+                Some(Err(error)) => return Err(format!("websocket_receive: {error}")),
+                None => return Err("websocket_closed_before_join".to_owned()),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| "websocket_join_timeout".to_owned())??;
+    let generation = session.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    *session.writer.lock().await = Some(writer);
+
+    let app_for_reader = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut close_reason = "closed".to_owned();
+        while let Some(frame) = reader.next().await {
+            if app_for_reader.state::<SessionState>().generation.load(Ordering::Relaxed) != generation { break; }
+            match frame {
+                Ok(Message::Text(text)) => { let _ = app_for_reader.emit("session-message", serde_json::json!({"text":text.to_string()})); }
+                Ok(Message::Binary(data)) => { let _ = app_for_reader.emit("session-binary", data.to_vec()); }
+                Ok(Message::Close(frame)) => {
+                    close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
+                    break;
+                }
+                Err(error) => {
+                    close_reason = format!("{error}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let state = app_for_reader.state::<SessionState>();
+        if state.generation.load(Ordering::Relaxed) == generation {
+            let _ = app_for_reader.emit("session-closed", close_reason);
+            *state.writer.lock().await = None;
+        }
+    });
+    let _ = response;
+    Ok(initial_message)
+}
+
+#[tauri::command]
+async fn send_session_text(session: State<'_, SessionState>, text: String) -> Result<(), String> {
+    let mut guard = session.writer.lock().await;
+    let writer = guard.as_mut().ok_or_else(|| "session_not_connected".to_owned())?;
+    writer.send(Message::Text(text.into())).await.map_err(|e| format!("websocket_send: {e}"))
+}
+
+#[tauri::command]
+async fn send_session_binary(session: State<'_, SessionState>, data: Vec<u8>) -> Result<(), String> {
+    let mut guard = session.writer.lock().await;
+    let writer = guard.as_mut().ok_or_else(|| "session_not_connected".to_owned())?;
+    writer.send(Message::Binary(data.into())).await.map_err(|e| format!("websocket_send: {e}"))
+}
+
+#[tauri::command]
+async fn disconnect_session(session: State<'_, SessionState>) -> Result<(), String> {
+    if let Some(mut writer) = session.writer.lock().await.take() {
+        writer.send(Message::Close(None)).await.map_err(|e| format!("websocket_send: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_minimize_to_tray(enabled: bool) {
+    MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .manage(SessionState::default())
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .setup(|app| {
+            diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
+            input::start(app.handle().clone());
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(hwnd) = window.hwnd() {
+                    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+                    let _ = unsafe {
+                        SetWindowSubclass(
+                            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                            Some(constrain_live_resize),
+                            1,
+                            0,
+                        )
+                    };
+                    unsafe {
+                        input::register_raw_input(
+                            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                            app.handle().clone(),
+                        );
+                    }
+                }
+            }
+            let open = tauri::menu::MenuItem::with_id(app, "open", "열기", true, None::<&str>)?;
+            let exit = tauri::menu::MenuItem::with_id(app, "exit", "종료", true, None::<&str>)?;
+            let menu = tauri::menu::Menu::with_items(app, &[&open, &exit])?;
+            let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../assets/cloudroom-icon.png")));
+            let mut reader = decoder.read_info()?;
+            let buffer_size = reader.output_buffer_size().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "icon PNG is too large"))?;
+            let mut rgba = vec![0; buffer_size];
+            let frame = reader.next_frame(&mut rgba)?;
+            if frame.color_type != png::ColorType::Rgba {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "tray icon must be RGBA PNG").into());
+            }
+            rgba.truncate(frame.buffer_size());
+            let icon = tauri::image::Image::new_owned(rgba, frame.width, frame.height);
+            tauri::tray::TrayIconBuilder::new()
+                .icon(icon)
+                .tooltip("Cloudroom")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "exit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("Cloudroom을 시작하지 못했습니다.");
+}
