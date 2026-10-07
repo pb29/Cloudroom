@@ -6,8 +6,11 @@ use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::A
 
 pub mod protocol;
 mod input;
+mod updater;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
+static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
+const LOG_LIMIT_BYTES: u64 = 256 * 1024;
 
 type SessionStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type SessionWriter = futures_util::stream::SplitSink<SessionStream, Message>;
@@ -116,6 +119,7 @@ struct Preferences {
     channel_balance: u8,
     window_width: u32,
     window_height: u32,
+    log_enabled: bool,
 }
 
 impl Default for Preferences {
@@ -127,7 +131,7 @@ impl Default for Preferences {
             keyboard_volume: 100, mouse_volume: 100, tablet_volume: 100,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
             listen_self: false, minimize_to_tray: true, others_use_my_sounds: false, spatial_audio: true,
-            channel_balance: 60, window_width: 951, window_height: 692,
+            channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false,
         }
     }
 }
@@ -138,26 +142,70 @@ fn settings_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
 }
 
-fn diagnostic_log_path() -> Result<PathBuf, String> {
-    directories::ProjectDirs::from("", "Cloudroom", "Cloudroom")
-        .map(|dirs| dirs.data_local_dir().join("cloudroom.log"))
+fn log_directory() -> Result<PathBuf, String> {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().join("Cloudroom").join("logs"))
         .ok_or_else(|| "로그 폴더를 찾지 못했습니다.".to_owned())
 }
 
+fn diagnostic_log_path() -> Result<PathBuf, String> {
+    log_directory().map(|directory| directory.join("cloudroom.log"))
+}
+
 pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
+    if !LOGGING_ENABLED.load(Ordering::Relaxed) { return; }
     let Ok(path) = diagnostic_log_path() else { return; };
     let Some(parent) = path.parent() else { return; };
     let Ok(_guard) = DIAGNOSTIC_LOG_LOCK.lock() else { return; };
+    if !LOGGING_ENABLED.load(Ordering::Relaxed) { return; }
     if fs::create_dir_all(parent).is_err() { return; }
-    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 2 * 1024 * 1024) {
-        let previous = parent.join("cloudroom.previous.log");
-        let _ = fs::remove_file(&previous);
-        let _ = fs::rename(&path, previous);
-    }
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{timestamp} {}", message.as_ref());
+    let text: String = message.as_ref().chars().take(4096).collect();
+    let line = format!("{timestamp} {text}\n");
+    let current = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+    if current + line.len() as u64 > LOG_LIMIT_BYTES {
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let from = bytes.len().saturating_sub((LOG_LIMIT_BYTES / 2) as usize);
+                let start = bytes[from..].iter().position(|byte| *byte == b'\n').map(|index| from + index + 1).unwrap_or(bytes.len());
+                let _ = fs::write(&path, &bytes[start..]);
+            }
+            Err(_) => { let _ = fs::remove_file(&path); }
+        }
     }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+#[tauri::command]
+fn set_logging(enabled: bool) {
+    let Ok(_guard) = DIAGNOSTIC_LOG_LOCK.lock() else { return; };
+    LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        if let Ok(path) = diagnostic_log_path() { let _ = fs::remove_file(path); }
+    }
+}
+
+#[tauri::command]
+fn open_log_folder() -> Result<(), String> {
+    let directory = log_directory()?;
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(&directory).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ping_server(server_url: String) -> bool {
+    let Ok(base) = updater::base_url(&server_url) else { return false; };
+    let Ok(url) = base.join("health") else { return false; };
+    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() else { return false; };
+    client.get(url).send().await.is_ok_and(|response| response.status().is_success())
 }
 
 #[tauri::command]
@@ -350,12 +398,46 @@ async fn disconnect_session(session: State<'_, SessionState>) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+#[tauri::command]
+async fn check_update(server_url: String) -> Result<Option<updater::UpdateInfo>, String> {
+    updater::check(&server_url, env!("CARGO_PKG_VERSION")).await
+}
+
+#[tauri::command]
+async fn apply_update(app: tauri::AppHandle, info: updater::UpdateInfo) -> Result<(), String> {
+    let staging = updater::staging_path(&info.url)?;
+    let emitter = app.clone();
+    let downloaded = updater::download(&info, &staging, move |received, total| {
+        let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
+    })
+    .await;
+    if let Err(error) = downloaded {
+        let _ = fs::remove_file(&staging);
+        diagnostic_log(format!("update download failed: {error}"));
+        return Err(error);
+    }
+    if let Err(error) = updater::run_installer(&staging) {
+        diagnostic_log(format!("update installer failed: {error}"));
+        return Err(error);
+    }
+    diagnostic_log(format!("update installer started: {}", info.version));
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 fn set_minimize_to_tray(enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::startup_housekeeping();
+    LOGGING_ENABLED.store(load_settings().log_enabled, Ordering::Relaxed);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -364,7 +446,7 @@ pub fn run() {
             }
         }))
         .manage(SessionState::default())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, open_log_folder, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
         .setup(|app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

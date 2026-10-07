@@ -179,6 +179,7 @@ async fn main() {
         .route("/api/me", get(me))
         .route("/api/nickname", put(set_nickname))
         .route("/api/client-version", get(client_version))
+        .route("/api/version", get(client_version))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
         .layer(DefaultBodyLimit::max(4096))

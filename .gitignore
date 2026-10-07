@@ -9,3 +9,6 @@ target/
 .env.local
 .DS_Store
 Thumbs.db
+client/release/
+/cloudroom*.lnk
+/release.lnk

@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "directories",
  "futures-util",
@@ -586,6 +586,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
@@ -596,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom-server"
-version = "0.1.0"
+version = "0.0.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
