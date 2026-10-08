@@ -7,6 +7,12 @@ document.addEventListener("contextmenu", event => event.preventDefault());
 
 const W = 951;
 const H = 692;
+const emojiUrls = import.meta.glob("../assets/emoji/*.svg", { eager: true, query: "?url", import: "default" });
+const DEFAULT_EMOJI = "1f4a7";
+const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지. 이모지 피커에서는 고를 수 없다.
+const emojiIds = Object.keys(emojiUrls).map(path => path.split("/").pop().replace(/\.svg$/, "")).filter(id => id !== "1f4a4" && id !== MUTED_EMOJI).sort();
+function emojiSrc(id) { return emojiUrls[`../assets/emoji/${id}.svg`] || emojiUrls[`../assets/emoji/${DEFAULT_EMOJI}.svg`] || ""; }
+function emojiImg(id) { return `<img class="emoji" src="${emojiSrc(id)}" alt="" draggable="false">`; }
 const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager: true, query: "?url", import: "default" });
 const soundPackManifests = import.meta.glob("../resources/sounds/**/pack.json", { eager: true, import: "default" });
 
@@ -42,14 +48,24 @@ function defaultSoundPack(category) {
   const firstWithAudio = packs.find(pack => soundPackHasAudio(category, pack.id));
   return firstWithAudio?.id || packs[0]?.id || "";
 }
+// 설정을 바꾸지 않았을 때의 기본값. (토글은 따로 적어두지 않은 항목은 모두 꺼짐)
+const defaultSoundSettings = () => ({
+  volume: 80, keyboardVolume: 50, mouseVolume: 80, tabletVolume: 80,
+  speakerDevice: null, speakerDeviceName: null,
+  keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
+  listenSelf: false, othersUseMySounds: false, spatialAudio: false, channelBalance: 50,
+});
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
-  nickname: "", volume: 80, speakerDevice: null, speakerDeviceName: null, keyboardVolume: 100,
-  mouseVolume: 100, tabletVolume: 100, keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-  listenSelf: false, minimizeToTray: true,
-  othersUseMySounds: false, spatialAudio: true, channelBalance: 60, logEnabled: false,
+  nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
+  minimizeToTray: true, idleMinutes: 30, logEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
+// 가상 서라운드/채널 밸런스("효과")는 미완성 기능이라 UI에서 숨긴다. 완성되면 true로 바꾸면 된다.
+const SHOW_EFFECTS = false;
+const SHOW_TABLET = false;
+// 설정 화면 스크롤 영역 아래쪽 여백(위쪽 첫 제목 여백과 동일)
+const SETTINGS_BOTTOM_PAD = 25;
 const cloudPath = "M388.527 317.44H101.915C54.679 317.44 16.386 279.073 16.386 231.744c0-42.356 30.678-77.512 70.979-84.436-.747-4.387-1.158-8.888-1.158-13.489 0-44 35.6-79.669 79.513-79.669 14.343 0 27.786 3.824 39.404 10.482C226.646 30.651 264.524 8.095 307.663 8.095c63.092 0 114.932 48.241 120.801 109.916 37.233 15.702 63.375 52.597 63.375 95.613 0 57.208-46.238 103.593-103.312 103.69Z";
 const backgroundCanvas = document.createElement("canvas");
 backgroundCanvas.id = "sky";
@@ -75,9 +91,37 @@ let roomAckTimer;
 let sessionMembers = [];
 let mySlot = -1;
 let sessionIntent = "create";
+let roomPublic = false;
+let roomChat = false; // 채팅은 호스트가 한 번 켜면 구름이 닫힐 때까지 끌 수 없다.
+let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은 메시지만 가진다.
+let chatDialogOpen = false;
+let chatDraft = "";
+const CHAT_LOG_MAX = 300;
+let roomHost = -1;
+let optionsOpen = false;
+let leaveDialogOpen = false;
+let emojiPickerOpen = false;
+let promptFromSettings = false;
+let lockTimer = null;
+let profileData = null;
+let profileTimer;
+const sessionVolumes = new Map();
+const sessionMuted = new Set(); // 계정이 없는 사용자는 이 세션에서만 음소거한다.
+let noticeAnchor = null; // 홈 화면에서 알림을 띄울 버튼: "find" | "join" | null(창 맨 위)
+let noticeTimer;
+let lastLocalInput = Date.now();
+let sleeping = false;
+let offlineRemaining = 30;
+let offlineBusy = false;
+const IDLE_CHOICES = [[15, "15분"], [30, "30분"], [60, "1시간"]];
+const sleepAfterMs = () => (IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30) * 60 * 1000;
+const SLEEP_EMOJI = "1f4a4";
+let settingsScrollReset = false;
+let copyTipTimer;
 let lastInputSent = 0;
 let globalInputUnlisten = null;
 let audioContext = null;
+let nativeAudio = false;
 let audioBuffers = new Map();
 let audioDevices = [];
 let offlineTimer = null;
@@ -98,33 +142,65 @@ function diagnosticLog(message, key = message, intervalMs = 0) {
   void invoke("write_diagnostic_log", { message }).catch(error => console.warn("Cloudroom 로그 기록 실패", error));
 }
 
-function paintBackgroundOnce() {
-  const ctx = backgroundCanvas.getContext("2d", { alpha: false });
-  ctx.fillStyle = "#b1dafd";
-  ctx.fillRect(0, 0, W, H);
-  const path = new Path2D(cloudPath);
-  const draw = (x, y, scale, alpha, sigma) => {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(scale, scale);
-    ctx.shadowColor = `rgba(79, 123, 153, ${alpha})`;
-    ctx.shadowBlur = sigma * 3;
-    ctx.shadowOffsetY = 6;
-    ctx.fillStyle = "#f3f9ff";
-    ctx.fill(path);
-    ctx.shadowColor = "transparent";
-    ctx.shadowBlur = 0;
-    const shade = ctx.createLinearGradient(0, 8, 0, 318);
-    shade.addColorStop(0, "#ffffff");
-    shade.addColorStop(1, "#eff8ff");
-    ctx.fillStyle = shade;
-    ctx.fill(path);
-    ctx.restore();
-  };
-  draw(-66.0667, 130.9, 1, 0.06, 3.742);
-  draw(306.33, 295.56, 1.3906, 0.09, 6);
+const cloudPathObject = new Path2D(cloudPath);
+function drawCloud(ctx, x, y, scale, alpha, sigma) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.shadowColor = `rgba(79, 123, 153, ${alpha})`;
+  ctx.shadowBlur = sigma * 3;
+  ctx.shadowOffsetY = 6;
+  ctx.fillStyle = "#f3f9ff";
+  ctx.fill(cloudPathObject);
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+  const shade = ctx.createLinearGradient(0, 8, 0, 318);
+  shade.addColorStop(0, "#ffffff");
+  shade.addColorStop(1, "#eff8ff");
+  ctx.fillStyle = shade;
+  ctx.fill(cloudPathObject);
+  ctx.restore();
 }
-paintBackgroundOnce();
+
+// 배경(하늘) 색은 테마의 --sky 변수를 따른다.
+function skyColor() {
+  return getComputedStyle(document.documentElement).getPropertyValue("--sky").trim() || "#66ccff";
+}
+
+function paintSky(canvas, firstCloudY) {
+  const ctx = canvas.getContext("2d", { alpha: false });
+  ctx.fillStyle = skyColor();
+  ctx.fillRect(0, 0, W, H);
+  if (firstCloudY !== null) drawCloud(ctx, -66.0667, firstCloudY, 1, 0.06, 3.742);
+  drawCloud(ctx, 306.33, 295.56, 1.3906, 0.09, 6);
+}
+paintSky(backgroundCanvas, 130.9);
+
+const HOME_CLOUD_Y = 100.9;
+const homeBackgroundCanvas = document.createElement("canvas");
+homeBackgroundCanvas.id = "sky";
+homeBackgroundCanvas.width = W;
+homeBackgroundCanvas.height = H;
+paintSky(homeBackgroundCanvas, null);
+
+const CLOUD_ART_LEFT = -80;
+const CLOUD_ART_TOP = 70;
+const cloudArtCanvas = document.createElement("canvas");
+cloudArtCanvas.width = 600;
+cloudArtCanvas.height = 420;
+drawCloud(cloudArtCanvas.getContext("2d"), -66.0667 - CLOUD_ART_LEFT, HOME_CLOUD_Y - CLOUD_ART_TOP, 1, 0.06, 3.742);
+
+function applyTheme() {
+  document.documentElement.dataset.theme = settings.theme === "pastel" ? "pastel" : "cloudroom";
+  paintSky(backgroundCanvas, 130.9);
+  paintSky(homeBackgroundCanvas, null);
+}
+
+function displayName() {
+  const nickname = settings.nickname?.trim();
+  if (nickname) return nickname;
+  return settings.handle ? `@${settings.handle}` : "게스트";
+}
 
 function resizeStage() {
   const scale = Math.max(window.innerWidth / W, window.innerHeight / H);
@@ -133,6 +209,10 @@ function resizeStage() {
 window.addEventListener("resize", resizeStage);
 
 function render() {
+  if (!settingsOpen) emojiPickerOpen = false;
+  const keepScroll = settingsOpen && !settingsScrollReset ? (document.querySelector(".settings-content")?.scrollTop || 0) : 0;
+  settingsScrollReset = false;
+  const refocusChat = document.activeElement?.id === "chat-input" && !chatDialogOpen && !leaveDialogOpen && !profileData && !settingsOpen;
   const app = document.querySelector("#app");
   app.innerHTML = `<div id="stage" style="--scale:1">
     <div class="sky-holder"></div>
@@ -140,32 +220,47 @@ function render() {
     ${settingsOpen ? settingsMarkup() : ""}
   </div>
   ${updatePopupMarkup()}
-  ${view === "prompt" ? "" : `<button class="droplet" id="options" aria-label="설정"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : ""}</button>`}
+  ${view === "session" && !settingsOpen ? sessionControlsMarkup() : ""}
+  ${view === "prompt" || view === "offline" ? "" : `<button class="droplet" id="options" aria-label="설정"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : ""}</button>`}
   ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">소리에서 변경한 값을 초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
-  ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : "별명을 바꾸려면 구름에서 나가야 해요. 나갈까요?"}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
+  ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 내려가야 해요." : "별명을 수정하려면 구름에서 내려가야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
+  ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
+  ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
+  ${view === "session" && profileData ? profileDialogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
+  if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; }
   const stage = document.querySelector("#stage");
-  stage.querySelector(".sky-holder").append(backgroundCanvas);
+  stage.querySelector(".sky-holder").append(view === "home" ? homeBackgroundCanvas : backgroundCanvas);
+  document.querySelector(".cloud-art")?.append(cloudArtCanvas);
   resizeStage();
   document.querySelector("#options")?.addEventListener("click", () => { settingsOpen = !settingsOpen; render(); });
   bindUpdatePopup();
+  bindLeaveDialog();
+  bindChatDialog();
+  bindProfileDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
-  if (settingsOpen) bindSettings();
+  if (refocusChat) document.querySelector("#chat-input")?.focus();
+  if (settingsOpen) { bindSettings(); if (keepScroll) document.querySelector(".settings-content").scrollTop = keepScroll; }
 }
 
 function homeMarkup() {
   const hour = new Date().getHours();
   const hello = hour >= 5 && hour < 12 ? "좋은 아침이에요" : hour < 18 && hour >= 12 ? "좋은 오후예요" : hour < 22 && hour >= 18 ? "좋은 저녁이에요" : "좋은 밤이에요";
-  const nickname = settings.nickname?.trim() || "게스트";
+  const nickname = displayName();
   return `<div class="greeting"><span>${hello}</span><span>${escapeHtml(nickname)} 님!</span></div>
-    <button class="create-cloud" id="create-room" aria-label="구름 만들기"><svg viewBox="0 0 496 330" aria-hidden="true"><path d="${cloudPath}"/></svg><span>구름 만들기</span></button>
-    <div class="code-entry"><input id="room-code" maxlength="6" autocomplete="off" placeholder="코드 입력" aria-label="코드 입력"><button id="join-room" class="enter-button" aria-label="참가"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 22h23M23 11l11 11-11 11"/></svg></button></div>`;
+    <button class="create-cloud" id="create-room" aria-label="구름 띄우기"><span class="cloud-art"></span><span class="create-label">구름 띄우기</span><span class="cloud-hit" style="clip-path:path('${cloudPath}')"></span></button>
+    <div class="find-title">구름 찾기</div>
+    <div class="code-entry"><input id="room-code" maxlength="6" autocomplete="off" placeholder="코드 입력" aria-label="코드 입력"><button id="join-room" class="enter-button" aria-label="참가"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 22h23M23 11l11 11-11 11"/></svg></button></div>
+    <button class="search-button" id="find-room" aria-label="공개된 구름 찾기"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="19" cy="19" r="11"/><path d="M27.5 27.5 37 37"/></svg><span class="tip">공개된 구름 찾기</span></button>`;
 }
 
 function offlineMarkup() {
-  return `<div class="offline-message" role="status">서버에 연결할 수 없어요.</div>`;
+  return `<svg class="offline-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="offline-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eff8ff"/></linearGradient><filter id="offline-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#4f7b99" flood-opacity=".12"/></filter></defs><rect class="sky-rect" width="951" height="692"/><path d="${cloudPath}" transform="translate(120.8 117.8) scale(1.4)" fill="url(#offline-fill)" filter="url(#offline-shadow)"/></svg>
+    <div class="offline-message" role="status" id="offline-text">${offlineText()}</div>`;
 }
+
+function offlineText() { return `서버에 연결할 수 없습니다.\n연결 재시도 중 (${offlineRemaining}초)`; }
 
 function promptMarkup() {
   const p = promptState;
@@ -173,26 +268,50 @@ function promptMarkup() {
     <div class="setup-card">
       ${p.heading ? `<h1>${escapeHtml(p.heading)}</h1>` : ""}
       ${p.label ? `<label for="setup-input">${escapeHtml(p.label)}</label>` : ""}
-      <div class="setup-input-wrap"><input id="setup-input" type="${p.password ? "password" : "text"}" maxlength="${p.maxLength}" value="${escapeHtml(p.value)}" placeholder="${escapeHtml(p.placeholder)}" autocomplete="${p.password ? "new-password" : "off"}">${p.password ? `<button type="button" id="setup-eye" class="setup-eye" aria-label="비밀번호 보기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>` : ""}<button id="setup-submit" aria-label="다음" class="setup-submit ${p.valid ? "active" : ""}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 22h23M23 11l11 11-11 11"/></svg></button></div>
-      <p class="setup-hint ${p.error ? "error" : ""}">${escapeHtml(p.error || p.hint)}</p>
-      ${p.extra || p.cancelable ? `<div class="setup-actions">${p.cancelable ? '<button class="setup-extra" id="setup-back">← 돌아가기</button>' : ""}${p.extra ? `<button class="setup-extra" id="setup-extra">${escapeHtml(p.extra)}</button>` : ""}</div>` : ""}
+      <div class="setup-input-wrap${p.prefix ? " has-prefix" : ""}">${p.prefix ? `<span class="setup-prefix">${p.prefix}</span>` : ""}<input id="setup-input"${isLocked() ? " disabled" : ""} type="${p.password ? "password" : "text"}" maxlength="${p.maxLength}" value="${escapeHtml(p.value)}" placeholder="${escapeHtml(p.placeholder)}" autocomplete="${p.password ? "new-password" : "off"}">${p.password ? `<button type="button" id="setup-eye" class="setup-eye" aria-label="비밀번호 보기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>` : ""}<button id="setup-submit" aria-label="다음"${isLocked() ? " disabled" : ""} class="setup-submit ${p.valid && !isLocked() ? "active" : ""}"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 22h23M23 11l11 11-11 11"/></svg></button></div>
+      <p class="setup-hint ${p.error || isLocked() ? "error" : ""}">${escapeHtml(isLocked() ? lockHint() : (p.error || p.hint))}</p>
+      ${p.extra || p.cancelable ? `<div class="setup-actions">${p.cancelable ? '<button class="setup-extra" id="setup-back">← 돌아가기</button>' : ""}${p.extra ? `<span class="setup-right"><button class="setup-extra" id="setup-extra">${escapeHtml(p.extra)}</button>${p.extra2 ? `<button class="setup-extra primary" id="setup-extra2">${escapeHtml(p.extra2)}</button>` : ""}</span>` : ""}</div>` : ""}
       ${p.link ? `<button class="setup-link" id="setup-link">${escapeHtml(p.link)}</button>` : ""}
     </div>
   </section>`;
 }
 
 const promptDefinitions = {
-  username: { heading: "", label: "사용자명", placeholder: "사용자명 입력", hint: "3~32자, 영문, 숫자, 밑줄, 마침표만 사용할 수 있습니다.", maxLength: 32, link: "계정을 만들고 싶지 않아요." },
-  password: { heading: "계정 생성", label: "비밀번호", placeholder: "비밀번호 입력", hint: "8자 이상 입력해주세요. 다른 사이트에서 사용하지 않는 비밀번호를 사용해주세요.", maxLength: 128, password: true, link: "← 사용자명 다시 입력" },
-  passwordConfirm: { heading: "비밀번호 확인", label: "비밀번호", placeholder: "비밀번호 재입력", hint: "입력한 비밀번호를 한 번 더 입력해주세요.", maxLength: 128, password: true, link: "← 처음부터 다시" },
-  login: { heading: "로그인", label: "비밀번호", placeholder: "비밀번호 입력", hint: "계정 비밀번호를 입력해주세요.", maxLength: 128, password: true, link: "← 사용자명 다시 입력" },
+  username: { heading: "", label: "ID", placeholder: "ID 입력", hint: "3~32자, 영문, 숫자, 밑줄, 마침표만 사용할 수 있습니다.", maxLength: 32, link: "계정을 만들고 싶지 않아요." },
+  password: { heading: "계정 생성", label: "비밀번호", placeholder: "비밀번호 입력", hint: "8~32자, 영문과 숫자를 포함해야 하며 특수문자도 사용할 수 있습니다.", maxLength: 32, password: true, link: "← ID 다시 입력" },
+  passwordConfirm: { heading: "비밀번호 확인", label: "비밀번호", placeholder: "비밀번호 재입력", hint: "입력한 비밀번호를 한 번 더 입력해주세요.", maxLength: 32, password: true, link: "← 처음부터 다시" },
+  login: { heading: "로그인", label: "비밀번호", placeholder: "비밀번호 입력", hint: "계정 비밀번호를 입력해주세요.", maxLength: 128, password: true, link: "← ID 다시 입력" },
+  handle: { heading: "사용자명 설정", label: "사용자명", placeholder: "사용자명 입력", hint: "3~16자, 영문, 숫자, 밑줄, 마침표만 사용할 수 있습니다.", maxLength: 16, prefix: "@" },
   nickname: { heading: "별명 설정", label: "별명", placeholder: "별명 입력", hint: "별명은 중복 설정 가능합니다.", maxLength: 512, extra: "무작위 설정" },
 };
 
+function isLocked() { return !!promptState?.lockUntil && promptState.lockUntil > Date.now(); }
+function lockHint() {
+  const seconds = Math.max(1, Math.ceil((promptState.lockUntil - Date.now()) / 1000));
+  const label = seconds >= 3600 ? "1시간" : `${Math.ceil(seconds / 60)}분`;
+  return `비밀번호를 너무 많이 틀렸습니다. ${label} 뒤 다시 시도해주세요.`;
+}
+function startLockTimer() {
+  clearInterval(lockTimer);
+  lockTimer = setInterval(() => {
+    if (view !== "prompt" || !promptState?.lockUntil) { clearInterval(lockTimer); lockTimer = null; return; }
+    if (!isLocked()) {
+      clearInterval(lockTimer); lockTimer = null;
+      promptState.lockUntil = 0; promptState.error = "";
+      render(); document.querySelector("#setup-input")?.focus();
+      return;
+    }
+    const hint = document.querySelector(".setup-hint");
+    if (hint) hint.textContent = lockHint();
+  }, 1000);
+}
+
 function showPrompt(step, value = "", error = "", cancelable = false) {
+  clearInterval(lockTimer); lockTimer = null;
+  promptFromSettings = false;
   const def = promptDefinitions[step];
   settingsOpen = false;
-  promptState = { step, ...def, value, error, cancelable, valid: promptValid(step, value) };
+  promptState = { step, ...def, extra2: step === "nickname" && settings.handle ? "사용자명 사용" : "", value, error, cancelable, valid: promptValid(step, value) };
   view = "prompt";
   render();
   document.querySelector("#setup-input")?.focus();
@@ -200,14 +319,24 @@ function showPrompt(step, value = "", error = "", cancelable = false) {
 
 function promptValid(step, value) {
   if (step === "username") return /^[a-z0-9_.]{3,32}$/.test(value);
-  if (step === "password") return value.length >= 8 && value.length <= 128;
+  if (step === "password") return value.length >= 8 && value.length <= 32;
+  if (step === "handle") return /^[A-Za-z0-9_.]{3,16}$/.test(value);
   if (step === "passwordConfirm" || step === "login") return value.length > 0 && value.length <= 128;
   if (step === "nickname") return value.trim().length > 0 && Array.from(value.trim()).length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
   return false;
 }
 
+function isNetworkError(error) {
+  const text = String(error?.message || error);
+  return !/^[a-z0-9_]+(\|.*)?$/.test(text) || /^http_5\d\d/.test(text);
+}
+
 async function callApi(method, path, body = null, token = settings.token) {
-  return invoke("api_request", { serverUrl: settings.serverUrl, method, path, token, body });
+  try { return await invoke("api_request", { serverUrl: settings.serverUrl, method, path, token, body }); }
+  catch (error) {
+    if (isNetworkError(error) && view !== "offline") setTimeout(() => { if (view !== "offline" && view !== "session") showOffline(); }, 60);
+    throw error;
+  }
 }
 
 function updatePrompt() {
@@ -215,10 +344,11 @@ function updatePrompt() {
   if (!input) return;
   const p = promptState;
   if (p.step === "username") input.value = input.value.toLowerCase();
+  if (p.step === "handle") input.value = input.value.replace(/[^A-Za-z0-9_.]/g, "");
   p.value = input.value;
   p.valid = promptValid(p.step, p.value);
   p.error = "";
-  document.querySelector("#setup-submit").classList.toggle("active", p.valid);
+  document.querySelector("#setup-submit").classList.toggle("active", p.valid && !isLocked());
   const hint = document.querySelector(".setup-hint");
   if (p.step === "nickname" && Array.from(p.value.trim()).length >= 128) hint.textContent = "별명은 최대 128자까지 설정할 수 있습니다.";
   else hint.textContent = p.hint;
@@ -235,11 +365,18 @@ function bindPrompt() {
     event.currentTarget.classList.toggle("shown", shown);
     input.focus();
   });
-  document.querySelector("#setup-back")?.addEventListener("click", () => { view = "home"; render(); });
+  document.querySelector("#setup-back")?.addEventListener("click", () => {
+    view = returnView();
+    if (promptFromSettings) { promptFromSettings = false; settingsOpen = true; settingsTab = "account"; settingsScrollReset = true; }
+    render();
+  });
   document.querySelector("#setup-extra")?.addEventListener("click", () => {
     let nickname;
     do { nickname = `${adjectives[Math.floor(Math.random()*adjectives.length)]} ${animals[Math.floor(Math.random()*animals.length)]}`; } while (nickname === input.value && adjectives.length * animals.length > 1);
     input.value = nickname; updatePrompt(); input.focus();
+  });
+  document.querySelector("#setup-extra2")?.addEventListener("click", async () => {
+    try { await saveNickname(""); } catch (error) { promptState.error = String(error?.message || error); render(); }
   });
   document.querySelector("#setup-link")?.addEventListener("click", () => {
     if (promptState.step === "username") { guestConfirmOpen = true; render(); }
@@ -251,43 +388,64 @@ function bindPrompt() {
   document.querySelector("#guest-cancel")?.addEventListener("click", () => { guestConfirmOpen = false; render(); });
 }
 
+async function saveNickname(nickname) {
+  if (settings.token) {
+    try { await callApi("PUT", "api/nickname", { nickname }); }
+    catch (error) { if (!String(error).includes("404") && !String(error).includes("405")) throw error; }
+  }
+  promptFromSettings = false; settings.nickname = nickname; await persist(); sendNick(); view = returnView(); render();
+}
+
 async function submitPrompt() {
   const input = document.querySelector("#setup-input");
   const value = input.value;
-  if (!promptValid(promptState.step, value)) return;
+  if (isLocked() || !promptValid(promptState.step, value)) return;
   const step = promptState.step;
   const submit = document.querySelector("#setup-submit");
   submit.disabled = true;
   try {
     if (step === "username") {
       const result = await callApi("GET", `api/username?name=${encodeURIComponent(value)}`, null, null);
-      if (!result.valid) throw new Error("사용자명 형식이 올바르지 않습니다.");
+      if (!result.valid) throw new Error("ID 형식이 올바르지 않습니다.");
       pendingUsername = value;
       showPrompt(result.available ? "password" : "login");
     } else if (step === "password") {
+      if (!/^[\x21-\x7e]+$/.test(value)) throw new Error("비밀번호에 사용할 수 없는 문자가 있어요.");
+      if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) throw new Error("영문과 숫자를 포함해주세요.");
       pendingPassword = value; showPrompt("passwordConfirm");
     } else if (step === "passwordConfirm") {
       if (value !== pendingPassword) throw new Error("비밀번호가 일치하지 않아요.");
       const auth = await callApi("POST", "api/register", { username: pendingUsername, password: value }, null);
-      settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || ""; pendingPassword = "";
-      if (settings.nickname) await openHome(); else showPrompt("nickname");
+      settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || ""; settings.handle = auth.handle || null; pendingPassword = "";
+      await persist(); showPrompt("handle");
     } else if (step === "login") {
       const auth = await callApi("POST", "api/login", { username: pendingUsername, password: value }, null);
-      settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || "";
-      if (settings.nickname) await openHome(); else showPrompt("nickname");
+      settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || ""; settings.handle = auth.handle || null;
+      if (settings.nickname || settings.handle) await openHome(); else showPrompt("nickname");
+    } else if (step === "handle") {
+      const result = await callApi("GET", `api/handle?name=${encodeURIComponent(value)}`);
+      if (!result.valid) throw new Error("invalid_handle");
+      if (!result.available) throw new Error("handle_taken");
+      const me = await callApi("PUT", "api/handle", { handle: value });
+      settings.handle = me.handle || value; await persist();
+      if (promptState.cancelable) { promptFromSettings = false; sendNick(); view = returnView(); render(); } else showPrompt("nickname");
     } else if (step === "nickname") {
-      const nickname = value.trim();
-      if (settings.token) {
-        try { await callApi("PUT", "api/nickname", { nickname }); }
-        catch (error) { if (!String(error).includes("404") && !String(error).includes("405")) throw error; }
-      }
-      settings.nickname = nickname; await persist(); view = "home"; render();
+      await saveNickname(value.trim());
     }
     await persist();
   } catch (error) {
-    const code = String(error?.message || error);
-    const messages = { username_taken: "이미 사용 중인 사용자명입니다.", invalid_username: "사용자명 형식이 올바르지 않습니다.", invalid_password: "비밀번호는 8자 이상이어야 합니다.", invalid_credentials: "사용자명 또는 비밀번호가 올바르지 않습니다.", rate_limited: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.", unauthorized: "로그인이 만료되었어요. 다시 로그인해주세요." };
-    promptState.error = messages[code] || code || "요청을 처리하지 못했습니다.";
+    const raw = String(error?.message || error);
+    const separator = raw.indexOf("|");
+    const code = separator >= 0 ? raw.slice(0, separator) : raw;
+    let extra = {};
+    if (separator >= 0) { try { extra = JSON.parse(raw.slice(separator + 1)); } catch { extra = {}; } }
+    if (step === "login" && code === "locked") {
+      promptState.lockUntil = Date.now() + Number(extra.retryAfter || 180) * 1000;
+      promptState.error = ""; promptState.value = "";
+      render(); startLockTimer(); return;
+    }
+    const messages = { username_taken: "이미 사용 중인 ID입니다.", invalid_username: "ID 형식이 올바르지 않습니다.", invalid_password: "비밀번호는 8~32자의 영문, 숫자, 특수문자만 사용할 수 있어요.", weak_password: "영문과 숫자를 포함해주세요.", handle_taken: "이미 사용 중인 사용자명입니다.", invalid_handle: "사용자명 형식이 올바르지 않습니다.", invalid_credentials: "ID 또는 비밀번호가 올바르지 않습니다.", rate_limited: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.", unauthorized: "로그인이 만료되었어요. 다시 로그인해주세요." };
+    promptState.error = step === "login" && code === "invalid_credentials" && extra.attempts ? `비밀번호가 올바르지 않습니다. (${extra.attempts}/${extra.max || 5})` : (messages[code] || code || "요청을 처리하지 못했습니다.");
     promptState.value = value; render(); document.querySelector("#setup-input")?.focus();
   } finally {
     document.querySelector("#setup-submit")?.removeAttribute("disabled");
@@ -298,11 +456,244 @@ async function openHome() {
   await persist(); view = "home"; render();
 }
 
+const sessionCloudSvg = `<svg class="session-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="cloud-fill" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="585"><stop offset="0" stop-color="#ffffff"/><stop offset=".42" stop-color="#f3f8fe"/><stop offset=".8" stop-color="#f1f8ff"/><stop offset="1" stop-color="#e0eefb"/></linearGradient><filter id="cloud-glow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000"><feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feGaussianBlur stdDeviation="13"/><feOffset dx="4" dy="-10" result="shifted"/><feFlood flood-color="#9cc9f2" flood-opacity=".5"/><feComposite in2="shifted" operator="in"/><feComposite in2="SourceAlpha" operator="in" result="glow"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="glow"/></feMerge></filter><filter id="cloud-shadow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1100"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#2f6f99" flood-opacity=".14"/></filter></defs><rect class="sky-rect" width="951" height="692"/><g filter="url(#cloud-shadow)"><g fill="url(#cloud-fill)" filter="url(#cloud-glow)"><circle cx="292" cy="190" r="169"/><circle cx="610" cy="160" r="250"/><circle cx="860" cy="400" r="185"/><circle cx="150" cy="405" r="180"/><rect x="150" y="300" width="710" height="285"/></g></g></svg>`;
+
+// 입력 소리가 난 멤버의 indicator를 잠깐 켠다. (slot -> 꺼지는 시각)
+const speakingUntil = new Map();
+const speakingTimers = new Map();
+const SPEAKING_MS = 160;
+function isSpeaking(slot) { return (speakingUntil.get(slot) || 0) > Date.now(); }
+function flashSpeaking(slot) {
+  if (!Number.isInteger(slot) || slot < 0) return;
+  speakingUntil.set(slot, Date.now() + SPEAKING_MS);
+  const dot = document.querySelector(`.member[data-slot="${slot}"] .emoji-ring`);
+  dot?.classList.add("on");
+  clearTimeout(speakingTimers.get(slot));
+  speakingTimers.set(slot, setTimeout(() => {
+    speakingUntil.delete(slot);
+    document.querySelector(`.member[data-slot="${slot}"] .emoji-ring`)?.classList.remove("on");
+  }, SPEAKING_MS));
+}
+function clearSpeaking() {
+  speakingTimers.forEach(timer => clearTimeout(timer));
+  speakingTimers.clear(); speakingUntil.clear();
+}
+
+function memberMuteKey(member) { return member.cid || `slot-${member.slot}`; }
+function isMuted(member) {
+  if (!member || member.slot === mySlot) return false;
+  if (member.uid) return (settings.mutedUsers || []).includes(member.uid);
+  return sessionMuted.has(memberMuteKey(member));
+}
+
+function userVolumeKey(member) { return member.uid || memberMuteKey(member); }
+function userVolume(member) {
+  if (!member) return 100;
+  const value = member.uid ? settings.userVolumes?.[member.uid] : sessionVolumes.get(memberMuteKey(member));
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 100;
+}
+function setUserVolume(member, value) {
+  const volume = Math.max(0, Math.min(100, Math.round(value)));
+  if (member.uid) {
+    const next = { ...(settings.userVolumes || {}) };
+    if (volume === 100) delete next[member.uid]; else next[member.uid] = volume;
+    settings.userVolumes = next;
+  } else if (volume === 100) sessionVolumes.delete(memberMuteKey(member));
+  else sessionVolumes.set(memberMuteKey(member), volume);
+}
+
+function toggleMute(slot) {
+  const member = sessionMembers.find(candidate => candidate.slot === slot);
+  if (!member || slot === mySlot) return;
+  if (member.uid) {
+    // 사용자명(계정)이 있는 사용자는 다른 세션에서도 계속 음소거된다. (이 클라이언트에만 저장)
+    const list = settings.mutedUsers || [];
+    settings.mutedUsers = list.includes(member.uid) ? list.filter(id => id !== member.uid) : [...list, member.uid];
+    void persist();
+  } else if (!sessionMuted.delete(memberMuteKey(member))) {
+    sessionMuted.add(memberMuteKey(member));
+  }
+  refreshMembers();
+}
+
+// 먼저 들어온 사람부터(1열 1번, 2열 1번, 1열 2번 ...) 보여준다. 슬롯은 재사용되므로 입장 순서(order)로 정렬한다.
+function orderedMembers() { return [...sessionMembers].sort((a, b) => (a.order ?? a.slot) - (b.order ?? b.slot)); }
+
+function memberTip(member) {
+  const parts = [];
+  if (member.slot === roomHost) parts.push("이 구름의 호스트에요.");
+  if (member.offline) parts.push("오프라인");
+  return parts.length ? `<span class="tip">${parts.join(" · ")}</span>` : "";
+}
+
+function membersMarkup() {
+  return orderedMembers().map(member => `<div class="member${member.offline ? " offline" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
+}
+
+const leaveArrowSvg = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`;
+
+function edgeFadesMarkup() { return `<div class="edge-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>`; }
+
+function formatChatTime(ms) {
+  return new Date(ms).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+function chatMessageMarkup(entry) {
+  return `<div class="chat-msg"><div class="chat-head">${emojiImg(entry.emoji || DEFAULT_EMOJI)}<b class="chat-nick">${escapeHtml(entry.nick || "게스트")}</b><span class="chat-time">${formatChatTime(entry.time)}</span></div><p class="chat-text">${escapeHtml(entry.text)}</p></div>`;
+}
+
+function chatPanelMarkup() {
+  return `<section class="chat-panel" id="chat-panel" aria-label="채팅">
+    <div class="scroll-area chat-area" id="chat-area"><div class="scroll-body"><div class="chat-list">${chatLog.map(chatMessageMarkup).join("")}</div></div>${edgeFadesMarkup()}</div>
+    <input class="chat-input" id="chat-input" maxlength="200" autocomplete="off" placeholder="메시지 입력..." aria-label="메시지 입력">
+    <button class="chat-send" id="chat-send" type="button" aria-label="메시지 전송"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+  </section>`;
+}
+
+// 채팅이 꺼져 있으면 1열·2열이 하나의 스크롤 영역이고, 켜지면 1열(멤버)과 2열(채팅)이 각각 스크롤된다.
 function sessionMarkup() {
-  return `<h1 class="session-title">${escapeHtml(settings.nickname || "게스트")}님의 구름</h1>
-    <div class="session-code"><span>구름 코드</span><button id="copy-code" title="클릭해 코드 복사">${escapeHtml(roomCode)}</button></div>
-    <div class="members">${sessionMembers.map(member => `<div><span class="person"><i></i><b></b></span><span>${escapeHtml(member.nick || "게스트")}</span>${member.slot === mySlot ? "<small>나</small>" : ""}</div>`).join("")}</div>
-    <button class="leave-cloud" id="leave-room">나가기</button>`;
+  return `${sessionCloudSvg}
+    <div class="scroll-area members-area${roomChat ? " single" : ""}" id="members-area"><div class="scroll-body"><div class="members">${membersMarkup()}</div></div>${edgeFadesMarkup()}</div>
+    ${roomChat ? chatPanelMarkup() : ""}`;
+}
+
+// 영역 밖으로 잘리는 쪽에 설정 화면과 같은 그라데이션을 표시한다.
+function updateEdgeFades(area) {
+  const body = area?.querySelector(".scroll-body");
+  const fades = area?.querySelector(".edge-fades");
+  if (!body || !fades) return;
+  const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight);
+  fades.classList.toggle("has-top-overflow", body.scrollTop > 1);
+  fades.classList.toggle("has-bottom-overflow", body.scrollTop < maxScroll - 1);
+}
+
+function bindEdgeFades(area) {
+  const body = area?.querySelector(".scroll-body");
+  if (!body) return;
+  const update = () => updateEdgeFades(area);
+  body.addEventListener("scroll", update, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(update);
+    observer.observe(body);
+    if (body.firstElementChild) observer.observe(body.firstElementChild);
+  }
+  update();
+}
+
+function chatScrollBody() { return document.querySelector("#chat-area .scroll-body"); }
+
+function receiveChat(message) {
+  const entry = { slot: message.slot, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
+  if (!entry.text) return;
+  chatLog.push(entry);
+  const overflow = chatLog.length > CHAT_LOG_MAX;
+  if (overflow) chatLog.shift();
+  const body = chatScrollBody();
+  const list = body?.querySelector(".chat-list");
+  if (!list || view !== "session") return;
+  const stick = entry.slot === mySlot || body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  list.insertAdjacentHTML("beforeend", chatMessageMarkup(entry));
+  if (overflow) list.firstElementChild?.remove();
+  if (stick) body.scrollTop = body.scrollHeight;
+  updateEdgeFades(body.parentElement);
+}
+
+function chatDialogMarkup() {
+  const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n구름 채팅은 서버에 저장되지 않으며\n사용자가 들어온 시점부터의 채팅만 볼 수 있습니다.\n한번 채팅 기능을 활성화 하고나면\n다시 비활성화 할 수 없습니다.";
+  return `<div class="modal-backdrop" id="chat-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="chat-dialog-text"><p id="chat-dialog-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="chat-confirm">활성화</button><button class="modal-cancel" id="chat-cancel">취소</button></div></section></div>`;
+}
+
+function bindChatDialog() {
+  document.querySelector("#chat-confirm")?.addEventListener("click", () => {
+    chatDialogOpen = false;
+    render();
+    void invoke("send_session_text", { text: JSON.stringify({ t: "chat_enable" }) }).catch(() => showToast("채팅을 활성화하지 못했어요."));
+  });
+  document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; render(); });
+}
+
+// 나가기/더보기 버튼과 옵션 팝업은 설정 물방울처럼 창 크기에 맞춰 화면 모서리에 고정한다. (stage 밖에 그린다)
+function sessionControlsMarkup() {
+  const isHost = roomHost === mySlot;
+  return `<button class="session-fab leave-cloud" id="leave-room" aria-label="구름에서 내려가기">${leaveArrowSvg}<span class="tip">구름에서 내려가기</span></button>
+    <div class="session-options${optionsOpen ? " open" : ""}" id="session-options">
+      <div class="option-row"><span>구름 코드</span><span class="code-wrap"><button class="code-copy" id="copy-code">${escapeHtml(roomCode)}</button><span class="tip hint">클릭해 복사</span></span></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
+      <div class="option-divider" role="separator"></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !roomChat ? "" : " disabled"}"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !roomChat ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
+    </div>
+    <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>`;
+}
+
+// 멤버/호스트/공개 상태가 바뀌었을 때 화면 전체를 다시 그리지 않고 필요한 부분만 갱신한다.
+// (전체를 다시 그리면 토글 애니메이션과 옵션 팝업이 끊겨 보인다.)
+function updateSessionView() {
+  const membersEl = document.querySelector(".members");
+  const toggle = document.querySelector("#public-toggle");
+  const chatToggle = document.querySelector("#chat-toggle");
+  if (!membersEl || !toggle || !chatToggle) return false;
+  if (!!document.querySelector("#chat-panel") !== roomChat) return false; // 레이아웃이 바뀌면 전체를 다시 그린다.
+  const isHost = roomHost === mySlot;
+  membersEl.innerHTML = membersMarkup();
+  toggle.checked = roomPublic;
+  toggle.disabled = !isHost;
+  toggle.closest(".switch")?.classList.toggle("disabled", !isHost);
+  document.querySelector("#public-row")?.classList.toggle("locked", !isHost);
+  document.querySelector("#chat-row")?.classList.toggle("locked", !isHost);
+  const chatLocked = !isHost || roomChat;
+  chatToggle.checked = roomChat;
+  chatToggle.disabled = chatLocked;
+  chatToggle.closest(".switch")?.classList.toggle("disabled", chatLocked);
+  updateEdgeFades(document.querySelector("#members-area"));
+  return true;
+}
+
+function formatDate(seconds) {
+  const date = new Date(seconds * 1000);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function formatStay(seconds) {
+  let minutes = Math.max(0, Math.floor(seconds / 60));
+  const years = Math.floor(minutes / 525600); minutes %= 525600;
+  const months = Math.floor(minutes / 43200); minutes %= 43200;
+  const hours = Math.floor(minutes / 60); minutes %= 60;
+  const parts = [years && `${years}년`, months && `${months}개월`, hours && `${hours}시간`, minutes && `${minutes}분`].filter(Boolean);
+  return parts.length ? parts.join(" ") : "1분 미만";
+}
+
+function profileDialogMarkup() {
+  const data = profileData;
+  const nick = String(data.nick || "게스트");
+  const handle = data.handle;
+  const names = handle && nick === `@${handle}`
+    ? `<b class="profile-nick big">${escapeHtml(nick)}</b>`
+    : handle
+      ? `<b class="profile-nick">${escapeHtml(nick)}</b><span class="profile-handle">@${escapeHtml(handle)}</span>`
+      : `<b class="profile-nick big">${escapeHtml(nick)}</b>`;
+  const rows = [];
+  if (data.created) rows.push(["가입 시기:", formatDate(data.created)]);
+  rows.push(["이 구름에서 머무른 시간:", formatStay(Number(data.stayed) || 0)]);
+  rows.push(["이 구름에서 입력한 횟수:", `${Number(data.events || 0).toLocaleString("ko-KR")}회`]);
+  return `<div class="modal-backdrop" id="profile-dialog"><section class="modal-card profile-card" role="dialog" aria-modal="true"><header class="profile-head"><span class="profile-emoji static">${emojiImg(data.emoji || DEFAULT_EMOJI)}</span><span class="profile-names">${names}</span></header><ul class="profile-stats">${rows.map(([label, value]) => `<li><span>${label}</span> ${escapeHtml(value)}</li>`).join("")}</ul></section></div>`;
+}
+
+function bindProfileDialog() {
+  document.querySelector("#profile-dialog")?.addEventListener("click", event => {
+    if (event.target.id === "profile-dialog") { profileData = null; render(); }
+  });
+}
+
+function leaveDialogMarkup() {
+  const othersRemain = sessionMembers.some(member => member.slot !== mySlot);
+  const delegates = roomHost === mySlot && othersRemain;
+  const message = delegates ? "이 구름에서 내려갈까요?\n호스트를 무작위로 다른 사람에게 위임합니다." : "이 구름에서 내려갈까요?";
+  return `<div class="modal-backdrop" id="leave-dialog"><section class="modal-card${delegates ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="leave-title"><p id="leave-title">${escapeHtml(message)}</p><div><button class="modal-confirm" id="leave-confirm">나가기</button><button class="modal-cancel" id="leave-cancel">취소</button></div></section></div>`;
+}
+
+function bindLeaveDialog() {
+  document.querySelector("#leave-confirm")?.addEventListener("click", () => { leaveDialogOpen = false; leaveSession(); });
+  document.querySelector("#leave-cancel")?.addEventListener("click", () => { leaveDialogOpen = false; render(); });
 }
 
 function settingsMarkup() {
@@ -311,6 +702,7 @@ function settingsMarkup() {
     <svg class="settings-cloud" viewBox="0 0 496 330" preserveAspectRatio="none" aria-hidden="true"><path d="${cloudPath}" transform="translate(496 0) scale(-1 1)"/></svg>
     <nav class="settings-tabs">${tabs.map(([id, name, y]) => `<button data-tab="${id}" class="${settingsTab === id ? "active" : ""}" style="top:${y}px">${name}</button>`).join("")}</nav>
     <div class="settings-content"><div class="settings-inner">${settingsContent()}</div></div>
+    ${emojiPickerOpen ? emojiPickerMarkup() : ""}
     <div class="settings-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>
     <div class="settings-scrollbar" id="settings-scrollbar" aria-hidden="true"><div class="settings-scroll-thumb"></div></div>
     <span class="version">v ${escapeHtml(appVersion)}</span>
@@ -318,30 +710,152 @@ function settingsMarkup() {
 }
 
 function settingsContent() {
-  if (settingsTab === "display") return `<h2 class="heading" style="top:25px">일반</h2><p class="display-note">추후 업데이트 예정입니다.</p>`;
-  if (settingsTab === "system") return `<h2 class="heading" style="top:25px">일반</h2><label class="toggle-row system-row"><span>Cloudroom 시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></label>
-    <h2 class="heading" style="top:133px">고급</h2>
-    <label class="toggle-row" style="top:175px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></label>
-    ${settings.logEnabled ? '<button class="open-logs" id="open-logs">로그 폴더 열기</button>' : ""}`;
-  if (settingsTab === "account") return `<h2 class="heading" style="top:25px">일반</h2><div class="account-buttons"><button id="change-nickname">별명 바꾸기</button><button id="logout">로그아웃</button></div>`;
+  if (settingsTab === "display") {
+    const themes = [["cloudroom", "Cloudroom"], ["pastel", "파스텔"]];
+    const current = settings.theme === "pastel" ? "pastel" : "cloudroom";
+    return `<h2 class="heading" style="top:25px">일반</h2><div class="volume-label" style="top:76px">테마</div>
+    <div class="dropdown" data-dd="theme" style="top:70px">
+      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="테마 선택"><span>${escapeHtml(themes.find(([id]) => id === current)[1])}</span></button>
+      <ul class="dd-list" role="listbox">${themes.map(([id, name]) => `<li role="option" data-value="${id}" class="${id === current ? "selected" : ""}">${name}</li>`).join("")}</ul>
+    </div>`;
+  }
+  if (settingsTab === "system") {
+    const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
+    return `<h2 class="heading" style="top:25px">일반</h2><div class="toggle-row system-row"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
+    <div class="volume-label" style="top:121px">자리비움 타이머</div>
+    <div class="dropdown" data-dd="idleMinutes" style="top:115px">
+      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="자리비움 타이머 선택"><span>${IDLE_CHOICES.find(([minutes]) => minutes === idle)[1]}</span></button>
+      <ul class="dd-list" role="listbox">${IDLE_CHOICES.map(([minutes, name]) => `<li role="option" data-value="${minutes}" class="${minutes === idle ? "selected" : ""}">${name}</li>`).join("")}</ul>
+    </div>
+    <h2 class="heading" style="top:187px">고급</h2>
+    <div class="toggle-row" style="top:229px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
+    ${settings.logEnabled ? '<button class="open-logs" id="open-logs" style="top:277px">로그 폴더 열기</button>' : ""}`;
+  }
+  if (settingsTab === "account") return accountMarkup();
   const labels = [["스피커 음량", "volume", 85, 113, 98], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
+  const tabletShift = SHOW_TABLET ? 0 : 69;
   return `<h2 class="heading" style="top:25px">스피커</h2>
-    ${labels.map(([name,key,labelY,sliderY,fieldY],i)=>volumeMarkup(name,key,labelY,sliderY,fieldY,i)).join("")}
+    ${labels.map(([name,key,labelY,sliderY,fieldY],i)=>SHOW_TABLET || i < 3 ? volumeMarkup(name,key,labelY,sliderY,fieldY,i) : "").join("")}
     <h2 class="heading" style="top:167px">장치</h2>
-    <label class="toggle-row" style="top:424px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></label>
-    <label class="toggle-row" style="top:476px"><span>타인의 소리를 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></label>
-    <h2 class="heading" style="top:535px">효과</h2>
-    <label class="toggle-row" style="top:581px"><span>공간 음향</span><input data-pref="spatialAudio" type="checkbox" ${settings.spatialAudio ? "checked" : ""}></label>
-    <div class="balance-title"><span>채널 밸런스</span><b>${settings.channelBalance === 50 ? "사용 안 함" : `${100-settings.channelBalance}:${settings.channelBalance}`}</b></div>
-    <div class="balance-control"><span class="person marked"><i></i><b></b><em>나</em></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-50)/40}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="50" max="90" value="${settings.channelBalance}"></div><span class="person thumb-person"><i></i><b></b></span></div>
-    <button class="reset-sound" id="reset-sound">설정 초기화</button>`;
+    <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
+    ${SHOW_EFFECTS ? effectsMarkup(tabletShift) : ""}
+    <button class="reset-sound" id="reset-sound" style="top:${(SHOW_EFFECTS ? 875 : 548) - tabletShift}px">설정 초기화</button>`;
+}
+
+// 미완성 기능(가상 서라운드, 채널 밸런스). SHOW_EFFECTS가 false이면 DOM에 아예 그려지지 않는다.
+function effectsMarkup(shift = 0) {
+  return `<h2 class="heading" style="top:${535 - shift}px">효과</h2>
+    <div class="toggle-row" style="top:${581 - shift}px"><span>가상 서라운드</span><input data-pref="spatialAudio" type="checkbox" ${settings.spatialAudio ? "checked" : ""}></div>
+    <div class="balance-title" style="top:${660 - shift}px"><span>채널 밸런스</span><b>${settings.channelBalance === 50 ? "사용 안 함" : `${100-settings.channelBalance}:${settings.channelBalance}`}</b></div>
+    <div class="balance-control" style="top:${703 - shift}px"><span class="person marked"><i></i><b><em>나</em></b></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-50)/40}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="50" max="90" value="${settings.channelBalance}"></div><span class="person thumb-person"><i></i><b></b></span></div>`;
+}
+
+function accountMarkup() {
+  const nickname = settings.nickname?.trim();
+  const handle = settings.handle;
+  const hasAccount = !settings.isGuest && !!settings.token;
+  const names = nickname && handle
+    ? `<b class="profile-nick">${escapeHtml(nickname)}</b><span class="profile-handle">@${escapeHtml(handle)}</span>`
+    : `<b class="profile-nick big">${escapeHtml(displayName())}</b>`;
+  return `<h2 class="heading" style="top:25px">계정</h2>
+    <div class="profile"><button class="profile-emoji" id="pick-emoji" aria-label="프로필 이모지 변경">${emojiImg(settings.emoji)}</button><div class="profile-names">${names}</div></div>
+    <div class="account-buttons"><button id="change-nickname">별명 변경</button>${hasAccount ? '<button id="change-handle">사용자명 변경</button>' : ""}</div>
+    <button class="logout-button" id="logout">로그아웃</button>`;
+}
+
+function emojiPickerMarkup() {
+  return `<div class="emoji-backdrop" id="emoji-backdrop"><section class="emoji-picker" role="dialog" aria-label="프로필 이모지 선택"><div class="emoji-scroll" id="emoji-scroll"><div class="emoji-grid">${emojiIds.map(id => `<button type="button" data-emoji="${id}" class="${id === settings.emoji ? "selected" : ""}">${emojiImg(id)}</button>`).join("")}</div></div><div class="emoji-scrollbar" id="emoji-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section></div>`;
+}
+
+function bindEmojiScroll() {
+  const content = document.querySelector("#emoji-scroll");
+  const scrollbar = document.querySelector("#emoji-scrollbar");
+  if (!content || !scrollbar) return;
+  const thumb = scrollbar.querySelector(".emoji-thumb");
+  let hideTimer;
+  let dragStart = null;
+  const update = () => {
+    const maxScroll = Math.max(0, content.scrollHeight - content.clientHeight);
+    scrollbar.classList.toggle("no-overflow", maxScroll === 0);
+    const thumbHeight = Math.max(28, scrollbar.clientHeight * content.clientHeight / Math.max(content.scrollHeight, 1));
+    const travel = scrollbar.clientHeight - thumbHeight;
+    thumb.style.height = `${thumbHeight}px`;
+    thumb.style.transform = `translateY(${maxScroll === 0 ? 0 : travel * content.scrollTop / maxScroll}px)`;
+  };
+  const reveal = () => {
+    scrollbar.classList.add("shown");
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => { if (!scrollbar.matches(":hover")) scrollbar.classList.remove("shown"); }, 2000);
+  };
+  const hideAfterPause = () => { clearTimeout(hideTimer); hideTimer = setTimeout(() => scrollbar.classList.remove("shown"), 2000); };
+  content.addEventListener("scroll", () => { update(); reveal(); }, { passive: true });
+  scrollbar.addEventListener("mouseenter", () => { scrollbar.classList.add("shown"); clearTimeout(hideTimer); });
+  scrollbar.addEventListener("mouseleave", hideAfterPause);
+  scrollbar.addEventListener("pointerdown", event => {
+    if (event.target === thumb) {
+      dragStart = { y: event.clientY, scrollTop: content.scrollTop };
+      thumb.setPointerCapture(event.pointerId);
+    } else {
+      const bounds = scrollbar.getBoundingClientRect();
+      const thumbHeight = thumb.getBoundingClientRect().height;
+      const ratio = Math.max(0, Math.min(1, (event.clientY - bounds.top - thumbHeight / 2) / (bounds.height - thumbHeight)));
+      content.scrollTop = ratio * (content.scrollHeight - content.clientHeight);
+    }
+    reveal();
+  });
+  thumb.addEventListener("pointermove", event => {
+    if (!dragStart) return;
+    const travel = scrollbar.clientHeight - thumb.offsetHeight;
+    const scrollable = content.scrollHeight - content.clientHeight;
+    content.scrollTop = dragStart.scrollTop + (event.clientY - dragStart.y) * scrollable / Math.max(travel, 1);
+  });
+  thumb.addEventListener("pointerup", () => { dragStart = null; hideAfterPause(); });
+  update();
+}
+
+function effectiveEmoji() { return sleeping ? SLEEP_EMOJI : (settings.emoji || DEFAULT_EMOJI); }
+
+function refreshMembers() {
+  const mine = sessionMembers.find(member => member.slot === mySlot);
+  if (mine) mine.emoji = effectiveEmoji();
+  const membersEl = document.querySelector(".members");
+  if (membersEl) { membersEl.innerHTML = membersMarkup(); updateEdgeFades(document.querySelector("#members-area")); }
+}
+
+function markActive() {
+  lastLocalInput = Date.now();
+  if (!sleeping) return;
+  sleeping = false;
+  sendSounds();
+  refreshMembers();
+}
+
+setInterval(() => {
+  if (!sessionJoined || sleeping || Date.now() - lastLocalInput < sleepAfterMs()) return;
+  sleeping = true;
+  sendSounds();
+  refreshMembers();
+}, 30000);
+
+function sendNick() {
+  if (!sessionJoined) return;
+  void invoke("send_session_text", { text: JSON.stringify({ t: "nick", nick: displayName() }) }).catch(() => {});
+}
+
+function returnView() { return sessionJoined ? "session" : "home"; }
+
+function sendSounds() {
+  if (!sessionJoined) return;
+  const text = JSON.stringify({ t: "sounds", key: settings.keyboardSound, mouse: settings.mouseSound, pen: settings.tabletSound, emoji: effectiveEmoji() });
+  void invoke("send_session_text", { text }).catch(() => {});
 }
 
 function volumeMarkup(label, key, yLabel, ySlider, yField, index) {
   const deviceKey = index === 0 ? "speakerDevice" : ["", "keyboardSound", "mouseSound", "tabletSound"][index];
   const soundCategory = [null, "Key", "Mouse", "Pen"][index];
   const choices = index === 0
-    ? [["", "Windows 기본 설정"], ...audioDevices.map(device => [device.deviceId, device.label])]
+    ? [["", "기본 출력 장치"], ...audioDevices.map(device => [device.deviceId, device.label])]
     : (soundPacks[soundCategory] || []).filter(pack => soundPackHasAudio(soundCategory, pack.id)).map(pack => [pack.id, pack.displayName]);
   const selected = index === 0 ? (settings.speakerDevice || "") : (settings[deviceKey] || choices[0][0]);
   return `<div class="volume-label" style="top:${yLabel-13}px">${label}</div>
@@ -379,41 +893,217 @@ function positionVolumeTooltip(slider, tooltip) {
 }
 
 function bindHome() {
-  document.querySelector("#create-room").addEventListener("click", () => { sessionIntent = "create"; void unlockAudio(); void connectSession(); });
+  document.querySelector("#create-room").addEventListener("click", () => { noticeAnchor = null; sessionIntent = "create"; void unlockAudio(); void connectSession(); });
   document.querySelector("#join-room").addEventListener("click", () => {
+    noticeAnchor = "join";
     const code = document.querySelector("#room-code").value.trim().toUpperCase();
-    if (code.length !== 6) { showToast("구름 코드를 6자리로 입력해 주세요."); return; }
+    if (code.length !== 6) { notify("구름 코드를 6자리로 입력해 주세요."); return; }
     sessionIntent = "join"; roomCode = code; void unlockAudio(); void connectSession();
   });
+  document.querySelector("#find-room").addEventListener("click", () => { noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
   document.querySelector("#room-code").addEventListener("keydown", e => { if (e.key === "Enter") document.querySelector("#join-room").click(); });
 }
 
-function bindSession() {
-  document.querySelector("#leave-room").addEventListener("click", leaveSession);
-  document.querySelector("#copy-code").addEventListener("click", async () => { await navigator.clipboard.writeText(roomCode); showToast("구름 코드를 복사했어요."); });
+// 홈 화면의 버튼(공개된 구름 찾기, 코드 입력의 화살표) 위에 알림을 띄운다. 호버 말풍선 자리에 대신 표시된다.
+function clearButtonNotice() {
+  clearTimeout(noticeTimer);
+  document.querySelectorAll(".btn-notice").forEach(notice => notice.remove());
+  document.querySelectorAll(".notifying").forEach(button => button.classList.remove("notifying"));
 }
+
+function showButtonNotice(anchor, message, duration) {
+  document.querySelector("#toast")?.classList.remove("visible");
+  clearButtonNotice();
+  const button = document.querySelector(anchor === "find" ? "#find-room" : "#join-room");
+  if (!button) return;
+  const notice = document.createElement("span");
+  notice.className = "btn-notice";
+  notice.setAttribute("role", "status");
+  notice.textContent = message;
+  button.append(notice);
+  button.classList.add("notifying");
+  void notice.offsetWidth;
+  notice.classList.add("visible");
+  if (duration > 0) {
+    noticeTimer = setTimeout(() => {
+      notice.classList.remove("visible");
+      setTimeout(() => { notice.remove(); button.classList.remove("notifying"); }, 200);
+    }, duration);
+  }
+}
+
+// 구름 연결/참가 관련 알림. 공개된 구름 찾기·코드 입력 버튼을 눌렀다면 그 버튼 위에, 아니면 창 맨 위에 띄운다.
+function notify(message, duration = 5000) {
+  if (view === "home" && noticeAnchor) showButtonNotice(noticeAnchor, message, duration);
+  else { clearButtonNotice(); showToast(message, null, null, duration); }
+}
+
+// 코드 바로 위에 뜨는 작은 말풍선
+function showCopyTip(message) {
+  const wrap = document.querySelector(".code-wrap");
+  if (!wrap) return;
+  let tip = wrap.querySelector(".copy-tip");
+  if (!tip) {
+    tip = document.createElement("span");
+    tip.className = "copy-tip";
+    tip.setAttribute("role", "status");
+    wrap.append(tip);
+  }
+  tip.textContent = message;
+  void tip.offsetWidth;
+  tip.classList.add("visible");
+  wrap.classList.add("copied");
+  clearTimeout(copyTipTimer);
+  copyTipTimer = setTimeout(() => { tip.classList.remove("visible"); wrap.classList.remove("copied"); }, 1400);
+}
+
+function setOptionsOpen(open) {
+  optionsOpen = open;
+  document.querySelector("#session-options")?.classList.toggle("open", open);
+  document.querySelector("#more-options")?.setAttribute("aria-expanded", String(open));
+}
+
+function bindSession() {
+  // 설정 창이 열려 있으면 나가기/더보기 버튼이 그려지지 않으므로 없는 경우를 허용한다.
+  document.querySelector("#leave-room")?.addEventListener("click", () => { setOptionsOpen(false); leaveDialogOpen = true; render(); });
+  document.querySelector("#more-options")?.addEventListener("click", () => setOptionsOpen(!optionsOpen));
+  bindEdgeFades(document.querySelector("#members-area"));
+  bindEdgeFades(document.querySelector("#chat-area"));
+  const chatBody = chatScrollBody();
+  if (chatBody) chatBody.scrollTop = chatBody.scrollHeight;
+  updateEdgeFades(document.querySelector("#chat-area"));
+  const chatInput = document.querySelector("#chat-input");
+  if (chatInput) {
+    chatInput.value = chatDraft;
+    chatInput.addEventListener("input", () => { chatDraft = chatInput.value; });
+    const sendChat = () => {
+      const text = chatInput.value.trim();
+      if (!text) return;
+      chatInput.value = ""; chatDraft = "";
+      void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => { chatInput.value = text; chatDraft = text; showToast("메시지를 보내지 못했어요."); });
+    };
+    chatInput.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      sendChat();
+    });
+    document.querySelector("#chat-send")?.addEventListener("pointerdown", event => event.preventDefault());
+    document.querySelector("#chat-send")?.addEventListener("click", () => { sendChat(); chatInput.focus(); });
+  }
+  document.querySelector("#chat-toggle")?.addEventListener("click", event => {
+    // 켜기 전에는 확인 팝업을 거친다. 한 번 켜지면 이 토글은 잠긴다.
+    event.preventDefault();
+    if (roomHost !== mySlot || roomChat) return;
+    chatDialogOpen = true; render();
+  });
+  const membersEl = document.querySelector(".members");
+  membersEl?.addEventListener("click", event => {
+    const member = event.target.closest(".member");
+    if (member) requestProfile(Number(member.dataset.slot));
+  });
+  membersEl?.addEventListener("contextmenu", event => {
+    const member = event.target.closest(".member");
+    if (!member) return;
+    event.preventDefault();
+    openMemberMenu(Number(member.dataset.slot), event.clientX, event.clientY);
+  });
+  document.querySelector("#copy-code")?.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(roomCode); showCopyTip("복사 완료"); }
+    catch { showCopyTip("복사 실패"); }
+  });
+  document.querySelector("#public-toggle")?.addEventListener("change", event => {
+    if (roomHost !== mySlot) { event.target.checked = roomPublic; return; }
+    roomPublic = event.target.checked;
+    void invoke("send_session_text", { text: JSON.stringify({ t: "visibility", public: roomPublic }) }).catch(() => { roomPublic = !roomPublic; event.target.checked = roomPublic; showToast("공개 설정을 바꾸지 못했어요."); });
+  });
+}
+
+// 프로필은 서버에서 받아온다. 본인 프로필도 같은 방식으로 요청한다.
+function requestProfile(slot) {
+  if (!Number.isInteger(slot)) return;
+  clearTimeout(profileTimer);
+  const fail = () => showToast("프로필을 불러오지 못했어요.");
+  profileTimer = setTimeout(fail, 4000);
+  invoke("send_session_text", { text: JSON.stringify({ t: "profile", slot }) }).catch(() => { clearTimeout(profileTimer); fail(); });
+}
+
+function closeMemberMenu() { document.querySelector("#member-menu")?.remove(); }
+
+function openMemberMenu(slot, x, y) {
+  closeMemberMenu();
+  const member = sessionMembers.find(candidate => candidate.slot === slot);
+  if (!member) return;
+  setOptionsOpen(false);
+  const menu = document.createElement("div");
+  menu.id = "member-menu";
+  menu.className = "member-menu";
+  menu.setAttribute("role", "menu");
+  const muteItem = `<button type="button" role="menuitem" data-action="mute"${slot === mySlot ? " disabled" : ""}>${isMuted(member) ? "음소거 해제" : "음소거"}</button>`;
+  menu.innerHTML = `<button type="button" role="menuitem" data-action="profile">프로필</button>${slot === mySlot ? "" : '<div class="menu-volume"><span>사용자 음량</span><input type="range" min="0" max="100" aria-label="사용자 음량"></div>'}${muteItem}`;
+  menu.addEventListener("click", event => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (!action) return;
+    closeMemberMenu();
+    if (action === "profile") requestProfile(slot); else if (action === "mute") toggleMute(slot);
+  });
+  document.querySelector("#app").append(menu);
+  const volumeRow = menu.querySelector(".menu-volume");
+  if (volumeRow) {
+    const slider = volumeRow.querySelector("input");
+    volumeRow.style.display = "none";
+    menu.style.width = `${Math.ceil(menu.getBoundingClientRect().width * 1.2)}px`;
+    volumeRow.style.display = "";
+    const paint = value => slider.style.setProperty("--percent", `${value}%`);
+    slider.value = String(userVolume(member));
+    paint(slider.value);
+    slider.addEventListener("input", () => { paint(slider.value); setUserVolume(member, Number(slider.value)); });
+    slider.addEventListener("change", () => { void persist(); });
+  }
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+}
+
+document.addEventListener("pointerdown", event => {
+  if (optionsOpen && !event.target.closest?.("#session-options, #more-options")) setOptionsOpen(false);
+  if (!event.target.closest?.("#member-menu")) closeMemberMenu();
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  closeMemberMenu();
+  if (!settingsOpen) return;
+  if (document.querySelector(".dropdown.open")) { closeDropdowns(); return; }
+  if (emojiPickerOpen) { emojiPickerOpen = false; render(); return; }
+  if (resetDialogOpen) { resetDialogOpen = false; render(); return; }
+  if (guestConfirmOpen || document.querySelector(".modal-backdrop")) return;
+  settingsOpen = false;
+  render();
+});
+window.addEventListener("blur", closeMemberMenu);
+window.addEventListener("resize", closeMemberMenu);
 
 async function connectSession() {
   const attemptId = ++sessionAttemptId;
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
-  showToast("구름 서버에 연결 중...", null, null, 0);
+  notify("구름 서버에 연결 중...", 0);
   try {
     const initialMessage = await invoke("connect_session", {
-      serverUrl: settings.serverUrl, nickname: settings.nickname || "게스트", token: settings.token,
+      serverUrl: settings.serverUrl, nickname: displayName(), emoji: effectiveEmoji(), token: settings.token,
       keySound: settings.keyboardSound, mouseSound: settings.mouseSound, penSound: settings.tabletSound,
-      create: sessionIntent === "create", code: sessionIntent === "join" ? roomCode : null,
+      create: sessionIntent === "create", code: sessionIntent === "resume" ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
+      resumeKey: sessionIntent === "resume" ? settings.resumeKey : null,
     });
     if (attemptId === sessionAttemptId) {
       sessionAttempting = false; sessionConnected = true;
       if (initialMessage) handleSessionMessage(initialMessage);
       if (attemptId !== sessionAttemptId) return;
       if (!sessionJoined) {
-        showToast("구름 생성 응답을 기다리는 중...", null, null, 0);
+        notify("구름 생성 응답을 기다리는 중...", 0);
         clearTimeout(roomAckTimer);
         roomAckTimer = setTimeout(() => {
           if (attemptId !== sessionAttemptId || sessionJoined) return;
           leaveSession();
-          showToast("서버가 구름 생성 응답을 보내지 않았습니다.");
+          notify("서버가 구름 생성 응답을 보내지 않았습니다.");
         }, 15000);
       }
     }
@@ -422,7 +1112,8 @@ async function connectSession() {
     sessionAttempting = false;
     console.error("Cloudroom WebSocket 연결 오류", error);
     const reason = String(error?.message || error);
-    showToast(reason.includes("websocket_http_401") ? "로그인 인증이 만료되어 구름에 연결할 수 없습니다." : `서버에 연결하지 못했습니다. (${reason})`);
+    if (!reason.includes("websocket_http_") && !(await serverReachable())) { showOffline(); return; }
+    notify(reason.includes("websocket_http_401") ? "로그인 인증이 만료되어 구름에 연결할 수 없습니다." : `서버에 연결하지 못했습니다. (${reason})`);
   }
 }
 
@@ -430,37 +1121,75 @@ function handleSessionMessage(raw) {
   let message; try { message = JSON.parse(raw); } catch { return; }
   if (message.t === "joined") {
     clearTimeout(roomAckTimer);
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || [];
+    sessionMuted.clear();
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = message.host ?? -1; optionsOpen = false;
+    lastLocalInput = Date.now(); sleeping = false;
     view = "session"; render();
-  } else if (message.t === "members") { sessionMembers = message.members || []; if (view === "session") render(); }
-  else if (message.t === "left") { void invoke("disconnect_session"); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; render(); }
+  } else if (message.t === "resume") {
+    settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; void persist();
+  } else if (message.t === "members") {
+    sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
+    if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
+  }
+  else if (message.t === "chat") receiveChat(message);
+  else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
+  else if (message.t === "left") { clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
   else if (message.t === "error") {
     clearTimeout(roomAckTimer);
-    const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다." })[message.error] || "참가하지 못했습니다.";
+    const resuming = sessionIntent === "resume";
+    if (resuming) clearResume();
+    const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다.", no_public_rooms: "공개된 구름을 찾을 수 없어요." })[message.error] || "참가하지 못했습니다.";
     leaveSession();
-    showToast(messageText);
+    if (!resuming) notify(messageText);
   }
+}
+
+function clearResume() {
+  if (!settings.resumeCode && !settings.resumeKey) return;
+  settings.resumeCode = null; settings.resumeKey = null;
+  void persist();
+}
+
+async function resumeSession() {
+  sessionIntent = "resume";
+  await connectSession();
+  return sessionJoined;
+}
+
+async function enterHome() {
+  if (settings.resumeCode && settings.resumeKey && await resumeSession()) return;
+  if (settings.isGuest && !settings.token) { view = "home"; render(); return; }
+  await openHome();
 }
 
 function handleSessionClosed(reason) {
   if (!sessionConnected && !sessionJoined && !sessionAttempting) return;
   clearTimeout(roomAckTimer);
   const wasJoined = sessionJoined;
-  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1;
+  sessionMuted.clear();
+  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
+  if (wasJoined && settings.resumeKey) { view = "home"; showOffline(); return; }
   if (view === "session") { view = "home"; render(); }
-  showToast(wasJoined ? "서버 연결이 종료되었습니다." : `구름 서버 연결 실패: ${String(reason || "연결이 종료되었습니다.")}`);
+  if (wasJoined) showToast("서버 연결이 종료되었습니다.");
+  else notify(`구름 서버 연결 실패: ${String(reason || "연결이 종료되었습니다.")}`);
 }
 
 function leaveSession() {
-  clearTimeout(roomAckTimer);
+  clearResume();
+  profileData = null; sleeping = false; sessionMuted.clear();
+  clearTimeout(profileTimer); closeMemberMenu();
+  clearTimeout(roomAckTimer); clearSpeaking();
   sessionAttempting = false; sessionAttemptId++;
   void invoke("disconnect_session").catch(() => {});
-  sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; view = "home"; render();
+  sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
 }
 
 function receiveSoundEvents(data) {
   const bytes = new Uint8Array(data);
   for (let i = 0; i + 2 < bytes.length; i += 3) {
+    const sender = sessionMembers.find(member => member.slot === bytes[i]);
+    if (sender && isMuted(sender)) continue;
+    flashSpeaking(bytes[i]);
     if (bytes[i] === mySlot && !settings.listenSelf) continue;
     playSound(bytes[i] === mySlot ? "local" : bytes[i], bytes[i + 1], bytes[i + 2]);
   }
@@ -517,7 +1246,23 @@ function playSound(slot, kind, velocity) {
   const variants = match.sort(([a], [b]) => a.localeCompare(b));
   const url = variants[Math.floor(Math.random() * variants.length)][1];
   const assetLabel = url.startsWith("data:") ? "embedded-audio" : url;
-  diagnosticLog(`sound requested: kind=${name}, pack=${pack}, file=${assetLabel}, context=${audioContext?.state || "not-created"}`, `sound-request-${name}`, 100);
+  const deviceVolume = category === "Key" ? settings.keyboardVolume : category === "Mouse" ? settings.mouseVolume : settings.tabletVolume;
+  const senderVolume = local ? 1 : userVolume(sessionMembers.find(member => member.slot === slot)) / 100;
+  const gainValue = Math.max(0, Math.min(1, settings.volume / 100 * deviceVolume / 100 * senderVolume * (velocity / 255)));
+  diagnosticLog(`sound requested: kind=${name}, pack=${pack}, file=${assetLabel}, native=${nativeAudio}`, `sound-request-${name}`, 100);
+  if (nativeAudio) {
+    invoke("play_sound", { url, gain: gainValue }).catch(error => {
+      const reason = String(error?.message || error);
+      diagnosticLog(`native playback failed: ${reason}`, "native-playback-failed", 2000);
+      if (reason.includes("asset_not_found")) nativeAudio = false;
+      playWebAudio(url, gainValue, name);
+    });
+    return;
+  }
+  playWebAudio(url, gainValue, name);
+}
+
+function playWebAudio(url, gainValue, name) {
   if (!audioContext) {
     try { audioContext = new AudioContext(); }
     catch (error) { diagnosticLog(`AudioContext creation failed: ${String(error)}`, "audio-context-create"); return; }
@@ -531,10 +1276,9 @@ function playSound(slot, kind, velocity) {
   pending.then(buffer => {
     const source = audioContext.createBufferSource(); source.buffer = buffer;
     const gain = audioContext.createGain();
-    const deviceVolume = category === "Key" ? settings.keyboardVolume : category === "Mouse" ? settings.mouseVolume : settings.tabletVolume;
-    gain.gain.value = Math.max(0, Math.min(1, settings.volume / 100 * deviceVolume / 100 * (velocity / 255)));
+    gain.gain.value = gainValue;
     source.connect(gain); gain.connect(audioContext.destination); source.start();
-    diagnosticLog(`sound playback started: kind=${name}, gain=${gain.gain.value.toFixed(3)}`, `sound-start-${name}`, 100);
+    diagnosticLog(`sound playback started: kind=${name}, gain=${gainValue.toFixed(3)}`, `sound-start-${name}`, 100);
   }).catch(error => {
     console.error("소리 파일을 재생하지 못했습니다.", url, error);
     diagnosticLog(`sound playback failed: file=${url}; error=${String(error)}`, `sound-error-${name}`);
@@ -549,10 +1293,12 @@ async function installGlobalInputListener() {
       const { kind, velocity } = event.payload || {};
       if (!Number.isInteger(kind)) return;
       diagnosticLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
+      markActive();
       if (settings.listenSelf) playSound("local", kind, velocity || 255);
       if (!sessionConnected) return;
       const now = Date.now(); if (now - lastInputSent < 100) return;
       lastInputSent = now;
+      if (sessionJoined) flashSpeaking(mySlot);
       void invoke("send_session_binary", { data: [kind, velocity || 255] }).catch(error => console.error(error));
     });
     await listen("global-input-error", event => {
@@ -627,9 +1373,10 @@ function bindSettings() {
     content.scrollTop = dragStart.scrollTop + (event.clientY - dragStart.y) * scrollable / Math.max(travel, 1);
   });
   thumb.addEventListener("pointerup", () => { dragStart = null; hideAfterPause(); });
+  fitSettingsHeight();
   updateThumb();
   updateBalanceState();
-  document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { settingsTab = button.dataset.tab; render(); }));
+  document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { settingsTab = button.dataset.tab; settingsScrollReset = true; emojiPickerOpen = false; render(); }));
   document.querySelectorAll("[data-pref]").forEach(input => input.addEventListener("input", () => {
     settings[input.dataset.pref] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
     if (input.dataset.pref === "channelBalance") {
@@ -668,28 +1415,51 @@ function bindSettings() {
   });
   document.querySelector("#reset-sound")?.addEventListener("click", () => { resetDialogOpen = true; render(); });
   document.querySelector("#confirm-reset")?.addEventListener("click", () => {
-    Object.assign(settings, { volume: 80, keyboardVolume: 100, mouseVolume: 100, tabletVolume: 100,
-      speakerDevice: null, speakerDeviceName: null, keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-      listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalance: 60 });
+    Object.assign(settings, defaultSoundSettings());
     resetDialogOpen = false; void applyAudioOutput(""); void persist(); render();
   });
   document.querySelector("#cancel-reset")?.addEventListener("click", () => { resetDialogOpen = false; render(); });
   document.querySelector("#change-nickname")?.addEventListener("click", () => {
-    if (view === "session") { accountDialog = "changeNickname"; render(); }
-    else showPrompt("nickname", settings.nickname || "", "", true);
+    settingsOpen = false; showPrompt("nickname", settings.nickname || "", "", true); promptFromSettings = true;
+  });
+  document.querySelector("#pick-emoji")?.addEventListener("click", () => { emojiPickerOpen = true; render(); });
+  bindEmojiScroll();
+  document.querySelector("#emoji-backdrop")?.addEventListener("click", event => {
+    const choice = event.target.closest?.("[data-emoji]");
+    if (choice) {
+      settings.emoji = choice.dataset.emoji; void persist(); sendSounds();
+      refreshMembers();
+    }
+    emojiPickerOpen = false; render();
+  });
+  document.querySelector("#change-handle")?.addEventListener("click", () => {
+    settingsOpen = false; showPrompt("handle", settings.handle || "", "", true); promptFromSettings = true;
   });
   document.querySelector("#logout")?.addEventListener("click", () => { accountDialog = "logout"; render(); });
   document.querySelector("#account-cancel")?.addEventListener("click", () => { accountDialog = ""; render(); });
   document.querySelector("#account-confirm")?.addEventListener("click", async () => {
     const action = accountDialog; accountDialog = "";
     if (action === "logout") {
-      settings.username = null; settings.token = null; settings.nickname = ""; settings.isGuest = false;
+      if (view === "session") leaveSession();
+      if (settings.token) { try { await callApi("POST", "api/logout"); } catch (error) { console.error(error); } }
+      settings.username = null; settings.token = null; settings.nickname = ""; settings.handle = null; settings.isGuest = false;
       settingsOpen = false; await persist(); showPrompt("username");
     } else {
-      if (view === "session") { view = "home"; roomCode = ""; }
-      settingsOpen = false; showPrompt("nickname", settings.nickname || "", "", true);
+      if (view === "session") leaveSession();
+      settingsOpen = false;
+      if (action === "changeHandle") showPrompt("handle", settings.handle || "", "", true);
+      else showPrompt("nickname", settings.nickname || "", "", true);
     }
   });
+}
+
+// 탭마다 내용 길이가 다르므로, 스크롤 영역 높이를 실제 내용(가장 아래 요소)에 맞춘다.
+function fitSettingsHeight() {
+  const inner = document.querySelector(".settings-inner");
+  if (!inner) return;
+  let bottom = 0;
+  for (const child of inner.children) bottom = Math.max(bottom, child.offsetTop + child.offsetHeight);
+  inner.style.height = `${bottom + SETTINGS_BOTTOM_PAD}px`;
 }
 
 function closeDropdowns(except) {
@@ -706,7 +1476,7 @@ function bindDropdowns(content) {
       if (dropdown.classList.contains("open")) { closeDropdowns(); return; }
       closeDropdowns(dropdown);
       if (key === "speakerDevice") {
-        await loadAudioDevices(true);
+        await loadAudioDevices();
         fillSpeakerList(dropdown);
       }
       dropdown.classList.add("open");
@@ -722,7 +1492,7 @@ function bindDropdowns(content) {
       const item = event.target.closest("li");
       if (!item) return;
       event.stopPropagation();
-      settings[key] = item.dataset.value;
+      settings[key] = key === "idleMinutes" ? Number(item.dataset.value) : item.dataset.value;
       if (key === "speakerDevice") {
         settings.speakerDevice = item.dataset.value || null;
         settings.speakerDeviceName = settings.speakerDevice ? item.textContent : null;
@@ -732,6 +1502,7 @@ function bindDropdowns(content) {
       closeDropdowns();
       await persist();
       if (key === "speakerDevice") await applyAudioOutput(settings.speakerDevice || "");
+      if (key === "theme") applyTheme();
     });
   });
   document.querySelector("#settings-overlay").addEventListener("pointerdown", event => { if (!event.target.closest(".dropdown")) closeDropdowns(); });
@@ -740,7 +1511,7 @@ function bindDropdowns(content) {
 function fillSpeakerList(dropdown) {
   const list = dropdown.querySelector(".dd-list");
   const current = settings.speakerDevice || "";
-  const choices = [["", "Windows 기본 설정"], ...audioDevices.map(device => [device.deviceId, device.label])];
+  const choices = [["", "기본 출력 장치"], ...audioDevices.map(device => [device.deviceId, device.label])];
   list.replaceChildren(...choices.map(([id, name]) => {
     const li = document.createElement("li");
     li.setAttribute("role", "option");
@@ -793,29 +1564,17 @@ async function checkForUpdate() {
   } catch (error) { diagnosticLog(`update check failed: ${String(error)}`); }
 }
 
-const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
+//업데이트 확인 주기
+const UPDATE_CHECK_INTERVAL_MS = 1 * 60 * 60 * 1000;
 
 async function persist() {
   try { await invoke("save_settings", { settings }); } catch (error) { console.error(error); }
 }
 
-async function readOutputDevices() {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices.filter(device => device.kind === "audiooutput" && device.deviceId && device.deviceId !== "default" && device.deviceId !== "communications");
-}
-
-async function loadAudioDevices(unlockLabels = false) {
-  if (!navigator.mediaDevices?.enumerateDevices) return;
+async function loadAudioDevices() {
   try {
-    let outputs = await readOutputDevices();
-    if (unlockLabels && (outputs.length === 0 || outputs.some(device => !device.label)) && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(track => track.stop());
-        outputs = await readOutputDevices();
-      } catch (error) { console.warn("오디오 장치 이름 권한을 얻지 못했습니다.", error); }
-    }
-    audioDevices = outputs.map((device, index) => ({ deviceId: device.deviceId, label: device.label || `출력 장치 ${index + 1}` }));
+    const devices = await invoke("list_output_devices");
+    audioDevices = devices.map(device => ({ deviceId: device.id, label: device.name }));
     if (settings.speakerDevice && !audioDevices.some(device => device.deviceId === settings.speakerDevice)) {
       audioDevices.unshift({ deviceId: settings.speakerDevice, label: settings.speakerDeviceName || "현재 선택된 출력 장치" });
     }
@@ -823,11 +1582,11 @@ async function loadAudioDevices(unlockLabels = false) {
 }
 
 async function unlockAudio() {
+  if (nativeAudio) return;
   try {
     if (!audioContext) audioContext = new AudioContext();
     if (audioContext.state === "suspended") await audioContext.resume();
     diagnosticLog(`audio unlocked by user gesture; context=${audioContext.state}`);
-    if (settings.speakerDevice) await applyAudioOutput(settings.speakerDevice, false);
   } catch (error) {
     console.error("오디오를 시작하지 못했습니다.", error);
     diagnosticLog(`audio unlock failed: ${String(error)}`);
@@ -836,15 +1595,11 @@ async function unlockAudio() {
 
 async function applyAudioOutput(deviceId, showErrors = true) {
   try {
-    if (!audioContext) audioContext = new AudioContext();
-    if (typeof audioContext.setSinkId !== "function") {
-      if (deviceId && showErrors) showToast("현재 WebView에서 출력 장치 선택을 지원하지 않습니다.");
-      return false;
-    }
-    await audioContext.setSinkId(deviceId || "default");
-    if (audioContext.state === "suspended") await audioContext.resume();
-    return true;
+    nativeAudio = await invoke("set_output_device", { name: deviceId || null });
+    if (!nativeAudio && showErrors) showToast("선택한 출력 장치로 소리를 내보내지 못했습니다.");
+    return nativeAudio;
   } catch (error) {
+    nativeAudio = false;
     console.error("오디오 출력 장치 변경 실패", error);
     if (showErrors) showToast("선택한 출력 장치로 소리를 내보내지 못했습니다.");
     return false;
@@ -868,11 +1623,13 @@ async function initialize() {
     });
   } catch (error) { console.warn(error); }
   try { settings = { ...initialSettings, ...await invoke("load_settings") }; } catch (error) { console.error(error); }
+  applyTheme();
   document.addEventListener("pointerdown", () => {
     if (settings.listenSelf) void unlockAudio();
   }, { once: true, capture: true });
+  if (/^[0-9a-f]{32,}$/i.test(settings.speakerDevice || "")) { settings.speakerDevice = null; settings.speakerDeviceName = null; await persist(); }
   await loadAudioDevices();
-  navigator.mediaDevices?.addEventListener?.("devicechange", () => { void loadAudioDevices().then(() => { if (settingsOpen) render(); }); });
+  await applyAudioOutput(settings.speakerDevice || "", false);
   if (!settings.serverUrl) settings.serverUrl = initialSettings.serverUrl;
   setInterval(() => { void checkForUpdate(); }, UPDATE_CHECK_INTERVAL_MS);
   let correctedSoundPacks = false;
@@ -889,36 +1646,63 @@ async function serverReachable() {
   catch (error) { return false; }
 }
 
+function offlineRetrySeconds() { return settings.resumeKey ? 5 : 30; }
+
+let pingFailures = 0;
+setInterval(async () => {
+  if (view === "offline" || view === "session" || sessionAttempting || offlineBusy) { pingFailures = 0; return; }
+  if (!settings.serverUrl) return;
+  if (await serverReachable()) { pingFailures = 0; return; }
+  pingFailures += 1;
+  if (pingFailures >= 2 && view !== "offline" && view !== "session") { pingFailures = 0; showOffline(); }
+}, 10000);
+
 function showOffline() {
+  settingsOpen = false;
   view = "offline";
+  offlineRemaining = offlineRetrySeconds();
   render();
   clearInterval(offlineTimer);
   offlineTimer = setInterval(async () => {
     if (view !== "offline") { clearInterval(offlineTimer); offlineTimer = null; return; }
-    if (await serverReachable()) {
+    if (offlineBusy) return;
+    offlineRemaining = Math.max(0, offlineRemaining - 1);
+    const text = document.querySelector("#offline-text");
+    if (text) text.textContent = offlineText();
+    if (offlineRemaining > 0) return;
+    offlineBusy = true;
+    let reachable = false;
+    try { reachable = await serverReachable(); } catch { reachable = false; }
+    offlineBusy = false;
+    if (reachable) {
       clearInterval(offlineTimer);
       offlineTimer = null;
       await startFlow();
+    } else {
+      offlineRemaining = offlineRetrySeconds();
+      const label = document.querySelector("#offline-text");
+      if (label) label.textContent = offlineText();
     }
-  }, 30000);
+  }, 1000);
 }
 
 async function startFlow() {
   if (!(await serverReachable())) { showOffline(); return; }
   void checkForUpdate();
   if (settings.isGuest && settings.nickname) {
-    view = "home"; render(); return;
+    await enterHome(); return;
   }
   if (settings.token) {
     try {
       const me = await callApi("GET", "api/me");
       settings.username = me.username || settings.username;
-      if (me.nickname) settings.nickname = me.nickname;
-      if (settings.nickname) { await openHome(); return; }
+      settings.nickname = me.nickname || "";
+      settings.handle = me.handle || null;
+      if (settings.nickname || settings.handle) { await persist(); await enterHome(); return; }
       await persist(); showPrompt("nickname"); return;
     } catch (error) {
       if (String(error).includes("unauthorized") || String(error).includes("http_401")) {
-        settings.username = null; settings.token = null; settings.nickname = ""; settings.isGuest = false;
+        settings.username = null; settings.token = null; settings.nickname = ""; settings.handle = null; settings.isGuest = false;
         await persist(); showPrompt("username", "", "로그인이 만료되었어요. 다시 로그인해주세요."); return;
       }
       showOffline(); return;

@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -29,6 +29,8 @@ const TEXT_LIMIT: usize = 1024;
 const CLIENT_EVENT_SIZE: usize = 2;
 const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
+const MAX_TOKENS_PER_USER: usize = 5;
+const OFFLINE_GRACE: Duration = Duration::from_secs(300);
 const PBKDF2_ITERATIONS: u32 = 120_000;
 
 #[derive(Clone)]
@@ -38,6 +40,7 @@ struct Inner {
     data_dir: PathBuf,
     accounts: Mutex<AccountData>,
     rate: Mutex<HashMap<String, Bucket>>,
+    lockouts: Mutex<HashMap<String, Lockout>>,
     rooms: Mutex<HashMap<String, Arc<Room>>>,
     room_size: usize,
     max_rooms: usize,
@@ -53,11 +56,15 @@ struct AccountData {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Account { hash: String, created: i64, nickname: Option<String> }
+struct Account { hash: String, created: i64, nickname: Option<String>, #[serde(default)] handle: Option<String>, #[serde(default)] uid: Option<String> }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct TokenRecord { user: String, expires: i64 }
 struct Bucket { count: u32, start: Instant }
+struct Lockout { fails: u32, strikes: u32, window_start: Instant, locked_until: Option<Instant> }
+const LOGIN_MAX_FAILS: u32 = 5;
+const LOCK_STEPS: [u64; 4] = [180, 600, 1800, 3600];
+const LOCK_WINDOW: Duration = Duration::from_secs(3600);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,41 +73,53 @@ struct Credentials { username: String, password: String }
 #[serde(rename_all = "camelCase")]
 struct NicknameBody { nickname: String }
 #[derive(Deserialize)]
+struct HandleBody { handle: String }
+#[derive(Deserialize)]
 struct NickQuery { name: Option<String> }
 #[derive(Deserialize)]
 struct WsQuery { nick: String }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AuthResponse { token: String, username: String, #[serde(skip_serializing_if = "Option::is_none")] nickname: Option<String> }
+struct AuthResponse { token: String, username: String, #[serde(skip_serializing_if = "Option::is_none")] nickname: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] handle: Option<String> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Availability { valid: bool, available: bool }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MeResponse { username: String, #[serde(skip_serializing_if = "Option::is_none")] nickname: Option<String> }
+struct MeResponse { username: String, #[serde(skip_serializing_if = "Option::is_none")] nickname: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] handle: Option<String> }
 #[derive(Serialize)]
 struct ErrorBody { error: String }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MemberInfo { slot: usize, nick: String, #[serde(skip_serializing_if = "Option::is_none")] user: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] key: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] mouse: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pen: Option<String> }
+struct MemberInfo { slot: usize, order: u64, offline: bool, nick: String, cid: String, #[serde(skip_serializing_if = "Option::is_none")] uid: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] emoji: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] key: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] mouse: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pen: Option<String> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String> }
+struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] public: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] host: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] chat: Option<bool> }
 #[derive(Deserialize)]
-struct ClientMessage { t: String, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String> }
+struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String> }
 
-enum Outgoing { Event(u8, u8, u8), Text(String) }
+enum Outgoing { Event(u8, u8, u8), Text(String), Close }
 struct Member {
-    nick: String, user: Option<String>,
-    sounds: Mutex<(Option<String>, Option<String>, Option<String>)>,
+    nick: Mutex<String>, user: Option<String>, uid: Option<String>, cid: String,
+    sounds: Mutex<(Option<String>, Option<String>, Option<String>, Option<String>)>,
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
     limiter: Mutex<(f64, Instant)>,
     room: Mutex<Option<Weak<Room>>>,
+    joined_at: Mutex<i64>,
+    events: AtomicU64,
+    join_seq: AtomicU64,
+    offline: AtomicBool,
+    resume_key: String,
 }
-struct Room { code: String, slots: Mutex<Vec<Option<Arc<Member>>>> }
+// 구름(세션)이 닫힐 때까지만 서버 메모리에 보관하는 사용자별 누적 기록. 나갔다 다시 들어와도 이어서 센다.
+// 키는 계정 uid이고, 계정이 없는 게스트는 접속마다 새로 생기는 cid라서 다시 접속하면 새로 시작한다.
+#[derive(Default)]
+struct Stat { stayed: i64, events: u64 }
+struct Room { code: String, slots: Mutex<Vec<Option<Arc<Member>>>>, public: AtomicBool, host: Mutex<Option<Arc<Member>>>, stats: Mutex<HashMap<String, Stat>>, chat: AtomicBool, next_seq: AtomicU64 }
+fn stat_key(member: &Member) -> String { member.uid.clone().unwrap_or_else(|| member.cid.clone()) }
 
 impl AppState {
     fn new() -> Self {
@@ -120,7 +139,7 @@ impl AppState {
             Err(_) => AccountData::default(),
         };
         Self(Arc::new(Inner {
-            data_dir, accounts: Mutex::new(accounts), rate: Mutex::new(HashMap::new()), rooms: Mutex::new(HashMap::new()),
+            data_dir, accounts: Mutex::new(accounts), rate: Mutex::new(HashMap::new()), lockouts: Mutex::new(HashMap::new()), rooms: Mutex::new(HashMap::new()),
             room_size: env_int("CLOUDROOM_MAX_ROOM_SIZE", 16, 2, 64) as usize,
             max_rooms: env_int("CLOUDROOM_MAX_ROOMS", 5000, 1, 100000) as usize,
             trust_proxy: std::env::var("CLOUDROOM_TRUST_PROXY").ok().as_deref() == Some("1"),
@@ -143,7 +162,12 @@ impl AppState {
         let token = base64_url(&bytes);
         let key = hex(&Sha256::digest(token.as_bytes()));
         let mut data = self.0.accounts.lock().unwrap();
-        data.tokens.insert(key, TokenRecord { user: username.to_owned(), expires: (unix_now() as u64 + TOKEN_LIFETIME) as i64 });
+        data.tokens.insert(key.clone(), TokenRecord { user: username.to_owned(), expires: (unix_now() as u64 + TOKEN_LIFETIME) as i64 });
+        let mut others: Vec<(String, i64)> = data.tokens.iter().filter(|(k, t)| t.user == username && **k != key).map(|(k, t)| (k.clone(), t.expires)).collect();
+        if others.len() >= MAX_TOKENS_PER_USER {
+            others.sort_by(|a, b| b.1.cmp(&a.1));
+            for (old, _) in others.into_iter().skip(MAX_TOKENS_PER_USER - 1) { data.tokens.remove(&old); }
+        }
         self.save_accounts(&mut data)?;
         Ok(token)
     }
@@ -177,9 +201,12 @@ async fn main() {
         .route("/api/register", post(register))
         .route("/api/login", post(login))
         .route("/api/me", get(me))
+        .route("/api/logout", post(logout))
         .route("/api/nickname", put(set_nickname))
+        .route("/api/handle", get(handle_available).put(set_handle))
         .route("/api/client-version", get(client_version))
         .route("/api/version", get(client_version))
+        .route("/download", get(download_latest))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
         .layer(DefaultBodyLimit::max(4096))
@@ -191,7 +218,9 @@ async fn main() {
 }
 
 async fn health(State(state): State<AppState>) -> String {
-    format!("ok rooms={}", state.0.rooms.lock().unwrap().len())
+    let rooms = state.0.rooms.lock().unwrap();
+    let public = rooms.values().filter(|room| room.public.load(Ordering::Relaxed)).count();
+    format!("ok\nrooms={}\npublic_rooms={}", rooms.len() - public, public)
 }
 async fn username_available(State(state): State<AppState>, Query(q): Query<NickQuery>) -> Json<Availability> {
     let name = q.name.unwrap_or_default(); let valid = valid_username(&name);
@@ -202,49 +231,101 @@ async fn register(State(state): State<AppState>, ConnectInfo(addr): ConnectInfo<
     let Json(body) = match body { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_username") };
     if !valid_username(&body.username) { return error(StatusCode::BAD_REQUEST, "invalid_username"); }
     if !valid_password(&body.password) { return error(StatusCode::BAD_REQUEST, "invalid_password"); }
+    if !strong_password(&body.password) { return error(StatusCode::BAD_REQUEST, "weak_password"); }
     let ip = client_ip(&state, addr, &headers);
     if !state.hit(&format!("register|{ip}"), 10, Duration::from_secs(3600)) { return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"); }
     let hash = password_hash(&body.password);
     {
         let mut data = state.0.accounts.lock().unwrap();
         if data.accounts.contains_key(&body.username) { return error(StatusCode::CONFLICT, "username_taken"); }
-        data.accounts.insert(body.username.clone(), Account { hash, created: unix_now(), nickname: None });
+        data.accounts.insert(body.username.clone(), Account { hash, created: unix_now(), nickname: None, handle: None, uid: Some(new_uid()) });
         if let Err(e) = state.save_accounts(&mut data) { eprintln!("account save failed: {e}"); return error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"); }
     }
     match state.issue_token(&body.username) {
-        Ok(token) => Json(AuthResponse { token, username: body.username, nickname: None }).into_response(),
+        Ok(token) => Json(AuthResponse { token, username: body.username, nickname: None, handle: None }).into_response(),
         Err(e) => { eprintln!("token save failed: {e}"); error(StatusCode::INTERNAL_SERVER_ERROR, "server_error") }
     }
 }
 async fn login(State(state): State<AppState>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Result<Json<Credentials>, axum::extract::rejection::JsonRejection>) -> Response {
     let Json(body) = match body { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_credentials") };
     if !valid_username(&body.username) || body.password.is_empty() || body.password.encode_utf16().count() > 128 { return error(StatusCode::BAD_REQUEST, "invalid_credentials"); }
-    let key = format!("login|{}|{}", client_ip(&state, addr, &headers), body.username);
-    if blocked(&state, &key, 8, Duration::from_secs(600)) { return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"); }
-    let account = state.0.accounts.lock().unwrap().accounts.get(&body.username).map(|a| (a.hash.clone(), a.nickname.clone()));
+    let _ = (addr, &headers);
+    let now = Instant::now();
+    {
+        let mut locks = state.0.lockouts.lock().unwrap();
+        if locks.len() > 10000 { locks.retain(|_, l| l.locked_until.is_some_and(|u| u > now) || now.duration_since(l.window_start) < LOCK_WINDOW); }
+        if let Some(lock) = locks.get_mut(&body.username) {
+            if let Some(until) = lock.locked_until {
+                if until > now { return locked_response((until - now).as_secs().max(1)); }
+                lock.locked_until = None;
+            }
+            if now.duration_since(lock.window_start) >= LOCK_WINDOW { locks.remove(&body.username); }
+        }
+    }
+    let account = state.0.accounts.lock().unwrap().accounts.get(&body.username).map(|a| (a.hash.clone(), a.nickname.clone(), a.handle.clone()));
     let valid = account.as_ref().map(|a| verify_password(&a.0, &body.password)).unwrap_or_else(|| { let _ = password_hash(&body.password); false });
-    if !valid { let _ = state.hit(&key, 8, Duration::from_secs(600)); return error(StatusCode::UNAUTHORIZED, "invalid_credentials"); }
-    state.0.rate.lock().unwrap().remove(&key);
+    if !valid {
+        let mut locks = state.0.lockouts.lock().unwrap();
+        let lock = locks.entry(body.username.clone()).or_insert(Lockout { fails: 0, strikes: 0, window_start: now, locked_until: None });
+        lock.fails += 1;
+        if lock.fails >= LOGIN_MAX_FAILS {
+            let secs = LOCK_STEPS[(lock.strikes as usize).min(LOCK_STEPS.len() - 1)];
+            lock.strikes += 1; lock.fails = 0;
+            lock.locked_until = Some(now + Duration::from_secs(secs));
+            return locked_response(secs);
+        }
+        let attempts = lock.fails;
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "invalid_credentials", "attempts": attempts, "max": LOGIN_MAX_FAILS }))).into_response();
+    }
+    state.0.lockouts.lock().unwrap().remove(&body.username);
     match state.issue_token(&body.username) {
-        Ok(token) => Json(AuthResponse { token, username: body.username, nickname: account.unwrap().1 }).into_response(),
+        Ok(token) => { let account = account.unwrap(); Json(AuthResponse { token, username: body.username, nickname: account.1, handle: account.2 }).into_response() },
         Err(e) => { eprintln!("token save failed: {e}"); error(StatusCode::INTERNAL_SERVER_ERROR, "server_error") }
     }
 }
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(user) = authenticated(&state, &headers) else { return error(StatusCode::UNAUTHORIZED, "unauthorized") };
-    let nickname = state.0.accounts.lock().unwrap().accounts.get(&user).and_then(|a| a.nickname.clone());
-    Json(MeResponse { username: user, nickname }).into_response()
+    let (nickname, handle) = state.0.accounts.lock().unwrap().accounts.get(&user).map(|a| (a.nickname.clone(), a.handle.clone())).unwrap_or((None, None));
+    Json(MeResponse { username: user, nickname, handle }).into_response()
+}
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else { return error(StatusCode::UNAUTHORIZED, "unauthorized") };
+    let key = hex(&Sha256::digest(token.as_bytes()));
+    let mut data = state.0.accounts.lock().unwrap();
+    if data.tokens.remove(&key).is_none() { return error(StatusCode::UNAUTHORIZED, "unauthorized"); }
+    if let Err(e) = state.save_accounts(&mut data) { eprintln!("account save failed: {e}"); return error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"); }
+    StatusCode::NO_CONTENT.into_response()
 }
 async fn set_nickname(State(state): State<AppState>, headers: HeaderMap, body: Result<Json<NicknameBody>, axum::extract::rejection::JsonRejection>) -> Response {
     let Some(user) = authenticated(&state, &headers) else { return error(StatusCode::UNAUTHORIZED, "unauthorized") };
     let Json(body) = match body { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_nickname") };
-    if !valid_nickname(&body.nickname) { return error(StatusCode::BAD_REQUEST, "invalid_nickname"); }
+    let cleared = body.nickname.trim().is_empty();
+    if !cleared && !valid_nickname(&body.nickname) { return error(StatusCode::BAD_REQUEST, "invalid_nickname"); }
     if !state.hit(&format!("nickname|{user}"), 60, Duration::from_secs(3600)) { return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"); }
-    let nickname = body.nickname.trim().to_owned();
     let mut data = state.0.accounts.lock().unwrap();
-    if let Some(account) = data.accounts.get_mut(&user) { account.nickname = Some(nickname.clone()); }
+    let handle = data.accounts.get(&user).and_then(|a| a.handle.clone());
+    if cleared && handle.is_none() { return error(StatusCode::BAD_REQUEST, "invalid_nickname"); }
+    let nickname = if cleared { None } else { Some(body.nickname.trim().to_owned()) };
+    if let Some(account) = data.accounts.get_mut(&user) { account.nickname = nickname.clone(); }
     if let Err(e) = state.save_accounts(&mut data) { eprintln!("account save failed: {e}"); return error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"); }
-    Json(MeResponse { username: user, nickname: Some(nickname) }).into_response()
+    Json(MeResponse { username: user, nickname, handle }).into_response()
+}
+async fn handle_available(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<NickQuery>) -> Json<Availability> {
+    let name = q.name.unwrap_or_default(); let valid = valid_handle(&name);
+    let me = authenticated(&state, &headers);
+    let available = valid && !handle_taken(&state.0.accounts.lock().unwrap(), &name, me.as_deref());
+    Json(Availability { valid, available })
+}
+async fn set_handle(State(state): State<AppState>, headers: HeaderMap, body: Result<Json<HandleBody>, axum::extract::rejection::JsonRejection>) -> Response {
+    let Some(user) = authenticated(&state, &headers) else { return error(StatusCode::UNAUTHORIZED, "unauthorized") };
+    let Json(body) = match body { Ok(v) => v, Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_handle") };
+    if !valid_handle(&body.handle) { return error(StatusCode::BAD_REQUEST, "invalid_handle"); }
+    if !state.hit(&format!("handle|{user}"), 30, Duration::from_secs(3600)) { return error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"); }
+    let mut data = state.0.accounts.lock().unwrap();
+    if handle_taken(&data, &body.handle, Some(&user)) { return error(StatusCode::CONFLICT, "handle_taken"); }
+    let nickname = match data.accounts.get_mut(&user) { Some(account) => { account.handle = Some(body.handle.clone()); account.nickname.clone() } None => return error(StatusCode::UNAUTHORIZED, "unauthorized") };
+    if let Err(e) = state.save_accounts(&mut data) { eprintln!("account save failed: {e}"); return error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"); }
+    Json(MeResponse { username: user, nickname, handle: Some(body.handle) }).into_response()
 }
 async fn client_version(State(state): State<AppState>) -> Response {
     match tokio::fs::read(state.0.data_dir.join("client-version.json")).await {
@@ -252,6 +333,14 @@ async fn client_version(State(state): State<AppState>) -> Response {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+async fn download_latest(State(state): State<AppState>) -> Response {
+    let Ok(bytes) = tokio::fs::read(state.0.data_dir.join("client-version.json")).await else { return StatusCode::NOT_FOUND.into_response(); };
+    let Some(url) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::to_owned)) else { return StatusCode::NOT_FOUND.into_response(); };
+    let path = url.trim().trim_start_matches('/');
+    if !path.starts_with("downloads/") || path.contains("..") || path.contains('\\') { return StatusCode::NOT_FOUND.into_response(); }
+    axum::response::Redirect::temporary(&format!("/{path}")).into_response()
 }
 
 async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -265,19 +354,22 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
 
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
-    let member = Arc::new(Member { nick, user, sounds: Mutex::new((None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None) });
+    let uid = user.as_deref().and_then(|u| account_uid(&state, u));
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     loop {
         tokio::select! {
             outgoing = rx.recv() => {
                 let Some(outgoing) = outgoing else { break };
+                if matches!(outgoing, Outgoing::Close) { break; }
                 let label = match &outgoing {
                     Outgoing::Text(text) => serde_json::from_str::<serde_json::Value>(text).ok()
                         .and_then(|value| value.get("t").and_then(|kind| kind.as_str()).map(str::to_owned))
                         .unwrap_or_else(|| "invalid-json".to_owned()),
                     Outgoing::Event(..) => "event".to_owned(),
+                    Outgoing::Close => String::new(),
                 };
-                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(vec![slot, kind, velocity].into()) };
+                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(vec![slot, kind, velocity].into()), Outgoing::Close => break };
                 if sink.send(msg).await.is_err() {
                     eprintln!("WebSocket: failed to send {label} frame");
                     break;
@@ -294,7 +386,17 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
             }
         }
     }
-    leave_room(&state, &member);
+    let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+    if let Some(room) = room {
+        member.offline.store(true, Ordering::Relaxed);
+        send_members(&room, None);
+        let state = state.clone();
+        let member = member.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(OFFLINE_GRACE).await;
+            if member.offline.load(Ordering::Relaxed) { leave_room(&state, &member); }
+        });
+    }
 }
 
 fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
@@ -311,7 +413,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             if rooms.len() >= state.0.max_rooms { send_error(member, "server_full"); return; }
             for _ in 0..20 {
                 let code = new_code(); if rooms.contains_key(&code) { continue; }
-                let room = Arc::new(Room { code: code.clone(), slots: Mutex::new(vec![None; state.0.room_size]) });
+                let room = Arc::new(Room { code: code.clone(), slots: Mutex::new(vec![None; state.0.room_size]), public: AtomicBool::new(false), host: Mutex::new(Some(member.clone())), stats: Mutex::new(HashMap::new()), chat: AtomicBool::new(false), next_seq: AtomicU64::new(0) });
                 rooms.insert(code.clone(), room.clone()); drop(rooms);
                 if add_member(&room, member.clone()) {
                     eprintln!("WebSocket: created room and queued joined response");
@@ -331,11 +433,105 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             if !add_member(&room, member.clone()) { send_error(member, "room_full"); return; }
             send_members(&room, Some(member));
         }
-        "sounds" => {
-            *member.sounds.lock().unwrap() = (clean_sound(message.key), clean_sound(message.mouse), clean_sound(message.pen));
+        "join_random" => {
+            if member.room.lock().unwrap().is_some() { send_error(member, "already_in_room"); return; }
+            let mut candidates: Vec<Arc<Room>> = state.0.rooms.lock().unwrap().values()
+                .filter(|room| room.public.load(Ordering::Relaxed) && room.slots.lock().unwrap().iter().any(Option::is_none))
+                .cloned().collect();
+            let mut rng = OsRng;
+            while !candidates.is_empty() {
+                let room = candidates.swap_remove(rng.gen_range(0..candidates.len()));
+                if add_member(&room, member.clone()) { send_members(&room, Some(member)); return; }
+            }
+            send_error(member, "no_public_rooms");
+        }
+        "resume" => {
+            if member.room.lock().unwrap().is_some() { send_error(member, "already_in_room"); return; }
+            let code = message.code.unwrap_or_default().trim().to_ascii_uppercase();
+            let key = message.key.unwrap_or_default();
+            if !valid_room_code(&code) || key.is_empty() { send_error(member, "not_found"); return; }
+            let room = state.0.rooms.lock().unwrap().get(&code).cloned();
+            let Some(room) = room else { send_error(member, "not_found"); return; };
+            let old = {
+                let mut slots = room.slots.lock().unwrap();
+                match slots.iter().position(|m| m.as_ref().is_some_and(|m| m.resume_key == key)) {
+                    Some(index) => {
+                        let old = slots[index].take().unwrap();
+                        slots[index] = Some(member.clone());
+                        *member.slot.lock().unwrap() = Some(index);
+                        *member.room.lock().unwrap() = Some(Arc::downgrade(&room));
+                        *member.joined_at.lock().unwrap() = *old.joined_at.lock().unwrap();
+                        member.events.store(old.events.load(Ordering::Relaxed), Ordering::Relaxed);
+                        member.join_seq.store(old.join_seq.load(Ordering::Relaxed), Ordering::Relaxed);
+                        Some(old)
+                    }
+                    None => None,
+                }
+            };
+            let Some(old) = old else { send_error(member, "not_found"); return; };
+            {
+                let mut host = room.host.lock().unwrap();
+                if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, &old)) { *host = Some(member.clone()); }
+            }
+            old.offline.store(false, Ordering::Relaxed);
+            old.room.lock().unwrap().take();
+            old.slot.lock().unwrap().take();
+            let _ = old.tx.try_send(Outgoing::Close);
+            send_members(&room, Some(member));
+        }
+        "visibility" => {
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let Some(room) = room else { return; };
+            let is_host = room.host.lock().unwrap().as_ref().is_some_and(|host| Arc::ptr_eq(host, member));
+            if is_host { room.public.store(message.public.unwrap_or(false), Ordering::Relaxed); }
+            send_members(&room, None);
+        }
+        "chat_enable" => {
+            // 채팅은 호스트만 켤 수 있고, 한 번 켜면 구름이 닫힐 때까지 끌 수 없다.
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let Some(room) = room else { return; };
+            let is_host = room.host.lock().unwrap().as_ref().is_some_and(|host| Arc::ptr_eq(host, member));
+            if is_host { room.chat.store(true, Ordering::Relaxed); }
+            send_members(&room, None);
+        }
+        "chat" => {
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let Some(room) = room else { return; };
+            if !room.chat.load(Ordering::Relaxed) { return; }
+            let Some(text) = message.text.as_deref().map(clean_chat).filter(|t| !t.is_empty()) else { return; };
+            if !state.hit(&format!("chat|{}", member.cid), 10, Duration::from_secs(10)) { return; }
+            let Some(slot) = *member.slot.lock().unwrap() else { return; };
+            let emoji = member.sounds.lock().unwrap().3.clone();
+            // 채팅은 서버에 저장하지 않고 지금 구름에 있는 사람에게만 바로 전달한다.
+            let payload = serde_json::json!({ "t": "chat", "slot": slot, "nick": member.nick.lock().unwrap().clone(), "emoji": emoji, "text": text, "time": unix_ms() }).to_string();
+            let recipients: Vec<Arc<Member>> = room.slots.lock().unwrap().iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).cloned().collect();
+            for recipient in recipients { let _ = recipient.tx.try_send(Outgoing::Text(payload.clone())); }
+        }
+        "profile" => {
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let Some(room) = room else { return; };
+            let Some(index) = message.slot else { return; };
+            let target = room.slots.lock().unwrap().get(index).cloned().flatten();
+            let Some(target) = target else { return; };
+            let (handle, created) = match &target.user {
+                Some(user) => state.0.accounts.lock().unwrap().accounts.get(user).map(|a| (a.handle.clone(), Some(a.created))).unwrap_or((None, None)),
+                None => (None, None),
+            };
+            let emoji = target.sounds.lock().unwrap().3.clone();
+            let (past_stayed, past_events) = room.stats.lock().unwrap().get(&stat_key(&target)).map(|s| (s.stayed, s.events)).unwrap_or((0, 0));
+            let reply = serde_json::json!({ "t": "profile", "slot": index, "nick": target.nick.lock().unwrap().clone(), "emoji": emoji, "handle": handle, "created": created, "stayed": past_stayed + (unix_now() - *target.joined_at.lock().unwrap()).max(0), "events": past_events + target.events.load(Ordering::Relaxed) });
+            let _ = member.tx.try_send(Outgoing::Text(reply.to_string()));
+        }
+        "nick" => {
+            let Some(nick) = message.nick.map(|n| n.trim().to_owned()).filter(|n| valid_nickname(n)) else { return; };
+            *member.nick.lock().unwrap() = nick;
             if let Some(room) = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade) { send_members(&room, None); }
         }
-        "leave" => { leave_room(state, member); send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None }); }
+        "sounds" => {
+            *member.sounds.lock().unwrap() = (clean_sound(message.key), clean_sound(message.mouse), clean_sound(message.pen), clean_emoji(message.emoji));
+            if let Some(room) = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade) { send_members(&room, None); }
+        }
+        "leave" => { leave_room(state, member); send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None }); }
         _ => {}
     }
 }
@@ -345,10 +541,12 @@ fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
     let Some(room) = room else { return; };
     let slot = member.slot.lock().unwrap().unwrap_or(0).min(255) as u8;
     for event in bytes.chunks_exact(CLIENT_EVENT_SIZE) {
-        if !KNOWN_KINDS.contains(&event[0]) || !consume_event(member) { continue; }
+        if !KNOWN_KINDS.contains(&event[0]) { continue; }
+        member.events.fetch_add(1, Ordering::Relaxed); // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
+        if !consume_event(member) { continue; }
         let slots = room.slots.lock().unwrap();
         for recipient in slots.iter().flatten() {
-            if !Arc::ptr_eq(recipient, member) { let _ = recipient.tx.try_send(Outgoing::Event(slot, event[0], event[1])); }
+            if !Arc::ptr_eq(recipient, member) && !recipient.offline.load(Ordering::Relaxed) { let _ = recipient.tx.try_send(Outgoing::Event(slot, event[0], event[1])); }
         }
     }
 }
@@ -362,27 +560,50 @@ fn add_member(room: &Arc<Room>, member: Arc<Member>) -> bool {
     let mut slots = room.slots.lock().unwrap();
     let Some(slot) = slots.iter().position(Option::is_none) else { return false; };
     slots[slot] = Some(member.clone());
+    *member.joined_at.lock().unwrap() = unix_now(); member.events.store(0, Ordering::Relaxed);
+    member.join_seq.store(room.next_seq.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
     *member.slot.lock().unwrap() = Some(slot); *member.room.lock().unwrap() = Some(Arc::downgrade(room)); true
 }
 fn send_members(room: &Arc<Room>, joined: Option<&Arc<Member>>) {
     let slots = room.slots.lock().unwrap();
     let members: Vec<MemberInfo> = slots.iter().enumerate().filter_map(|(i, m)| m.as_ref().map(|m| {
-        let sounds = m.sounds.lock().unwrap(); MemberInfo { slot: i, nick: m.nick.clone(), user: m.user.clone(), key: sounds.0.clone(), mouse: sounds.1.clone(), pen: sounds.2.clone() }
+        let sounds = m.sounds.lock().unwrap(); MemberInfo { slot: i, order: m.join_seq.load(Ordering::Relaxed), offline: m.offline.load(Ordering::Relaxed), nick: m.nick.lock().unwrap().clone(), cid: m.cid.clone(), uid: m.uid.clone(), emoji: sounds.3.clone(), key: sounds.0.clone(), mouse: sounds.1.clone(), pen: sounds.2.clone() }
     })).collect();
-    let recipients: Vec<Arc<Member>> = slots.iter().flatten().cloned().collect();
+    let recipients: Vec<Arc<Member>> = slots.iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).cloned().collect();
     drop(slots);
+    let public = room.public.load(Ordering::Relaxed);
+    let chat = room.chat.load(Ordering::Relaxed);
+    let host = room.host.lock().unwrap().as_ref().and_then(|host| *host.slot.lock().unwrap());
     for member in recipients {
         let is_joined = joined.is_some_and(|j| Arc::ptr_eq(j, &member));
-        send(&member, ServerMessage { t: if is_joined { "joined" } else { "members" }.into(), code: if is_joined { Some(room.code.clone()) } else { None }, me: if is_joined { *member.slot.lock().unwrap() } else { None }, members: Some(members.clone()), error: None });
+        send(&member, ServerMessage { t: if is_joined { "joined" } else { "members" }.into(), code: if is_joined { Some(room.code.clone()) } else { None }, me: if is_joined { *member.slot.lock().unwrap() } else { None }, members: Some(members.clone()), error: None, public: Some(public), host, chat: Some(chat) });
+        if is_joined {
+            let _ = member.tx.try_send(Outgoing::Text(serde_json::json!({ "t": "resume", "code": room.code, "key": member.resume_key }).to_string()));
+        }
     }
 }
 fn leave_room(state: &AppState, member: &Arc<Member>) {
     let room = member.room.lock().unwrap().take().and_then(|r| r.upgrade()); let Some(room) = room else { return; };
     let code = room.code.clone();
     let slot = member.slot.lock().unwrap().take();
+    {
+        // 이번에 머무른 시간과 입력 수를 구름의 누적 기록에 더한다. 구름이 닫히면 기록도 함께 사라진다.
+        let stayed = (unix_now() - *member.joined_at.lock().unwrap()).max(0);
+        let events = member.events.swap(0, Ordering::Relaxed);
+        let mut stats = room.stats.lock().unwrap();
+        let stat = stats.entry(stat_key(member)).or_default();
+        stat.stayed += stayed; stat.events += events;
+    }
     let mut slots = room.slots.lock().unwrap();
     if let Some(i) = slot { if slots.get(i).and_then(Option::as_ref).is_some_and(|m| Arc::ptr_eq(m, member)) { slots[i] = None; } }
-    let empty = slots.iter().all(Option::is_none); drop(slots);
+    let empty = slots.iter().all(Option::is_none);
+    let online: Vec<&Arc<Member>> = slots.iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).collect();
+    let remaining: Vec<&Arc<Member>> = if online.is_empty() { slots.iter().flatten().collect() } else { online };
+    let successor = if remaining.is_empty() { None } else { Some(remaining[OsRng.gen_range(0..remaining.len())].clone()) }; drop(slots);
+    {
+        let mut host = room.host.lock().unwrap();
+        if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, member)) { *host = successor; }
+    }
     if empty { state.0.rooms.lock().unwrap().remove(&code); } else { send_members(&room, None); }
 }
 fn send(member: &Arc<Member>, message: ServerMessage) {
@@ -393,10 +614,16 @@ fn send(member: &Arc<Member>, message: ServerMessage) {
         }
     }
 }
-fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { t: "error".into(), code: None, me: None, members: None, error: Some(error.into()) }); }
+fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { t: "error".into(), code: None, me: None, members: None, error: Some(error.into()), public: None, host: None, chat: None }); }
 
 fn valid_username(s: &str) -> bool { (3..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') }
-fn valid_password(s: &str) -> bool { (8..=128).contains(&s.encode_utf16().count()) }
+fn valid_password(s: &str) -> bool { (8..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()) }
+fn strong_password(s: &str) -> bool { s.bytes().any(|b| b.is_ascii_alphabetic()) && s.bytes().any(|b| b.is_ascii_digit()) }
+fn valid_handle(s: &str) -> bool { (3..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.') }
+fn handle_taken(data: &AccountData, handle: &str, except: Option<&str>) -> bool {
+    data.accounts.iter().any(|(user, account)| Some(user.as_str()) != except && account.handle.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(handle)))
+}
+fn clean_emoji(s: Option<String>) -> Option<String> { s.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')) }
 fn valid_nickname(s: &str) -> bool {
     let s = s.trim(); let count = s.graphemes(true).count();
     !s.is_empty() && s.encode_utf16().count() <= 1024 && count <= 128 && s.chars().all(|c| !c.is_control() && !matches!(c as u32, 0x202a..=0x202e | 0x2066..=0x2069))
@@ -424,13 +651,25 @@ fn client_ip(state: &AppState, addr: SocketAddr, headers: &HeaderMap) -> String 
     if state.0.trust_proxy { if let Some(ip) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|s| s.split(',').next()).map(str::trim) { return ip.to_owned(); } }
     addr.ip().to_string()
 }
-fn blocked(state: &AppState, key: &str, max: u32, window: Duration) -> bool {
-    let now = Instant::now(); let all = state.0.rate.lock().unwrap();
-    all.get(key).is_some_and(|b| now.duration_since(b.start) <= window && b.count >= max)
+fn locked_response(retry_after: u64) -> Response {
+    (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({ "error": "locked", "retryAfter": retry_after }))).into_response()
 }
 fn error(status: StatusCode, code: &str) -> Response { (status, Json(ErrorBody { error: code.to_owned() })).into_response() }
+// 다른 사용자에게 공개되는 계정 식별자. 로그인 ID와 무관한 무작위 값이며, 클라이언트가 사용자별 음소거를 기억하는 데 쓴다.
+fn new_uid() -> String { let mut bytes = [0u8; 12]; OsRng.fill_bytes(&mut bytes); base64_url(&bytes) }
+fn account_uid(state: &AppState, user: &str) -> Option<String> {
+    let mut data = state.0.accounts.lock().unwrap();
+    let account = data.accounts.get_mut(user)?;
+    if let Some(uid) = &account.uid { return Some(uid.clone()); }
+    let uid = new_uid();
+    account.uid = Some(uid.clone());
+    if let Err(e) = state.save_accounts(&mut data) { eprintln!("account save failed: {e}"); }
+    Some(uid)
+}
 fn new_code() -> String { let mut rng = OsRng; (0..6).map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char).collect() }
 fn base64_url(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) }
 fn hex(b: &[u8]) -> String { b.iter().map(|v| format!("{v:02X}")).collect() }
+fn unix_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 }
+fn clean_chat(text: &str) -> String { text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(200).collect() }
 fn unix_now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 }
 fn env_int(name: &str, fallback: i64, min: i64, max: i64) -> i64 { std::env::var(name).ok().and_then(|v| v.parse().ok()).map(|v: i64| v.clamp(min, max)).unwrap_or(fallback) }

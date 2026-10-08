@@ -16,6 +16,8 @@ struct PenDeviceState {
     contacts: HashMap<usize, PenContact>,
     pressed_keys: HashSet<u32>,
     pressed_mouse: HashSet<u16>,
+    // SendInput으로 합성된 Ctrl이 눌려 있는지(가로 휠 -> Ctrl+Tab 판별용)
+    injected_ctrl: bool,
     app: AppHandle,
 }
 
@@ -39,6 +41,7 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
         contacts: HashMap::new(),
         pressed_keys: HashSet::new(),
         pressed_mouse: HashSet::new(),
+        injected_ctrl: false,
         app,
     }));
     // Background input is observed with Raw Input; no low-level keyboard hook
@@ -106,9 +109,28 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let key_identity = (u32::from(key.MakeCode) << 16)
             | (u32::from(key.VKey) << 8)
             | u32::from(key.Flags & 0x06);
+        // SendInput 등으로 합성된 키 입력은 Raw Input의 hDevice가 NULL이다.
+        // 마우스 드라이버가 가로 휠을 Ctrl(+Shift)+Tab으로 바꿔 보내는 경우가 이에 해당한다.
+        let injected = device_id == 0;
+        let is_modifier = matches!(key.VKey, 0x10 | 0xA0 | 0xA1 | 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5);
+        let is_ctrl = matches!(key.VKey, 0x11 | 0xA2 | 0xA3);
         let (kind, app) = {
             let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
-            let kind = if released {
+            let kind = if injected {
+                if is_ctrl { state.injected_ctrl = !released; }
+                if is_modifier {
+                    None // 합성된 Shift/Ctrl/Alt는 키보드 소리를 내지 않는다.
+                } else if released {
+                    state.pressed_keys.remove(&key_identity);
+                    None
+                } else if !state.pressed_keys.insert(key_identity) {
+                    None
+                } else if key.VKey == 0x09 && state.injected_ctrl {
+                    Some(2) // 가로 휠: 일반 휠과 같은 소리
+                } else {
+                    raw_key_down_kind(key.VKey).filter(|kind| *kind != 49)
+                }
+            } else if released {
                 if !state.pressed_keys.remove(&key_identity) { return; }
                 raw_key_release_kind(key.VKey)
             } else if state.pressed_keys.insert(key_identity) {
@@ -118,6 +140,13 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
             };
             (kind, state.app.clone())
         };
+        // 원인 파악용: 합성 입력이거나 매핑 안 된 키(kind 49)는 키 정보를 로그로 남긴다.
+        if !released && (injected || kind == Some(49)) {
+            let (vk, make, kflags) = (key.VKey, key.MakeCode, key.Flags);
+            crate::diagnostic_log(format!(
+                "raw key vk=0x{vk:02X} make=0x{make:02X} flags=0x{kflags:02X} device={device_id:#x} injected={injected} -> kind={kind:?}"
+            ));
+        }
         if let Some(kind) = kind {
             let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
         }

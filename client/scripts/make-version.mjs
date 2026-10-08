@@ -30,7 +30,7 @@ if (matching.length === 0) {
 const setup = matching.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
 
 mkdirSync(outDir, { recursive: true });
-const name = basename(setup);
+const name = "Cloudroom64Setup.exe";
 const target = join(outDir, name);
 copyFileSync(setup, target);
 const sha256 = createHash("sha256").update(readFileSync(target)).digest("hex");

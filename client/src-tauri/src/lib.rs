@@ -7,6 +7,8 @@ use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::A
 pub mod protocol;
 mod input;
 mod updater;
+mod mixer;
+mod audio;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -103,6 +105,9 @@ struct Preferences {
     token: Option<String>,
     is_guest: bool,
     nickname: String,
+    handle: Option<String>,
+    emoji: String,
+    theme: String,
     volume: u8,
     speaker_device: Option<String>,
     speaker_device_name: Option<String>,
@@ -114,24 +119,30 @@ struct Preferences {
     tablet_sound: String,
     listen_self: bool,
     minimize_to_tray: bool,
+    idle_minutes: u32,
+    resume_code: Option<String>,
+    resume_key: Option<String>,
+    user_volumes: std::collections::HashMap<String, u8>,
     others_use_my_sounds: bool,
     spatial_audio: bool,
     channel_balance: u8,
     window_width: u32,
     window_height: u32,
     log_enabled: bool,
+    muted_users: Vec<String>,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             server_url: "https://cr.nanliburusu.com/".into(), username: None, token: None,
-            is_guest: false, nickname: String::new(), volume: 80,
+            is_guest: false, nickname: String::new(), handle: None, emoji: "1f4a7".into(), theme: "cloudroom".into(), volume: 50,
             speaker_device: None, speaker_device_name: None,
-            keyboard_volume: 100, mouse_volume: 100, tablet_volume: 100,
+            keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, others_use_my_sounds: false, spatial_audio: true,
-            channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false,
+            listen_self: false, minimize_to_tray: true, idle_minutes: 30, resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: false,
+            channel_balance: 50, window_width: 951, window_height: 692, log_enabled: false,
+            muted_users: Vec::new(),
         }
     }
 }
@@ -176,6 +187,37 @@ pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+#[tauri::command]
+fn list_output_devices() -> Vec<audio::DeviceInfo> {
+    audio::list_devices()
+}
+
+#[tauri::command]
+async fn set_output_device(engine: State<'_, audio::AudioEngine>, name: Option<String>) -> Result<bool, String> {
+    Ok(engine.set_device(name.filter(|value| !value.is_empty())))
+}
+
+fn load_sound_bytes(app: &tauri::AppHandle, url: &str) -> Result<Vec<u8>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if let Some(rest) = url.strip_prefix("data:") {
+        let (_, payload) = rest.split_once(',').ok_or_else(|| "invalid_data_url".to_owned())?;
+        return STANDARD.decode(payload.trim()).map_err(|e| e.to_string());
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let resolver = app.asset_resolver();
+    for candidate in [path.to_owned(), path.trim_start_matches('/').to_owned()] {
+        if let Some(asset) = resolver.get(candidate) {
+            return Ok(asset.bytes.to_vec());
+        }
+    }
+    Err("asset_not_found".into())
+}
+
+#[tauri::command]
+async fn play_sound(app: tauri::AppHandle, engine: State<'_, audio::AudioEngine>, url: String, gain: f32) -> Result<(), String> {
+    engine.play(&url, gain, || load_sound_bytes(&app, &url))
 }
 
 #[tauri::command]
@@ -276,7 +318,9 @@ async fn api_request(
     }
     let value = response.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
-        return Err(value.get("error").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| format!("http_{}", status.as_u16())));
+        let code = value.get("error").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| format!("http_{}", status.as_u16()));
+        let extra = ["attempts", "max", "retryAfter"].iter().filter_map(|key| value.get(*key).map(|v| (key.to_string(), v.clone()))).collect::<serde_json::Map<_, _>>();
+        return Err(if extra.is_empty() { code } else { format!("{code}|{}", serde_json::Value::Object(extra)) });
     }
     Ok(value)
 }
@@ -293,6 +337,9 @@ async fn connect_session(
     pen_sound: String,
     create: bool,
     code: Option<String>,
+    random: Option<bool>,
+    emoji: Option<String>,
+    resume_key: Option<String>,
 ) -> Result<String, String> {
     if let Some(mut previous) = session.writer.lock().await.take() {
         let _ = previous.send(Message::Close(None)).await;
@@ -323,9 +370,9 @@ async fn connect_session(
             other => format!("websocket_connect: {other}"),
         })?;
     let (mut writer, mut reader) = stream.split();
-    let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound}).to_string();
+    let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string();
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let control = if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
+    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random"}) } else if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     let initial_message = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
@@ -434,7 +481,6 @@ fn set_minimize_to_tray(enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     updater::startup_housekeeping();
     LOGGING_ENABLED.store(load_settings().log_enabled, Ordering::Relaxed);
@@ -446,7 +492,8 @@ pub fn run() {
             }
         }))
         .manage(SessionState::default())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, open_log_folder, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .manage(audio::AudioEngine::new())
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, list_output_devices, set_output_device, play_sound, open_log_folder, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
         .setup(|app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

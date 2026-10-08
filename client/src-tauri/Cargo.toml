@@ -1,6 +1,6 @@
 [package]
 name = "cloudroom"
-version = "0.0.5"
+version = "0.1.0"
 edition = "2024"
 
 [lib]
@@ -21,6 +21,9 @@ rdev = "0.5.3"
 png = "0.18.1"
 futures-util = "0.3"
 sha2 = "0.10"
+cpal = "0.15"
+hound = "3.5"
+base64 = "0.22"
 tokio = { version = "1", features = ["sync"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 
