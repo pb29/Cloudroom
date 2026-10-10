@@ -12,6 +12,7 @@ mod audio;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
+static INPUT_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
 const LOG_LIMIT_BYTES: u64 = 256 * 1024;
 
 type SessionStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -120,15 +121,18 @@ struct Preferences {
     listen_self: bool,
     minimize_to_tray: bool,
     idle_minutes: u32,
+    use_24h: bool,
     resume_code: Option<String>,
     resume_key: Option<String>,
     user_volumes: std::collections::HashMap<String, u8>,
     others_use_my_sounds: bool,
     spatial_audio: bool,
+    channel_balance_enabled: bool,
     channel_balance: u8,
     window_width: u32,
     window_height: u32,
     log_enabled: bool,
+    input_log_enabled: bool,
     muted_users: Vec<String>,
 }
 
@@ -140,8 +144,8 @@ impl Default for Preferences {
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, idle_minutes: 30, resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: false,
-            channel_balance: 50, window_width: 951, window_height: 692, log_enabled: false,
+            listen_self: false, minimize_to_tray: true, idle_minutes: 30, use_24h: false, resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
+            channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
     }
@@ -161,6 +165,11 @@ fn log_directory() -> Result<PathBuf, String> {
 
 fn diagnostic_log_path() -> Result<PathBuf, String> {
     log_directory().map(|directory| directory.join("cloudroom.log"))
+}
+
+pub(crate) fn input_log(message: impl AsRef<str>) {
+    if !INPUT_LOGGING_ENABLED.load(Ordering::Relaxed) { return; }
+    diagnostic_log(message);
 }
 
 pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
@@ -216,8 +225,21 @@ fn load_sound_bytes(app: &tauri::AppHandle, url: &str) -> Result<Vec<u8>, String
 }
 
 #[tauri::command]
-async fn play_sound(app: tauri::AppHandle, engine: State<'_, audio::AudioEngine>, url: String, gain: f32) -> Result<(), String> {
-    engine.play(&url, gain, || load_sound_bytes(&app, &url))
+async fn play_sound(app: tauri::AppHandle, engine: State<'_, audio::AudioEngine>, url: String, gain: f32, left: Option<f32>, right: Option<f32>, azimuth: Option<f32>, depth: Option<f32>, spread: Option<f32>, eq: Option<bool>) -> Result<(), String> {
+    let placement = mixer::Placement {
+        left: left.unwrap_or(1.0),
+        right: right.unwrap_or(1.0),
+        azimuth: azimuth.unwrap_or(0.0),
+        depth: depth.unwrap_or(0.0),
+        spread: spread.unwrap_or(0.0),
+        eq: eq.unwrap_or(false),
+    };
+    engine.play(&url, gain, placement, || load_sound_bytes(&app, &url))
+}
+
+#[tauri::command]
+fn set_input_logging(enabled: bool) {
+    INPUT_LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -240,6 +262,19 @@ fn open_log_folder() -> Result<(), String> {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let program = "xdg-open";
     std::process::Command::new(program).arg(&directory).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if url.len() > 2048 || !url.starts_with("https://") || url.len() <= 8 { return Err("invalid url".into()); }
+    if url.chars().any(|c| !c.is_ascii_graphic() || matches!(c, '"' | '<' | '>' | '^' | '`' | '{' | '}' | '|' | '\\')) { return Err("invalid url".into()); }
+    #[cfg(windows)]
+    let mut command = { let mut command = std::process::Command::new("rundll32"); command.arg("url.dll,FileProtocolHandler"); command };
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -403,10 +438,12 @@ async fn connect_session(
                 Ok(Message::Binary(data)) => { let _ = app_for_reader.emit("session-binary", data.to_vec()); }
                 Ok(Message::Close(frame)) => {
                     close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
+                    diagnostic_log(format!("session socket: server close frame: {close_reason}"));
                     break;
                 }
                 Err(error) => {
                     close_reason = format!("{error}");
+                    diagnostic_log(format!("session socket: read error: {close_reason}"));
                     break;
                 }
                 _ => {}
@@ -414,11 +451,27 @@ async fn connect_session(
         }
         let state = app_for_reader.state::<SessionState>();
         if state.generation.load(Ordering::Relaxed) == generation {
+            diagnostic_log(format!("session socket closed: {close_reason}"));
             let _ = app_for_reader.emit("session-closed", close_reason);
             *state.writer.lock().await = None;
         }
     });
+    let app_for_ping = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let state = app_for_ping.state::<SessionState>();
+            if state.generation.load(Ordering::Relaxed) != generation { break; }
+            let mut guard = state.writer.lock().await;
+            let Some(writer) = guard.as_mut() else { break; };
+            if let Err(error) = writer.send(Message::Ping(Vec::<u8>::new().into())).await {
+                diagnostic_log(format!("session socket: keepalive ping failed: {error}"));
+                break;
+            }
+        }
+    });
     let _ = response;
+    diagnostic_log("session socket connected");
     Ok(initial_message)
 }
 
@@ -437,8 +490,11 @@ async fn send_session_binary(session: State<'_, SessionState>, data: Vec<u8>) ->
 }
 
 #[tauri::command]
-async fn disconnect_session(session: State<'_, SessionState>) -> Result<(), String> {
+async fn disconnect_session(session: State<'_, SessionState>, leave: Option<bool>) -> Result<(), String> {
     if let Some(mut writer) = session.writer.lock().await.take() {
+        if leave.unwrap_or(false) {
+            let _ = writer.send(Message::Text("{\"t\":\"leave\"}".into())).await;
+        }
         writer.send(Message::Close(None)).await.map_err(|e| format!("websocket_send: {e}"))?;
     }
     Ok(())
@@ -483,7 +539,9 @@ fn set_minimize_to_tray(enabled: bool) {
 
 pub fn run() {
     updater::startup_housekeeping();
-    LOGGING_ENABLED.store(load_settings().log_enabled, Ordering::Relaxed);
+    let startup_settings = load_settings();
+    LOGGING_ENABLED.store(startup_settings.log_enabled, Ordering::Relaxed);
+    INPUT_LOGGING_ENABLED.store(startup_settings.input_log_enabled, Ordering::Relaxed);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -493,7 +551,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, list_output_devices, set_output_device, play_sound, open_log_folder, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
         .setup(|app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

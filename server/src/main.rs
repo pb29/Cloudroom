@@ -12,7 +12,7 @@ use rand::{rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, Weak},
@@ -31,6 +31,8 @@ const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
 const OFFLINE_GRACE: Duration = Duration::from_secs(300);
+const PING_INTERVAL: Duration = Duration::from_secs(25);
+const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const PBKDF2_ITERATIONS: u32 = 120_000;
 
 #[derive(Clone)]
@@ -49,17 +51,23 @@ struct Inner {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
 struct AccountData {
-    #[serde(default)] accounts: HashMap<String, Account>,
-    #[serde(default)] tokens: HashMap<String, TokenRecord>,
+    #[serde(default, alias = "Accounts")] accounts: BTreeMap<String, Account>,
+    #[serde(default, alias = "Tokens")] tokens: BTreeMap<String, TokenRecord>,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Account { hash: String, created: i64, nickname: Option<String>, #[serde(default)] handle: Option<String>, #[serde(default)] uid: Option<String> }
+struct Account {
+    #[serde(alias = "Hash")] hash: String,
+    #[serde(alias = "Created")] created: i64,
+    #[serde(alias = "Nickname")] nickname: Option<String>,
+    #[serde(default, alias = "Handle")] handle: Option<String>,
+    #[serde(default, alias = "Uid")] uid: Option<String>,
+}
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct TokenRecord { user: String, expires: i64 }
+struct TokenRecord {
+    #[serde(alias = "User")] user: String,
+    #[serde(alias = "Expires")] expires: i64,
+}
 struct Bucket { count: u32, start: Instant }
 struct Lockout { fails: u32, strikes: u32, window_start: Instant, locked_until: Option<Instant> }
 const LOGIN_MAX_FAILS: u32 = 5;
@@ -121,15 +129,29 @@ struct Stat { stayed: i64, events: u64 }
 struct Room { code: String, slots: Mutex<Vec<Option<Arc<Member>>>>, public: AtomicBool, host: Mutex<Option<Arc<Member>>>, stats: Mutex<HashMap<String, Stat>>, chat: AtomicBool, next_seq: AtomicU64 }
 fn stat_key(member: &Member) -> String { member.uid.clone().unwrap_or_else(|| member.cid.clone()) }
 
+fn write_accounts(data_dir: &Path, data: &AccountData) -> Result<(), String> {
+    let path = data_dir.join("accounts.json");
+    let temp = data_dir.join("accounts.json.tmp");
+    let mut text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+    text.push('\n');
+    std::fs::write(&temp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &path).map_err(|e| e.to_string())
+}
+
 impl AppState {
     fn new() -> Self {
         let data_dir = std::env::var_os("CLOUDROOM_DATA").map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_exe().unwrap_or_default().parent().unwrap_or(Path::new("." )).join("data"));
         let _ = std::fs::create_dir_all(data_dir.join("downloads"));
         let accounts_path = data_dir.join("accounts.json");
+        let mut needs_migration = false;
         let accounts = match std::fs::read(&accounts_path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(data) => data,
+            Ok(bytes) => match serde_json::from_slice::<AccountData>(&bytes) {
+                Ok(data) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    needs_migration = !text.trim().contains('\n') || text.contains("\"Accounts\"") || text.contains("\"Tokens\"");
+                    data
+                }
                 Err(_) => {
                     let backup = data_dir.join(format!("accounts.json.corrupt-{}", unix_now()));
                     let _ = std::fs::copy(&accounts_path, backup);
@@ -138,6 +160,12 @@ impl AppState {
             },
             Err(_) => AccountData::default(),
         };
+        if needs_migration {
+            match write_accounts(&data_dir, &accounts) {
+                Ok(()) => eprintln!("accounts.json migrated to multi-line format"),
+                Err(e) => eprintln!("accounts.json migration failed: {e}"),
+            }
+        }
         Self(Arc::new(Inner {
             data_dir, accounts: Mutex::new(accounts), rate: Mutex::new(HashMap::new()), lockouts: Mutex::new(HashMap::new()), rooms: Mutex::new(HashMap::new()),
             room_size: env_int("CLOUDROOM_MAX_ROOM_SIZE", 16, 2, 64) as usize,
@@ -150,11 +178,7 @@ impl AppState {
     fn save_accounts(&self, data: &mut AccountData) -> Result<(), String> {
         let now = unix_now();
         data.tokens.retain(|_, token| token.expires >= now);
-        let path = self.0.data_dir.join("accounts.json");
-        let temp = self.0.data_dir.join("accounts.json.tmp");
-        let bytes = serde_json::to_vec(data).map_err(|e| e.to_string())?;
-        std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &path).map_err(|e| e.to_string())
+        write_accounts(&self.0.data_dir, data)
     }
 
     fn issue_token(&self, username: &str) -> Result<String, String> {
@@ -357,11 +381,21 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
     let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
+    let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
+    let mut end_reason = "closed";
+    let mut last_rx = Instant::now();
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    ping.tick().await;
+    eprintln!("WebSocket: connected {who}");
     loop {
         tokio::select! {
+            _ = ping.tick() => {
+                if last_rx.elapsed() > IDLE_LIMIT { end_reason = "no traffic from client (idle timeout)"; break; }
+                if sink.send(Message::Ping(Vec::new().into())).await.is_err() { end_reason = "ping send failed"; break; }
+            }
             outgoing = rx.recv() => {
-                let Some(outgoing) = outgoing else { break };
-                if matches!(outgoing, Outgoing::Close) { break; }
+                let Some(outgoing) = outgoing else { end_reason = "outgoing channel closed"; break };
+                if matches!(outgoing, Outgoing::Close) { end_reason = "replaced by a resumed connection"; break; }
                 let label = match &outgoing {
                     Outgoing::Text(text) => serde_json::from_str::<serde_json::Value>(text).ok()
                         .and_then(|value| value.get("t").and_then(|kind| kind.as_str()).map(str::to_owned))
@@ -372,21 +406,26 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
                 let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(vec![slot, kind, velocity].into()), Outgoing::Close => break };
                 if sink.send(msg).await.is_err() {
                     eprintln!("WebSocket: failed to send {label} frame");
+                    end_reason = "frame send failed";
                     break;
                 }
                 if label != "event" { eprintln!("WebSocket: sent {label} frame"); }
             }
             incoming = stream.next() => {
+                last_rx = Instant::now();
                 match incoming {
                     Some(Ok(Message::Text(text))) => handle_text(&state, &member, text.as_str()),
                     Some(Ok(Message::Binary(bytes))) => handle_events(&member, &bytes),
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) => { end_reason = "client sent close frame"; break; }
+                    None => { end_reason = "connection ended without close frame"; break; }
+                    Some(Err(error)) => { eprintln!("WebSocket: receive error for {who}: {error}"); end_reason = "receive error"; break; }
                     _ => {}
                 }
             }
         }
     }
     let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+    eprintln!("WebSocket: disconnected {who}: {end_reason}; in room: {}", room.as_ref().map(|r| r.code.as_str()).unwrap_or("-"));
     if let Some(room) = room {
         member.offline.store(true, Ordering::Relaxed);
         send_members(&room, None);
@@ -394,7 +433,10 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
         let member = member.clone();
         tokio::spawn(async move {
             tokio::time::sleep(OFFLINE_GRACE).await;
-            if member.offline.load(Ordering::Relaxed) { leave_room(&state, &member); }
+            if member.offline.load(Ordering::Relaxed) {
+                eprintln!("Room: {} did not return within the grace period; removing", member.nick.lock().unwrap());
+                leave_room(&state, &member);
+            }
         });
     }
 }
@@ -473,6 +515,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
                 let mut host = room.host.lock().unwrap();
                 if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, &old)) { *host = Some(member.clone()); }
             }
+            eprintln!("Room {}: {} resumed their seat", room.code, member.nick.lock().unwrap());
             old.offline.store(false, Ordering::Relaxed);
             old.room.lock().unwrap().take();
             old.slot.lock().unwrap().take();
@@ -503,7 +546,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             let Some(slot) = *member.slot.lock().unwrap() else { return; };
             let emoji = member.sounds.lock().unwrap().3.clone();
             // 채팅은 서버에 저장하지 않고 지금 구름에 있는 사람에게만 바로 전달한다.
-            let payload = serde_json::json!({ "t": "chat", "slot": slot, "nick": member.nick.lock().unwrap().clone(), "emoji": emoji, "text": text, "time": unix_ms() }).to_string();
+            let payload = serde_json::json!({ "t": "chat", "slot": slot, "cid": member.cid, "nick": member.nick.lock().unwrap().clone(), "emoji": emoji, "text": text, "time": unix_ms() }).to_string();
             let recipients: Vec<Arc<Member>> = room.slots.lock().unwrap().iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).cloned().collect();
             for recipient in recipients { let _ = recipient.tx.try_send(Outgoing::Text(payload.clone())); }
         }
@@ -531,7 +574,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             *member.sounds.lock().unwrap() = (clean_sound(message.key), clean_sound(message.mouse), clean_sound(message.pen), clean_emoji(message.emoji));
             if let Some(room) = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade) { send_members(&room, None); }
         }
-        "leave" => { leave_room(state, member); send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None }); }
+        "leave" => { eprintln!("Room: {} left on request", member.nick.lock().unwrap()); leave_room(state, member); send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None }); }
         _ => {}
     }
 }
@@ -562,7 +605,9 @@ fn add_member(room: &Arc<Room>, member: Arc<Member>) -> bool {
     slots[slot] = Some(member.clone());
     *member.joined_at.lock().unwrap() = unix_now(); member.events.store(0, Ordering::Relaxed);
     member.join_seq.store(room.next_seq.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
-    *member.slot.lock().unwrap() = Some(slot); *member.room.lock().unwrap() = Some(Arc::downgrade(room)); true
+    *member.slot.lock().unwrap() = Some(slot); *member.room.lock().unwrap() = Some(Arc::downgrade(room));
+    eprintln!("Room {}: {} joined (slot {slot}, {} members)", room.code, member.nick.lock().unwrap(), slots.iter().flatten().count());
+    true
 }
 fn send_members(room: &Arc<Room>, joined: Option<&Arc<Member>>) {
     let slots = room.slots.lock().unwrap();
@@ -604,6 +649,7 @@ fn leave_room(state: &AppState, member: &Arc<Member>) {
         let mut host = room.host.lock().unwrap();
         if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, member)) { *host = successor; }
     }
+    eprintln!("Room {code}: {} removed (slot {}, was offline: {}){}", member.nick.lock().unwrap(), slot.map(|i| i.to_string()).unwrap_or_else(|| "-".into()), member.offline.load(Ordering::Relaxed), if empty { "; room closed" } else { "" });
     if empty { state.0.rooms.lock().unwrap().remove(&code); } else { send_members(&room, None); }
 }
 fn send(member: &Arc<Member>, message: ServerMessage) {
@@ -670,6 +716,20 @@ fn new_code() -> String { let mut rng = OsRng; (0..6).map(|_| CODE_ALPHABET[rng.
 fn base64_url(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) }
 fn hex(b: &[u8]) -> String { b.iter().map(|v| format!("{v:02X}")).collect() }
 fn unix_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 }
-fn clean_chat(text: &str) -> String { text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(200).collect() }
+fn clean_chat(text: &str) -> String {
+    let mut out = String::new();
+    let mut newlines = 0;
+    for c in text.chars() {
+        if c == '\n' {
+            if newlines < 2 { out.push(c); }
+            newlines += 1;
+            continue;
+        }
+        if c.is_control() { continue; }
+        newlines = 0;
+        out.push(c);
+    }
+    out.trim().chars().take(200).collect()
+}
 fn unix_now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 }
 fn env_int(name: &str, fallback: i64, min: i64, max: i64) -> i64 { std::env::var(name).ok().and_then(|v| v.parse().ok()).map(|v: i64| v.clamp(min, max)).unwrap_or(fallback) }

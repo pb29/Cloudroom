@@ -1,4 +1,4 @@
-use crate::mixer::{decode_wav, mix_frame, Decoded, Voice};
+use crate::mixer::{decode_wav, mix_frame_wet, Decoded, Placement, Reverb, Voice};
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
@@ -65,6 +65,7 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
+    let mut reverb = Reverb::new(config.sample_rate.0);
     device
         .build_output_stream(
             config,
@@ -76,7 +77,10 @@ where
                     return;
                 };
                 for frame in data.chunks_mut(channels.max(1)) {
-                    let (left, right) = mix_frame(&mut active);
+                    let (dry_left, dry_right, wet) = mix_frame_wet(&mut active);
+                    let (tail_left, tail_right) = reverb.process(wet);
+                    let left = (dry_left + tail_left).clamp(-1.0, 1.0);
+                    let right = (dry_right + tail_right).clamp(-1.0, 1.0);
                     if frame.len() == 1 {
                         frame[0] = T::from_sample((left + right) * 0.5);
                     } else {
@@ -185,7 +189,7 @@ impl AudioEngine {
         answer.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
     }
 
-    pub fn play(&self, key: &str, gain: f32, load: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<(), String> {
+    pub fn play(&self, key: &str, gain: f32, placement: Placement, load: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<(), String> {
         if !self.ready.load(Ordering::Relaxed) {
             return Err("audio_unavailable".into());
         }
@@ -198,7 +202,7 @@ impl AudioEngine {
                 decoded
             }
         };
-        let voice = Voice::new(sound, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0));
+        let voice = Voice::new(sound, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement);
         let mut active = self.voices.lock().map_err(|_| "voices_poisoned".to_owned())?;
         if active.len() >= MAX_VOICES {
             active.remove(0);

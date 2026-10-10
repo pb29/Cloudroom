@@ -143,7 +143,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         // 원인 파악용: 합성 입력이거나 매핑 안 된 키(kind 49)는 키 정보를 로그로 남긴다.
         if !released && (injected || kind == Some(49)) {
             let (vk, make, kflags) = (key.VKey, key.MakeCode, key.Flags);
-            crate::diagnostic_log(format!(
+            crate::input_log(format!(
                 "raw key vk=0x{vk:02X} make=0x{make:02X} flags=0x{kflags:02X} device={device_id:#x} injected={injected} -> kind={kind:?}"
             ));
         }
@@ -296,7 +296,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         }
         if let Some(kind) = emitted_kind {
             emitted_kinds.push(kind);
-            crate::diagnostic_log(if kind == 32 {
+            crate::input_log(if kind == 32 {
                 "Windows pen tip contact detected (kind 32)"
             } else {
                 "Windows pen stroke detected (kind 33)"
@@ -373,7 +373,7 @@ pub fn start(app: AppHandle) {
                             crate::diagnostic_log(format!("failed to emit global-input: {error}"));
                         }
                     }
-                    HookOutput::Log(message) => crate::diagnostic_log(message),
+                    HookOutput::Log(message) => crate::input_log(message),
                 }
             }
         })

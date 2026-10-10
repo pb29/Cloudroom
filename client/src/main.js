@@ -10,7 +10,7 @@ const H = 692;
 const emojiUrls = import.meta.glob("../assets/emoji/*.svg", { eager: true, query: "?url", import: "default" });
 const DEFAULT_EMOJI = "1f4a7";
 const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지. 이모지 피커에서는 고를 수 없다.
-const emojiIds = Object.keys(emojiUrls).map(path => path.split("/").pop().replace(/\.svg$/, "")).filter(id => id !== "1f4a4" && id !== MUTED_EMOJI).sort();
+const emojiIds = Object.keys(emojiUrls).map(path => path.split("/").pop().replace(/\.svg$/, "")).filter(id => id !== "1f634" && id !== MUTED_EMOJI).sort();
 function emojiSrc(id) { return emojiUrls[`../assets/emoji/${id}.svg`] || emojiUrls[`../assets/emoji/${DEFAULT_EMOJI}.svg`] || ""; }
 function emojiImg(id) { return `<img class="emoji" src="${emojiSrc(id)}" alt="" draggable="false">`; }
 const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager: true, query: "?url", import: "default" });
@@ -53,16 +53,16 @@ const defaultSoundSettings = () => ({
   volume: 80, keyboardVolume: 50, mouseVolume: 80, tabletVolume: 80,
   speakerDevice: null, speakerDeviceName: null,
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-  listenSelf: false, othersUseMySounds: false, spatialAudio: false, channelBalance: 50,
+  listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: false, channelBalance: 60,
 });
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, idleMinutes: 30, logEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  minimizeToTray: true, idleMinutes: 30, use24h: false, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
 // 가상 서라운드/채널 밸런스("효과")는 미완성 기능이라 UI에서 숨긴다. 완성되면 true로 바꾸면 된다.
-const SHOW_EFFECTS = false;
+const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
 // 설정 화면 스크롤 영역 아래쪽 여백(위쪽 첫 제목 여백과 동일)
 const SETTINGS_BOTTOM_PAD = 25;
@@ -97,7 +97,20 @@ let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은
 let chatDialogOpen = false;
 let chatDraft = "";
 const CHAT_LOG_MAX = 300;
+const CHAT_GROUP_MS = 5 * 60 * 1000;
+const CHAT_CACHE_TTL = 6 * 60 * 60 * 1000;
+const CHAT_CACHE_KEY = "cloudroom.chatCache";
+const CHAT_INPUT_MIN = 42;
+const CHAT_INPUT_MAX = 108;
+let chatScrollState = { stick: true, top: 0 };
+let chatSuppressUntil = 0;
+let chatCache = {};
+let chatCacheTimer;
+let chatInputScroll = null;
 let roomHost = -1;
+const seatBySlot = new Map();
+const SEAT_X = [-1, -1 / 3, 1 / 3, 1];
+const cloudEnterUrl = Object.entries(soundAssetUrls).find(([path]) => path.replaceAll("\\", "/").toLowerCase().endsWith("/sounds/cloud_enter.wav"))?.[1] || null;
 let optionsOpen = false;
 let leaveDialogOpen = false;
 let emojiPickerOpen = false;
@@ -115,7 +128,7 @@ let offlineRemaining = 30;
 let offlineBusy = false;
 const IDLE_CHOICES = [[15, "15분"], [30, "30분"], [60, "1시간"]];
 const sleepAfterMs = () => (IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30) * 60 * 1000;
-const SLEEP_EMOJI = "1f4a4";
+const SLEEP_EMOJI = "1f634";
 let settingsScrollReset = false;
 let copyTipTimer;
 let lastInputSent = 0;
@@ -132,6 +145,11 @@ let appVersion = "0.1.0";
 const diagnosticLogTimes = new Map();
 const adjectives = "가냘픈,가엾은,거센,거친,게으른,고마운,고운,귀여운,기쁜,난데없는,날랜,날카로운,너그러운,늦은,더운,덜된,동그란,뒤늦은,뛰어난,뜨거운,메스꺼운,무거운,무딘,무른,무서운,미끄러운,미운,바쁜,반가운,밝은,보드라운,부드러운,빠른,뽀얀,뿌연,새로운,서툰,성가신,센,수줍은,쏜살같은,아름다운,아쉬운,아픈,엄청난,여유로운,의심스러운,점잖은,조그만,지혜로운,짓궂은,푸른,한결같은,흐린,희망찬,한가로운".split(",");
 const animals = "고양이,강아지,거북이,토끼,뱀,사자,호랑이,표범,치타,하이에나,기린,코끼리,코뿔소,하마,악어,펭귄,부엉이,올빼미,곰,돼지,소,닭,독수리,타조,고릴라,오랑우탄,침팬지,원숭이,코알라,캥거루,고래,상어,칠면조,직박구리,쥐,청설모,메추라기,앵무새,삵,스라소니,판다,오소리,오리,거위,백조,두루미,고슴도치,두더지,아홀로틀,맹꽁이,너구리,개구리,두꺼비,카멜레온,이구아나,노루,제비,까치,고라니,수달,당나귀,순록,염소,공작,바다표범,들소,박쥐,참새,물개,바다사자,살모사,구렁이,얼룩말,산양,멧돼지,카피바라,도롱뇽,북극곰,퓨마,미어캣,코요테,라마,딱따구리,기러기,비둘기,스컹크,돌고래,까마귀,매,낙타,여우,사슴,늑대,재규어,알파카,양,다람쥐,담비".split(",");
+
+function inputLog(message, key = message, intervalMs = 0) {
+  if (!settings.inputLogEnabled) return;
+  diagnosticLog(message, key, intervalMs);
+}
 
 function diagnosticLog(message, key = message, intervalMs = 0) {
   if (!settings.logEnabled) return;
@@ -224,7 +242,7 @@ function render() {
   ${view === "prompt" || view === "offline" ? "" : `<button class="droplet" id="options" aria-label="설정"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : ""}</button>`}
   ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">소리에서 변경한 값을 초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
-  ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 내려가야 해요." : "별명을 수정하려면 구름에서 내려가야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
+  ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
@@ -240,7 +258,10 @@ function render() {
   bindChatDialog();
   bindProfileDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
-  if (refocusChat) document.querySelector("#chat-input")?.focus();
+  if (refocusChat) {
+    const input = document.querySelector("#chat-input");
+    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  }
   if (settingsOpen) { bindSettings(); if (keepScroll) document.querySelector(".settings-content").scrollTop = keepScroll; }
 }
 
@@ -334,6 +355,7 @@ function isNetworkError(error) {
 async function callApi(method, path, body = null, token = settings.token) {
   try { return await invoke("api_request", { serverUrl: settings.serverUrl, method, path, token, body }); }
   catch (error) {
+    if (isNetworkError(error)) diagnosticLog(`api: network error on ${method} ${path}: ${String(error?.message || error)}`);
     if (isNetworkError(error) && view !== "offline") setTimeout(() => { if (view !== "offline" && view !== "session") showOffline(); }, 60);
     throw error;
   }
@@ -534,19 +556,87 @@ const leaveArrowSvg = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 
 
 function edgeFadesMarkup() { return `<div class="edge-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>`; }
 
-function formatChatTime(ms) {
-  return new Date(ms).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit", hour12: true });
+function formatClock(date) {
+  const hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  if (settings.use24h) return `${String(hours).padStart(2, "0")}:${minutes}`;
+  return `${hours < 12 ? "오전" : "오후"} ${hours % 12 || 12}:${minutes}`;
 }
 
-function chatMessageMarkup(entry) {
-  return `<div class="chat-msg"><div class="chat-head">${emojiImg(entry.emoji || DEFAULT_EMOJI)}<b class="chat-nick">${escapeHtml(entry.nick || "게스트")}</b><span class="chat-time">${formatChatTime(entry.time)}</span></div><p class="chat-text">${escapeHtml(entry.text)}</p></div>`;
+function startOfDay(value) {
+  const date = new Date(value);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function formatChatTime(ms) {
+  const date = new Date(ms);
+  const clock = formatClock(date);
+  const days = Math.round((startOfDay(Date.now()) - startOfDay(ms)) / 86400000);
+  if (days <= 0) return clock;
+  if (days === 1) return `어제 ${clock}`;
+  if (days === 2) return `그저께 ${clock}`;
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day} ${clock}`;
+}
+
+const CHAT_URL = /https:\/\/[A-Za-z0-9][A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*/g;
+
+function chatTextMarkup(text) {
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(CHAT_URL)) {
+    const url = match[0].replace(/[.,!?;:)\]'*]+$/, "");
+    let valid = false;
+    try { valid = new URL(url).protocol === "https:" && url.length > 8; } catch { valid = false; }
+    if (!valid) continue;
+    out += escapeHtml(text.slice(last, match.index));
+    out += `<a class="chat-link" data-url="${escapeHtml(url)}">${escapeHtml(url)}</a>`;
+    last = match.index + url.length;
+  }
+  return out + escapeHtml(text.slice(last));
+}
+
+function chatGrouped(entry, prev) {
+  if (!prev || entry.unread) return false;
+  if (prev.slot !== entry.slot || prev.cid !== entry.cid) return false;
+  const gap = entry.time - prev.time;
+  return gap >= 0 && gap <= CHAT_GROUP_MS && startOfDay(prev.time) === startOfDay(entry.time);
+}
+
+function chatMessageMarkup(entry, prev) {
+  if (chatGrouped(entry, prev)) return `<div class="chat-msg cont"><p class="chat-text">${chatTextMarkup(entry.text)}</p></div>`;
+  const divider = entry.unread ? `<div class="chat-unread" role="separator"><i></i><span>읽지 않은 메시지</span><i></i></div>` : "";
+  return `${divider}<div class="chat-msg"><div class="chat-head">${emojiImg(entry.emoji || DEFAULT_EMOJI)}<b class="chat-nick" data-full="${escapeHtml(entry.nick || "게스트")}">${escapeHtml(entry.nick || "게스트")}</b><span class="chat-time">${formatChatTime(entry.time)}</span></div><p class="chat-text">${chatTextMarkup(entry.text)}</p></div>`;
+}
+
+function chatListMarkup() {
+  return chatLog.map((entry, index) => chatMessageMarkup(entry, chatLog[index - 1])).join("");
+}
+
+function fitChatNicks(root) {
+  root?.querySelectorAll(".chat-nick").forEach(el => {
+    const full = el.dataset.full ?? el.textContent;
+    el.textContent = full;
+    if (el.scrollWidth <= el.clientWidth + 0.5) return;
+    const chars = Array.from(full);
+    let low = 0;
+    let high = chars.length - 1;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      el.textContent = `${chars.slice(0, mid).join("").trimEnd()}..`;
+      if (el.scrollWidth <= el.clientWidth + 0.5) low = mid; else high = mid - 1;
+    }
+    el.textContent = `${chars.slice(0, low).join("").trimEnd()}..`;
+  });
 }
 
 function chatPanelMarkup() {
-  return `<section class="chat-panel" id="chat-panel" aria-label="채팅">
-    <div class="scroll-area chat-area" id="chat-area"><div class="scroll-body"><div class="chat-list">${chatLog.map(chatMessageMarkup).join("")}</div></div>${edgeFadesMarkup()}</div>
-    <input class="chat-input" id="chat-input" maxlength="200" autocomplete="off" placeholder="메시지 입력..." aria-label="메시지 입력">
+  return `<section class="chat-panel" id="chat-panel" style="--input-h:${CHAT_INPUT_MIN}px" aria-label="채팅">
+    <div class="scroll-area chat-area" id="chat-area"><div class="scroll-body"><div class="chat-list">${chatListMarkup()}</div></div>${edgeFadesMarkup()}</div>
+    <div class="chat-compose"><textarea class="chat-input" id="chat-input" rows="1" maxlength="200" autocomplete="off" spellcheck="false" placeholder="메시지 입력..." aria-label="메시지 입력"></textarea><div class="chat-scrollbar" id="chat-scrollbar" aria-hidden="true"><div class="chat-thumb"></div></div></div>
     <button class="chat-send" id="chat-send" type="button" aria-label="메시지 전송"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <span class="link-tip" id="link-tip">링크 연결</span>
   </section>`;
 }
 
@@ -582,21 +672,186 @@ function bindEdgeFades(area) {
 
 function chatScrollBody() { return document.querySelector("#chat-area .scroll-body"); }
 
+function nearChatBottom(body) { return body.scrollHeight - body.scrollTop - body.clientHeight < 4; }
+
+function setChatScroll(body, top) {
+  chatSuppressUntil = performance.now() + 150;
+  body.scrollTop = top;
+  chatScrollState = { stick: nearChatBottom(body), top: body.scrollTop };
+  updateEdgeFades(body.parentElement);
+}
+
+function isClientActive() { return document.visibilityState === "visible" && document.hasFocus(); }
+
+function contentTop(body, el) {
+  const bodyRect = body.getBoundingClientRect();
+  const scale = body.clientHeight ? bodyRect.height / body.clientHeight : 1;
+  return (el.getBoundingClientRect().top - bodyRect.top) / (scale || 1) + body.scrollTop;
+}
+
+function clearChatUnread() {
+  if (!chatLog.some(entry => entry.unread)) return;
+  chatLog.forEach(entry => { delete entry.unread; });
+  const body = chatScrollBody();
+  const marker = body?.querySelector(".chat-unread");
+  if (!marker) return;
+  const stick = nearChatBottom(body);
+  marker.remove();
+  if (stick) setChatScroll(body, body.scrollHeight);
+}
+
+function chatSeen() {
+  const body = chatScrollBody();
+  if (body && isClientActive() && nearChatBottom(body)) clearChatUnread();
+}
+
+function refreshChatList() {
+  const body = chatScrollBody();
+  const list = body?.querySelector(".chat-list");
+  if (!list) return;
+  const stick = nearChatBottom(body);
+  const top = body.scrollTop;
+  list.innerHTML = chatListMarkup();
+  fitChatNicks(list);
+  setChatScroll(body, stick ? body.scrollHeight : top);
+}
+
 function receiveChat(message) {
-  const entry = { slot: message.slot, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
+  const entry = { slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
   if (!entry.text) return;
+  const mine = entry.slot === mySlot;
+  const inactive = !isClientActive();
+  if (inactive && !mine && !chatLog.some(item => item.unread)) entry.unread = true;
+  const prev = chatLog[chatLog.length - 1];
   chatLog.push(entry);
   const overflow = chatLog.length > CHAT_LOG_MAX;
   if (overflow) chatLog.shift();
+  scheduleChatCacheSave();
   const body = chatScrollBody();
   const list = body?.querySelector(".chat-list");
   if (!list || view !== "session") return;
-  const stick = entry.slot === mySlot || body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-  list.insertAdjacentHTML("beforeend", chatMessageMarkup(entry));
-  if (overflow) list.firstElementChild?.remove();
-  if (stick) body.scrollTop = body.scrollHeight;
-  updateEdgeFades(body.parentElement);
+  const wasAtBottom = nearChatBottom(body);
+  if (overflow) list.innerHTML = chatListMarkup(); else list.insertAdjacentHTML("beforeend", chatMessageMarkup(entry, prev));
+  fitChatNicks(list);
+  if (mine) { setChatScroll(body, body.scrollHeight); return; }
+  if (!wasAtBottom) { updateEdgeFades(body.parentElement); return; }
+  const marker = inactive ? list.querySelector(".chat-unread") : null;
+  if (!marker) { setChatScroll(body, body.scrollHeight); return; }
+  const bottom = body.scrollHeight - body.clientHeight;
+  const limit = contentTop(body, marker) - body.clientHeight / 2;
+  setChatScroll(body, Math.min(bottom, Math.max(body.scrollTop, limit)));
 }
+
+function loadChatCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CHAT_CACHE_KEY) || "{}");
+    chatCache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch { chatCache = {}; }
+  pruneChatCache();
+}
+
+function pruneChatCache() {
+  const now = Date.now();
+  let changed = false;
+  for (const [code, item] of Object.entries(chatCache)) {
+    if (!item || !Array.isArray(item.log) || (item.leftAt && now - item.leftAt > CHAT_CACHE_TTL)) { delete chatCache[code]; changed = true; }
+  }
+  return changed;
+}
+
+function storeChatCache() {
+  try { localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(chatCache)); } catch { }
+}
+
+function scheduleChatCacheSave() {
+  if (!roomCode) return;
+  clearTimeout(chatCacheTimer);
+  chatCacheTimer = setTimeout(() => {
+    if (!roomCode || !sessionJoined) return;
+    chatCache[roomCode] = { log: chatLog, leftAt: null };
+    storeChatCache();
+  }, 400);
+}
+
+function restoreChat(code) {
+  pruneChatCache();
+  const cached = code ? chatCache[code] : null;
+  chatLog = cached ? cached.log.map(entry => { const copy = { ...entry }; delete copy.unread; return copy; }) : [];
+  if (cached) cached.leftAt = null;
+  chatScrollState = { stick: true, top: 0 };
+  storeChatCache();
+}
+
+function stashChat() {
+  clearTimeout(chatCacheTimer);
+  if (roomCode && chatLog.length) {
+    chatCache[roomCode] = { log: chatLog.map(entry => { const copy = { ...entry }; delete copy.unread; return copy; }), leftAt: Date.now() };
+    storeChatCache();
+  }
+}
+
+function clearChatCache() {
+  clearTimeout(chatCacheTimer);
+  chatCache = {};
+  storeChatCache();
+}
+
+function showLinkTip(link, event) {
+  const panel = document.querySelector("#chat-panel");
+  const tip = document.querySelector("#link-tip");
+  if (!panel || !tip) return;
+  const panelRect = panel.getBoundingClientRect();
+  const scale = panelRect.width / panel.offsetWidth || 1;
+  const rects = [...link.getClientRects()];
+  const rect = rects.find(r => event.clientY >= r.top && event.clientY <= r.bottom) || rects[0];
+  if (!rect) return;
+  const width = tip.offsetWidth;
+  const height = tip.offsetHeight;
+  const left = Math.max(4, Math.min((event.clientX - panelRect.left) / scale - width / 2, panel.offsetWidth - width - 4));
+  let top = (rect.top - panelRect.top) / scale - height - 6;
+  if (top < 4) top = (rect.bottom - panelRect.top) / scale + 6;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  tip.classList.add("visible");
+}
+
+function hideLinkTip() { document.querySelector("#link-tip")?.classList.remove("visible"); }
+
+function bindChatLinks(body) {
+  body.addEventListener("mouseover", event => {
+    const link = event.target.closest?.(".chat-link");
+    if (link) showLinkTip(link, event);
+  });
+  body.addEventListener("mousemove", event => {
+    const link = event.target.closest?.(".chat-link");
+    if (link) showLinkTip(link, event); else hideLinkTip();
+  });
+  body.addEventListener("mouseleave", hideLinkTip);
+  body.addEventListener("scroll", hideLinkTip, { passive: true });
+  body.addEventListener("click", event => {
+    const link = event.target.closest?.(".chat-link");
+    if (!link) return;
+    event.preventDefault();
+    void invoke("open_external_url", { url: link.dataset.url }).catch(() => showToast("링크를 열지 못했어요."));
+  });
+}
+
+function autosizeChatInput(input) {
+  const panel = input.closest(".chat-panel");
+  if (!panel) return;
+  const body = chatScrollBody();
+  const stick = body ? nearChatBottom(body) : false;
+  panel.style.setProperty("--input-h", `${CHAT_INPUT_MIN}px`);
+  const height = Math.min(CHAT_INPUT_MAX, Math.max(CHAT_INPUT_MIN, input.scrollHeight));
+  panel.style.setProperty("--input-h", `${height}px`);
+  if (body && stick) setChatScroll(body, body.scrollHeight);
+  else if (body) updateEdgeFades(body.parentElement);
+  chatInputScroll?.();
+}
+
+window.addEventListener("focus", () => setTimeout(() => { if (isClientActive()) chatSeen(); }, 1500));
+document.addEventListener("visibilitychange", () => { if (isClientActive()) setTimeout(chatSeen, 1500); });
+setInterval(() => { if (pruneChatCache()) storeChatCache(); }, 10 * 60 * 1000);
 
 function chatDialogMarkup() {
   const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n구름 채팅은 서버에 저장되지 않으며\n사용자가 들어온 시점부터의 채팅만 볼 수 있습니다.\n한번 채팅 기능을 활성화 하고나면\n다시 비활성화 할 수 없습니다.";
@@ -615,7 +870,7 @@ function bindChatDialog() {
 // 나가기/더보기 버튼과 옵션 팝업은 설정 물방울처럼 창 크기에 맞춰 화면 모서리에 고정한다. (stage 밖에 그린다)
 function sessionControlsMarkup() {
   const isHost = roomHost === mySlot;
-  return `<button class="session-fab leave-cloud" id="leave-room" aria-label="구름에서 내려가기">${leaveArrowSvg}<span class="tip">구름에서 내려가기</span></button>
+  return `<button class="session-fab leave-cloud" id="leave-room" aria-label="구름에서 떠나기">${leaveArrowSvg}<span class="tip">구름에서 떠나기</span></button>
     <div class="session-options${optionsOpen ? " open" : ""}" id="session-options">
       <div class="option-row"><span>구름 코드</span><span class="code-wrap"><button class="code-copy" id="copy-code">${escapeHtml(roomCode)}</button><span class="tip hint">클릭해 복사</span></span></div>
       <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
@@ -687,7 +942,7 @@ function bindProfileDialog() {
 function leaveDialogMarkup() {
   const othersRemain = sessionMembers.some(member => member.slot !== mySlot);
   const delegates = roomHost === mySlot && othersRemain;
-  const message = delegates ? "이 구름에서 내려갈까요?\n호스트를 무작위로 다른 사람에게 위임합니다." : "이 구름에서 내려갈까요?";
+  const message = delegates ? "이 구름에서 떠날까요?\n호스트를 무작위로 다른 사람에게 위임합니다." : "이 구름에서 떠날까요?";
   return `<div class="modal-backdrop" id="leave-dialog"><section class="modal-card${delegates ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="leave-title"><p id="leave-title">${escapeHtml(message)}</p><div><button class="modal-confirm" id="leave-confirm">나가기</button><button class="modal-cancel" id="leave-cancel">취소</button></div></section></div>`;
 }
 
@@ -722,14 +977,15 @@ function settingsContent() {
   if (settingsTab === "system") {
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
     return `<h2 class="heading" style="top:25px">일반</h2><div class="toggle-row system-row"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    <div class="volume-label" style="top:121px">자리비움 타이머</div>
-    <div class="dropdown" data-dd="idleMinutes" style="top:115px">
+    <div class="toggle-row" style="top:111px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
+    <div class="volume-label" style="top:165px">자리비움 타이머</div>
+    <div class="dropdown" data-dd="idleMinutes" style="top:159px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="자리비움 타이머 선택"><span>${IDLE_CHOICES.find(([minutes]) => minutes === idle)[1]}</span></button>
       <ul class="dd-list" role="listbox">${IDLE_CHOICES.map(([minutes, name]) => `<li role="option" data-value="${minutes}" class="${minutes === idle ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>
-    <h2 class="heading" style="top:187px">고급</h2>
-    <div class="toggle-row" style="top:229px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
-    ${settings.logEnabled ? '<button class="open-logs" id="open-logs" style="top:277px">로그 폴더 열기</button>' : ""}`;
+    <h2 class="heading" style="top:231px">고급</h2>
+    <div class="toggle-row" style="top:273px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
+    ${settings.logEnabled ? `<div class="toggle-row" style="top:317px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:369px">로그 폴더 열기</button>` : ""}`;
   }
   if (settingsTab === "account") return accountMarkup();
   const labels = [["스피커 음량", "volume", 85, 113, 98], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
@@ -740,15 +996,21 @@ function settingsContent() {
     <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
     ${SHOW_EFFECTS ? effectsMarkup(tabletShift) : ""}
-    <button class="reset-sound" id="reset-sound" style="top:${(SHOW_EFFECTS ? 875 : 548) - tabletShift}px">설정 초기화</button>`;
+    <button class="reset-sound" id="reset-sound" style="top:${(SHOW_EFFECTS ? 850 : 548) - tabletShift}px">설정 초기화</button>`;
 }
 
 // 미완성 기능(가상 서라운드, 채널 밸런스). SHOW_EFFECTS가 false이면 DOM에 아예 그려지지 않는다.
+function balanceLabel() {
+  return settings.channelBalanceEnabled ? `${settings.channelBalance}:${100 - settings.channelBalance}` : "사용 안 함";
+}
+
 function effectsMarkup(shift = 0) {
+  const on = !!settings.channelBalanceEnabled;
   return `<h2 class="heading" style="top:${535 - shift}px">효과</h2>
     <div class="toggle-row" style="top:${581 - shift}px"><span>가상 서라운드</span><input data-pref="spatialAudio" type="checkbox" ${settings.spatialAudio ? "checked" : ""}></div>
-    <div class="balance-title" style="top:${660 - shift}px"><span>채널 밸런스</span><b>${settings.channelBalance === 50 ? "사용 안 함" : `${100-settings.channelBalance}:${settings.channelBalance}`}</b></div>
-    <div class="balance-control" style="top:${703 - shift}px"><span class="person marked"><i></i><b><em>나</em></b></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-50)/40}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="50" max="90" value="${settings.channelBalance}"></div><span class="person thumb-person"><i></i><b></b></span></div>`;
+    <div class="toggle-row" style="top:${633 - shift}px"><span>채널 밸런스</span><input data-pref="channelBalanceEnabled" type="checkbox" ${on ? "checked" : ""}></div>
+    <div class="balance-title${on ? "" : " disabled"}" style="top:${687 - shift}px"><span>밸런스 비율</span><b>${balanceLabel()}</b></div>
+    <div class="balance-control${on ? "" : " disabled"}" style="top:${725 - shift}px"><span class="person marked"><i></i><b><em>나</em></b></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-50)/40}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="50" max="90" value="${settings.channelBalance}" ${on ? "" : "disabled"}></div><span class="person thumb-person"><i></i><b></b></span></div>`;
 }
 
 function accountMarkup() {
@@ -768,11 +1030,9 @@ function emojiPickerMarkup() {
   return `<div class="emoji-backdrop" id="emoji-backdrop"><section class="emoji-picker" role="dialog" aria-label="프로필 이모지 선택"><div class="emoji-scroll" id="emoji-scroll"><div class="emoji-grid">${emojiIds.map(id => `<button type="button" data-emoji="${id}" class="${id === settings.emoji ? "selected" : ""}">${emojiImg(id)}</button>`).join("")}</div></div><div class="emoji-scrollbar" id="emoji-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section></div>`;
 }
 
-function bindEmojiScroll() {
-  const content = document.querySelector("#emoji-scroll");
-  const scrollbar = document.querySelector("#emoji-scrollbar");
-  if (!content || !scrollbar) return;
-  const thumb = scrollbar.querySelector(".emoji-thumb");
+function bindFadingScrollbar(content, scrollbar) {
+  if (!content || !scrollbar) return null;
+  const thumb = scrollbar.querySelector(".emoji-thumb, .chat-thumb");
   let hideTimer;
   let dragStart = null;
   const update = () => {
@@ -812,6 +1072,11 @@ function bindEmojiScroll() {
   });
   thumb.addEventListener("pointerup", () => { dragStart = null; hideAfterPause(); });
   update();
+  return update;
+}
+
+function bindEmojiScroll() {
+  bindFadingScrollbar(document.querySelector("#emoji-scroll"), document.querySelector("#emoji-scrollbar"));
 }
 
 function effectiveEmoji() { return sleeping ? SLEEP_EMOJI : (settings.emoji || DEFAULT_EMOJI); }
@@ -970,20 +1235,33 @@ function bindSession() {
   bindEdgeFades(document.querySelector("#members-area"));
   bindEdgeFades(document.querySelector("#chat-area"));
   const chatBody = chatScrollBody();
-  if (chatBody) chatBody.scrollTop = chatBody.scrollHeight;
-  updateEdgeFades(document.querySelector("#chat-area"));
   const chatInput = document.querySelector("#chat-input");
   if (chatInput) {
+    chatInputScroll = bindFadingScrollbar(chatInput, document.querySelector("#chat-scrollbar"));
     chatInput.value = chatDraft;
-    chatInput.addEventListener("input", () => { chatDraft = chatInput.value; });
+    autosizeChatInput(chatInput);
+  }
+  if (chatBody) {
+    fitChatNicks(chatBody);
+    setChatScroll(chatBody, chatScrollState.stick ? chatBody.scrollHeight : chatScrollState.top);
+    chatBody.addEventListener("scroll", () => {
+      chatScrollState = { stick: nearChatBottom(chatBody), top: chatBody.scrollTop };
+      if (performance.now() >= chatSuppressUntil) chatSeen();
+    }, { passive: true });
+    chatBody.addEventListener("wheel", () => chatSeen(), { passive: true });
+    bindChatLinks(chatBody);
+  }
+  if (chatInput) {
+    chatInput.addEventListener("input", () => { chatDraft = chatInput.value; autosizeChatInput(chatInput); });
     const sendChat = () => {
       const text = chatInput.value.trim();
       if (!text) return;
       chatInput.value = ""; chatDraft = "";
-      void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => { chatInput.value = text; chatDraft = text; showToast("메시지를 보내지 못했어요."); });
+      autosizeChatInput(chatInput);
+      void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => { chatInput.value = text; chatDraft = text; autosizeChatInput(chatInput); showToast("메시지를 보내지 못했어요."); });
     };
     chatInput.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       sendChat();
     });
@@ -1085,6 +1363,7 @@ window.addEventListener("resize", closeMemberMenu);
 async function connectSession() {
   const attemptId = ++sessionAttemptId;
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
+  diagnosticLog(`session: connecting (intent=${sessionIntent}, code=${sessionIntent === "resume" ? settings.resumeCode : sessionIntent === "join" ? roomCode : "-"})`);
   notify("구름 서버에 연결 중...", 0);
   try {
     const initialMessage = await invoke("connect_session", {
@@ -1112,6 +1391,7 @@ async function connectSession() {
     sessionAttempting = false;
     console.error("Cloudroom WebSocket 연결 오류", error);
     const reason = String(error?.message || error);
+    diagnosticLog(`session: connect failed (intent=${sessionIntent}): ${reason}`);
     if (!reason.includes("websocket_http_") && !(await serverReachable())) { showOffline(); return; }
     notify(reason.includes("websocket_http_401") ? "로그인 인증이 만료되어 구름에 연결할 수 없습니다." : `서버에 연결하지 못했습니다. (${reason})`);
   }
@@ -1122,20 +1402,25 @@ function handleSessionMessage(raw) {
   if (message.t === "joined") {
     clearTimeout(roomAckTimer);
     sessionMuted.clear();
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = message.host ?? -1; optionsOpen = false;
+    diagnosticLog(`session: joined room=${message.code} slot=${message.me} host=${message.host} members=${(message.members || []).length} intent=${sessionIntent}`);
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; restoreChat(roomCode); chatDialogOpen = false; chatDraft = ""; roomHost = message.host ?? -1; optionsOpen = false;
     lastLocalInput = Date.now(); sleeping = false;
     view = "session"; render();
   } else if (message.t === "resume") {
     settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; void persist();
   } else if (message.t === "members") {
+    logMemberChanges(sessionMembers, message.members || [], message.host ?? -1);
+    announceEntries(sessionMembers, message.members || []);
     sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
+    syncSeats();
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
   }
   else if (message.t === "chat") receiveChat(message);
   else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
-  else if (message.t === "left") { clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
+  else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); stashChat(); clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
   else if (message.t === "error") {
     clearTimeout(roomAckTimer);
+    diagnosticLog(`session: server error ${message.error} (intent=${sessionIntent})`);
     const resuming = sessionIntent === "resume";
     if (resuming) clearResume();
     const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다.", no_public_rooms: "공개된 구름을 찾을 수 없어요." })[message.error] || "참가하지 못했습니다.";
@@ -1162,10 +1447,83 @@ async function enterHome() {
   await openHome();
 }
 
+function syncSeats() {
+  if (!sessionJoined) { seatBySlot.clear(); return; }
+  const present = new Set(sessionMembers.map(member => member.slot));
+  for (const slot of [...seatBySlot.keys()]) if (!present.has(slot) || slot === mySlot) seatBySlot.delete(slot);
+  const used = new Set(seatBySlot.values());
+  const all = Array.from({ length: 16 }, (_, index) => index);
+  for (const member of sessionMembers) {
+    if (member.slot === mySlot || seatBySlot.has(member.slot)) continue;
+    const free = all.filter(seat => !used.has(seat));
+    const pool = free.length ? free : all;
+    const seat = pool[Math.floor(Math.random() * pool.length)];
+    seatBySlot.set(member.slot, seat);
+    used.add(seat);
+  }
+}
+
+function placementFor(slot) {
+  if (slot === "local") return { left: 1, right: 1, azimuth: 0, depth: 0.3, spread: 0.3, eq: !!settings.spatialAudio };
+  if (!seatBySlot.has(slot)) syncSeats();
+  const seat = seatBySlot.get(slot);
+  if (seat === undefined) return null;
+  const x = SEAT_X[seat % 4];
+  const depth = Math.floor(seat / 4) / 3;
+  let left = 1;
+  let right = 1;
+  if (settings.channelBalanceEnabled) {
+    const balance = Math.max(50, Math.min(90, Number(settings.channelBalance) || 60));
+    const far = (100 - balance) / balance;
+    const strength = Math.abs(x) > 0.5 ? 1 : 0.5;
+    const farGain = 1 - strength * (1 - far);
+    if (x < 0) right = farGain; else left = farGain;
+  }
+  return { left, right, azimuth: settings.channelBalanceEnabled ? x : 0, depth, spread: Math.abs(x), eq: !!settings.spatialAudio };
+}
+
+function playCloudEnter() {
+  if (!cloudEnterUrl) return;
+  const gain = Math.max(0, Math.min(1, settings.volume / 100));
+  if (gain <= 0) return;
+  if (nativeAudio) {
+    invoke("play_sound", { url: cloudEnterUrl, gain }).catch(() => playWebAudio(cloudEnterUrl, gain, "cloud_enter", null));
+    return;
+  }
+  playWebAudio(cloudEnterUrl, gain, "cloud_enter", null);
+}
+
+function announceEntries(previous, next) {
+  if (!previous.length) return;
+  const known = new Set(previous.map(member => member.cid || `slot-${member.slot}`));
+  const entered = next.filter(member => member.slot !== mySlot && !known.has(member.cid || `slot-${member.slot}`) && !isMuted(member));
+  if (entered.length) playCloudEnter();
+}
+
+function logMemberChanges(previous, next, host) {
+  const before = new Map(previous.map(member => [member.cid || `slot-${member.slot}`, member]));
+  const after = new Map(next.map(member => [member.cid || `slot-${member.slot}`, member]));
+  for (const [key, member] of after) {
+    const old = before.get(key);
+    if (!old) diagnosticLog(`session: member joined: ${member.nick} (slot ${member.slot})`);
+    else if (!old.offline && member.offline) diagnosticLog(`session: member went offline (connection lost): ${member.nick} (slot ${member.slot})`);
+    else if (old.offline && !member.offline) diagnosticLog(`session: member came back online: ${member.nick} (slot ${member.slot})`);
+  }
+  for (const [key, member] of before) {
+    if (after.has(key)) continue;
+    diagnosticLog(member.offline ? `session: member removed after staying offline (grace expired): ${member.nick} (slot ${member.slot})` : `session: member left: ${member.nick} (slot ${member.slot})`);
+  }
+  const oldHost = previous.find(member => member.slot === roomHost)?.nick;
+  const newHost = next.find(member => member.slot === host)?.nick;
+  if (previous.length && oldHost !== newHost) diagnosticLog(`session: host changed: ${oldHost ?? "-"} -> ${newHost ?? "-"}`);
+}
+
 function handleSessionClosed(reason) {
+  diagnosticLog(`session: socket closed (reason=${String(reason || "-")}, joined=${sessionJoined}, resumable=${!!settings.resumeKey})`);
   if (!sessionConnected && !sessionJoined && !sessionAttempting) return;
   clearTimeout(roomAckTimer);
   const wasJoined = sessionJoined;
+  if (wasJoined) stashChat();
   sessionMuted.clear();
   sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
   if (wasJoined && settings.resumeKey) { view = "home"; showOffline(); return; }
@@ -1175,12 +1533,14 @@ function handleSessionClosed(reason) {
 }
 
 function leaveSession() {
+  diagnosticLog(`session: leaving (joined=${sessionJoined})`);
+  if (sessionJoined) stashChat();
   clearResume();
   profileData = null; sleeping = false; sessionMuted.clear();
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
   sessionAttempting = false; sessionAttemptId++;
-  void invoke("disconnect_session").catch(() => {});
+  void invoke("disconnect_session", { leave: sessionJoined }).catch(() => {});
   sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
 }
 
@@ -1228,7 +1588,7 @@ function playSound(slot, kind, velocity) {
     if (!hasHoldSound || !hasReleaseSound) {
       if (name.endsWith("_release")) return;
       match = matchesStem(`${packId}_${baseName}`);
-      if (match.length) diagnosticLog(`hold/release pair incomplete; using base sound: ${name} -> ${baseName}`, `sound-fallback-${name}`, 1000);
+      if (match.length) inputLog(`hold/release pair incomplete; using base sound: ${name} -> ${baseName}`, `sound-fallback-${name}`, 1000);
     }
   }
   if (!match.length && (name === "alpha_fallback" || /^alpha_R[1-4]$/.test(name))) {
@@ -1236,7 +1596,7 @@ function playSound(slot, kind, velocity) {
     if (name !== "alpha_fallback") rows.splice(rows.indexOf(name), 1);
     for (const row of rows) {
       match = matchesStem(`${pack}_${row}`);
-      if (match.length) { diagnosticLog(`alpha sound fallback: ${name} -> ${row}`, `alpha-fallback-${name}`, 1000); name = row; break; }
+      if (match.length) { inputLog(`alpha sound fallback: ${name} -> ${row}`, `alpha-fallback-${name}`, 1000); name = row; break; }
     }
   }
   if (!match.length) {
@@ -1249,20 +1609,21 @@ function playSound(slot, kind, velocity) {
   const deviceVolume = category === "Key" ? settings.keyboardVolume : category === "Mouse" ? settings.mouseVolume : settings.tabletVolume;
   const senderVolume = local ? 1 : userVolume(sessionMembers.find(member => member.slot === slot)) / 100;
   const gainValue = Math.max(0, Math.min(1, settings.volume / 100 * deviceVolume / 100 * senderVolume * (velocity / 255)));
-  diagnosticLog(`sound requested: kind=${name}, pack=${pack}, file=${assetLabel}, native=${nativeAudio}`, `sound-request-${name}`, 100);
+  const placement = placementFor(slot);
+  inputLog(`sound requested: kind=${name}, pack=${pack}, file=${assetLabel}, native=${nativeAudio}`, `sound-request-${name}`, 100);
   if (nativeAudio) {
-    invoke("play_sound", { url, gain: gainValue }).catch(error => {
+    invoke("play_sound", { url, gain: gainValue, ...(placement || {}) }).catch(error => {
       const reason = String(error?.message || error);
       diagnosticLog(`native playback failed: ${reason}`, "native-playback-failed", 2000);
       if (reason.includes("asset_not_found")) nativeAudio = false;
-      playWebAudio(url, gainValue, name);
+      playWebAudio(url, gainValue, name, placement);
     });
     return;
   }
-  playWebAudio(url, gainValue, name);
+  playWebAudio(url, gainValue, name, placement);
 }
 
-function playWebAudio(url, gainValue, name) {
+function playWebAudio(url, gainValue, name, placement) {
   if (!audioContext) {
     try { audioContext = new AudioContext(); }
     catch (error) { diagnosticLog(`AudioContext creation failed: ${String(error)}`, "audio-context-create"); return; }
@@ -1277,8 +1638,28 @@ function playWebAudio(url, gainValue, name) {
     const source = audioContext.createBufferSource(); source.buffer = buffer;
     const gain = audioContext.createGain();
     gain.gain.value = gainValue;
-    source.connect(gain); gain.connect(audioContext.destination); source.start();
-    diagnosticLog(`sound playback started: kind=${name}, gain=${gainValue.toFixed(3)}`, `sound-start-${name}`, 100);
+    source.connect(gain);
+    if (placement) {
+      const splitLeft = audioContext.createGain(); splitLeft.gain.value = placement.left;
+      const splitRight = audioContext.createGain(); splitRight.gain.value = placement.right;
+      const merger = audioContext.createChannelMerger(2);
+      gain.channelCount = 1; gain.channelCountMode = "explicit";
+      let tail = gain;
+      if (placement.eq) {
+        const filter = audioContext.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 18000 * Math.pow(5500 / 18000, placement.depth);
+        gain.connect(filter);
+        tail = filter;
+      }
+      tail.connect(splitLeft); tail.connect(splitRight);
+      splitLeft.connect(merger, 0, 0); splitRight.connect(merger, 0, 1);
+      merger.connect(audioContext.destination);
+    } else {
+      gain.connect(audioContext.destination);
+    }
+    source.start();
+    inputLog(`sound playback started: kind=${name}, gain=${gainValue.toFixed(3)}`, `sound-start-${name}`, 100);
   }).catch(error => {
     console.error("소리 파일을 재생하지 못했습니다.", url, error);
     diagnosticLog(`sound playback failed: file=${url}; error=${String(error)}`, `sound-error-${name}`);
@@ -1292,7 +1673,7 @@ async function installGlobalInputListener() {
     globalInputUnlisten = await listen("global-input", event => {
       const { kind, velocity } = event.payload || {};
       if (!Number.isInteger(kind)) return;
-      diagnosticLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
+      inputLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
       markActive();
       if (settings.listenSelf) playSound("local", kind, velocity || 255);
       if (!sessionConnected) return;
@@ -1334,7 +1715,7 @@ function bindSettings() {
     thumb.style.transform = `translateY(${top}px)`;
   };
   const updateBalanceState = () => {
-    const enabled = settings.spatialAudio;
+    const enabled = !!settings.channelBalanceEnabled;
     document.querySelector(".balance-title")?.classList.toggle("disabled", !enabled);
     document.querySelector(".balance-control")?.classList.toggle("disabled", !enabled);
     const slider = document.querySelector('[data-pref="channelBalance"]');
@@ -1380,10 +1761,11 @@ function bindSettings() {
   document.querySelectorAll("[data-pref]").forEach(input => input.addEventListener("input", () => {
     settings[input.dataset.pref] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
     if (input.dataset.pref === "channelBalance") {
-      document.querySelector(".balance-title b").textContent = settings.channelBalance === 50 ? "사용 안 함" : `${100-settings.channelBalance}:${settings.channelBalance}`;
+      document.querySelector(".balance-title b").textContent = balanceLabel();
       input.closest(".balance-slider")?.style.setProperty("--ratio", String((settings.channelBalance-50)/40));
     }
-    if (input.dataset.pref === "spatialAudio") updateBalanceState();
+    if (input.dataset.pref === "channelBalanceEnabled") { updateBalanceState(); document.querySelector(".balance-title b").textContent = balanceLabel(); }
+    if (input.dataset.pref === "use24h") refreshChatList();
     if (input.type === "range" && input.dataset.pref !== "channelBalance") input.style.setProperty("--percent", `${input.value}%`);
     const output = document.querySelector(`[data-volume-for="${input.dataset.pref}"]`);
     if (output) { output.textContent = `${input.value}%`; positionVolumeTooltip(input, output); }
@@ -1398,6 +1780,10 @@ function bindSettings() {
       try { await invoke("set_logging", { enabled: settings.logEnabled }); } catch (error) { console.error(error); }
       diagnosticLog("logging enabled");
       render();
+    }
+    if (input.dataset.pref === "inputLogEnabled") {
+      try { await invoke("set_input_logging", { enabled: settings.inputLogEnabled }); } catch (error) { console.error(error); }
+      diagnosticLog(`input logging ${settings.inputLogEnabled ? "enabled" : "disabled"}`);
     }
     if (input.dataset.pref === "minimizeToTray") {
       try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
@@ -1441,6 +1827,7 @@ function bindSettings() {
     const action = accountDialog; accountDialog = "";
     if (action === "logout") {
       if (view === "session") leaveSession();
+      clearChatCache();
       if (settings.token) { try { await callApi("POST", "api/logout"); } catch (error) { console.error(error); } }
       settings.username = null; settings.token = null; settings.nickname = ""; settings.handle = null; settings.isGuest = false;
       settingsOpen = false; await persist(); showPrompt("username");
@@ -1623,6 +2010,8 @@ async function initialize() {
     });
   } catch (error) { console.warn(error); }
   try { settings = { ...initialSettings, ...await invoke("load_settings") }; } catch (error) { console.error(error); }
+  loadChatCache();
+  if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   applyTheme();
   document.addEventListener("pointerdown", () => {
     if (settings.listenSelf) void unlockAudio();
@@ -1654,10 +2043,12 @@ setInterval(async () => {
   if (!settings.serverUrl) return;
   if (await serverReachable()) { pingFailures = 0; return; }
   pingFailures += 1;
+  diagnosticLog(`offline: server health check failed (${pingFailures})`);
   if (pingFailures >= 2 && view !== "offline" && view !== "session") { pingFailures = 0; showOffline(); }
 }, 10000);
 
 function showOffline() {
+  diagnosticLog(`offline: showing connection lost screen (previous view=${view})`);
   settingsOpen = false;
   view = "offline";
   offlineRemaining = offlineRetrySeconds();
@@ -1675,6 +2066,7 @@ function showOffline() {
     try { reachable = await serverReachable(); } catch { reachable = false; }
     offlineBusy = false;
     if (reachable) {
+      diagnosticLog("offline: server reachable again; restarting flow");
       clearInterval(offlineTimer);
       offlineTimer = null;
       await startFlow();
