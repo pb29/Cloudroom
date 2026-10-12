@@ -7,22 +7,32 @@ document.addEventListener("contextmenu", event => event.preventDefault());
 
 const W = 951;
 const H = 692;
-const emojiUrls = import.meta.glob("../assets/emoji/*.svg", { eager: true, query: "?url", import: "default" });
+// 이모지는 폴더로 용도를 나눈다.
+//  - emoji_system : 시스템이 쓰는 이모지(음소거 1f507, 자리비움 1f634 등). 프로필 피커에 나오지 않는다.
+//  - emoji_profile: 프로필 이모지 피커에 나오는 이모지 전체.
+const emojiIdMap = urls => new Map(Object.entries(urls).map(([path, url]) => [path.split("/").pop().replace(/\.(png|svg)$/i, ""), url]));
+const emojiSystem = emojiIdMap(import.meta.glob("../assets/emoji_system/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
+const emojiProfile = emojiIdMap(import.meta.glob("../assets/emoji_profile/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
 const DEFAULT_EMOJI = "1f4a7";
-const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지. 이모지 피커에서는 고를 수 없다.
-const emojiIds = Object.keys(emojiUrls).map(path => path.split("/").pop().replace(/\.svg$/, "")).filter(id => id !== "1f634" && id !== MUTED_EMOJI).sort();
-function emojiSrc(id) { return emojiUrls[`../assets/emoji/${id}.svg`] || emojiUrls[`../assets/emoji/${DEFAULT_EMOJI}.svg`] || ""; }
+const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지
+const emojiIds = [...emojiProfile.keys()].sort(); // 프로필 이모지 피커
+function emojiSrc(id) { return emojiSystem.get(id) || emojiProfile.get(id) || emojiProfile.get(DEFAULT_EMOJI) || ""; }
 function emojiImg(id) { return `<img class="emoji" src="${emojiSrc(id)}" alt="" draggable="false">`; }
 const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager: true, query: "?url", import: "default" });
 const soundPackManifests = import.meta.glob("../resources/sounds/**/pack.json", { eager: true, import: "default" });
 
+const DEVICE_FOLDERS = { Key: "Device_Keyboard", Mouse: "Device_Mouse", Pen: "Device_Pen" };
+const NOTIFICATION_FOLDER = "Notifications";
+const stripOrder = name => name.replace(/^\d+_/, "");
+
 function discoverSoundPacks() {
   const packs = { Key: [], Mouse: [], Pen: [] };
+  const categoryByFolder = Object.fromEntries(Object.entries(DEVICE_FOLDERS).map(([category, folder]) => [folder.toLowerCase(), category]));
   for (const [manifestPath, metadata] of Object.entries(soundPackManifests)) {
     const normalized = manifestPath.replaceAll("\\", "/");
-    const match = normalized.match(/\/sounds\/(Key|Mouse|Pen)\/([^/]+)\/pack\.json$/i);
+    const match = normalized.match(/\/sounds\/(Device_Keyboard|Device_Mouse|Device_Pen)\/([^/]+)\/pack\.json$/i);
     if (!match) continue;
-    const category = match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
+    const category = categoryByFolder[match[1].toLowerCase()];
     const folder = match[2];
     const orderMatch = folder.match(/^(\d+)_/);
     const id = folder.replace(/^\d+_/, "").toLowerCase();
@@ -37,10 +47,39 @@ function discoverSoundPacks() {
 }
 
 const soundPacks = discoverSoundPacks();
+
+function localizedName(value) {
+  return typeof value === "string" ? value : value?.ko || value?.en || "";
+}
+
+function discoverNotifications() {
+  const labels = {};
+  for (const [manifestPath, metadata] of Object.entries(soundPackManifests)) {
+    if (!new RegExp(`/sounds/${NOTIFICATION_FOLDER}/pack\\.json$`, "i").test(manifestPath.replaceAll("\\", "/"))) continue;
+    for (const [key, value] of Object.entries(metadata || {})) {
+      const id = stripOrder(key.replace(/\.wav$/i, "")).toLowerCase();
+      labels[id] = localizedName(value?.name ?? value);
+    }
+  }
+  const items = [];
+  for (const [path, url] of Object.entries(soundAssetUrls)) {
+    const match = path.replaceAll("\\", "/").match(new RegExp(`/sounds/${NOTIFICATION_FOLDER}/([^/]+)\\.wav$`, "i"));
+    if (!match) continue;
+    const stem = match[1];
+    const order = stem.match(/^(\d+)_/);
+    const id = stripOrder(stem).toLowerCase();
+    items.push({ id, url, order: order ? Number(order[1]) : Number.MAX_SAFE_INTEGER, stem, name: labels[id] || stripOrder(stem) });
+  }
+  items.sort((a, b) => a.order - b.order || a.stem.localeCompare(b.stem));
+  return items;
+}
+
+const notificationSounds = discoverNotifications();
+const notificationUrl = id => notificationSounds.find(item => item.id === id)?.url || null;
 function soundPackHasAudio(category, id) {
   const pack = (soundPacks[category] || []).find(candidate => candidate.id === id);
   if (!pack) return false;
-  const directory = `/sounds/${category}/${pack.folder}/`.toLowerCase();
+  const directory = `/sounds/${DEVICE_FOLDERS[category]}/${pack.folder}/`.toLowerCase();
   return Object.keys(soundAssetUrls).some(path => path.replaceAll("\\", "/").toLowerCase().includes(directory));
 }
 function defaultSoundPack(category) {
@@ -58,7 +97,7 @@ const defaultSoundSettings = () => ({
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, idleMinutes: 30, use24h: false, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  minimizeToTray: true, notificationSounds: {}, idleMinutes: 30, use24h: false, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
 // 가상 서라운드/채널 밸런스("효과")는 미완성 기능이라 UI에서 숨긴다. 완성되면 true로 바꾸면 된다.
@@ -101,7 +140,7 @@ const CHAT_GROUP_MS = 5 * 60 * 1000;
 const CHAT_CACHE_TTL = 6 * 60 * 60 * 1000;
 const CHAT_CACHE_KEY = "cloudroom.chatCache";
 const CHAT_INPUT_MIN = 42;
-const CHAT_INPUT_MAX = 108;
+const CHAT_INPUT_MAX = 130; // 5줄 (줄 높이 22px × 5 + 위아래 여백 20px)
 let chatScrollState = { stick: true, top: 0 };
 let chatSuppressUntil = 0;
 let chatCache = {};
@@ -110,7 +149,6 @@ let chatInputScroll = null;
 let roomHost = -1;
 const seatBySlot = new Map();
 const SEAT_X = [-1, -1 / 3, 1 / 3, 1];
-const cloudEnterUrl = Object.entries(soundAssetUrls).find(([path]) => path.replaceAll("\\", "/").toLowerCase().endsWith("/sounds/cloud_enter.wav"))?.[1] || null;
 let optionsOpen = false;
 let leaveDialogOpen = false;
 let emojiPickerOpen = false;
@@ -632,7 +670,7 @@ function fitChatNicks(root) {
 }
 
 function chatPanelMarkup() {
-  return `<section class="chat-panel" id="chat-panel" style="--input-h:${CHAT_INPUT_MIN}px" aria-label="채팅">
+  return `<section class="chat-panel${chatDraft.trim() ? "" : " chat-empty"}" id="chat-panel" style="--input-h:${CHAT_INPUT_MIN}px" aria-label="채팅">
     <div class="scroll-area chat-area" id="chat-area"><div class="scroll-body"><div class="chat-list">${chatListMarkup()}</div></div>${edgeFadesMarkup()}</div>
     <div class="chat-compose"><textarea class="chat-input" id="chat-input" rows="1" maxlength="200" autocomplete="off" spellcheck="false" placeholder="메시지 입력..." aria-label="메시지 입력"></textarea><div class="chat-scrollbar" id="chat-scrollbar" aria-hidden="true"><div class="chat-thumb"></div></div></div>
     <button class="chat-send" id="chat-send" type="button" aria-label="메시지 전송"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
@@ -720,6 +758,10 @@ function receiveChat(message) {
   const entry = { slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
   if (!entry.text) return;
   const mine = entry.slot === mySlot;
+  if (!mine) {
+    const sender = sessionMembers.find(member => member.slot === entry.slot);
+    if (!sender || !isMuted(sender)) playNotification("cloud_chat");
+  }
   const inactive = !isClientActive();
   if (inactive && !mine && !chatLog.some(item => item.unread)) entry.unread = true;
   const prev = chatLog[chatLog.length - 1];
@@ -841,9 +883,16 @@ function autosizeChatInput(input) {
   if (!panel) return;
   const body = chatScrollBody();
   const stick = body ? nearChatBottom(body) : false;
+  // 1줄 상태(버튼이 입력칸 안에 있어 글자 폭이 좁은 상태)에서 2줄 이상이 되는지로 모드를 정한다.
+  // 모드를 현재 상태가 아니라 이 측정으로만 정하므로 폭이 바뀌어도 왔다 갔다 하지 않는다.
+  panel.classList.remove("multi");
   panel.style.setProperty("--input-h", `${CHAT_INPUT_MIN}px`);
-  const height = Math.min(CHAT_INPUT_MAX, Math.max(CHAT_INPUT_MIN, input.scrollHeight));
+  const multi = input.scrollHeight > CHAT_INPUT_MIN;
+  // 2줄 이상이면 버튼이 입력칸 아래 바깥으로 나가고(입력칸 위치는 그대로), 글자는 입력칸 전체 폭을 쓴다.
+  panel.classList.toggle("multi", multi);
+  const height = multi ? Math.min(CHAT_INPUT_MAX, Math.max(CHAT_INPUT_MIN, input.scrollHeight)) : CHAT_INPUT_MIN;
   panel.style.setProperty("--input-h", `${height}px`);
+  panel.classList.toggle("chat-empty", !input.value.trim());
   if (body && stick) setChatScroll(body, body.scrollHeight);
   else if (body) updateEdgeFades(body.parentElement);
   chatInputScroll?.();
@@ -905,7 +954,7 @@ function updateSessionView() {
 
 function formatDate(seconds) {
   const date = new Date(seconds * 1000);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return `${date.getFullYear()}.${String(date.getMonth() + 1).padStart(2, "0")}.${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function formatStay(seconds) {
@@ -952,7 +1001,7 @@ function bindLeaveDialog() {
 }
 
 function settingsMarkup() {
-  const tabs = [["sound", "소리", 309.5], ["display", "디스플레이", 355.5], ["system", "시스템", 401.5], ["account", "계정", 447.5]];
+  const tabs = [["sound", "소리", 309.5], ["display", "디스플레이", 355.5], ["notify", "알림", 401.5], ["system", "시스템", 447.5], ["account", "계정", 493.5]];
   return `<div class="settings-overlay" id="settings-overlay">
     <svg class="settings-cloud" viewBox="0 0 496 330" preserveAspectRatio="none" aria-hidden="true"><path d="${cloudPath}" transform="translate(496 0) scale(-1 1)"/></svg>
     <nav class="settings-tabs">${tabs.map(([id, name, y]) => `<button data-tab="${id}" class="${settingsTab === id ? "active" : ""}" style="top:${y}px">${name}</button>`).join("")}</nav>
@@ -973,6 +1022,10 @@ function settingsContent() {
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="테마 선택"><span>${escapeHtml(themes.find(([id]) => id === current)[1])}</span></button>
       <ul class="dd-list" role="listbox">${themes.map(([id, name]) => `<li role="option" data-value="${id}" class="${id === current ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>`;
+  }
+  if (settingsTab === "notify") {
+    const states = settings.notificationSounds || {};
+    return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="notice-row" style="top:${76 + index * 88}px"><div class="notice-text"><span>${escapeHtml(item.name)}</span><button type="button" class="preview-sound" data-preview="${escapeHtml(item.id)}">미리 듣기</button></div><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
@@ -1406,6 +1459,7 @@ function handleSessionMessage(raw) {
     sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; restoreChat(roomCode); chatDialogOpen = false; chatDraft = ""; roomHost = message.host ?? -1; optionsOpen = false;
     lastLocalInput = Date.now(); sleeping = false;
     view = "session"; render();
+    if (sessionIntent !== "resume") playNotification("cloud_enter");
   } else if (message.t === "resume") {
     settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; void persist();
   } else if (message.t === "members") {
@@ -1482,16 +1536,20 @@ function placementFor(slot) {
   return { left, right, azimuth: settings.channelBalanceEnabled ? x : 0, depth, spread: Math.abs(x), eq: !!settings.spatialAudio };
 }
 
-function playCloudEnter() {
-  if (!cloudEnterUrl) return;
+function playNotification(id, force) {
+  const url = notificationUrl(id);
+  if (!url) return;
+  if (!force && settings.notificationSounds?.[id] === false) return;
   const gain = Math.max(0, Math.min(1, settings.volume / 100));
   if (gain <= 0) return;
   if (nativeAudio) {
-    invoke("play_sound", { url: cloudEnterUrl, gain }).catch(() => playWebAudio(cloudEnterUrl, gain, "cloud_enter", null));
+    invoke("play_sound", { url, gain }).catch(() => playWebAudio(url, gain, id, null));
     return;
   }
-  playWebAudio(cloudEnterUrl, gain, "cloud_enter", null);
+  playWebAudio(url, gain, id, null);
 }
+
+function playCloudEnter() { playNotification("cloud_enter"); }
 
 function announceEntries(previous, next) {
   if (!previous.length) return;
@@ -1568,7 +1626,7 @@ function playSound(slot, kind, velocity) {
     : (sessionMembers.find(member => member.slot === slot)?.[category === "Mouse" ? "mouse" : category === "Key" ? "key" : "pen"] || defaultSoundPack(category));
   const packInfo = (soundPacks[category] || []).find(candidate => candidate.id === pack);
   const packId = packInfo?.id || pack;
-  const folder = category;
+  const folder = DEVICE_FOLDERS[category];
   const fullStem = `${packId}_${name}`.toLowerCase();
   const expectedDirectory = packInfo ? `/sounds/${folder}/${packInfo.folder}/`.toLowerCase() : `/sounds/${folder}/__missing_pack__/`;
   const dirFiles = Object.entries(soundAssetUrls).filter(([path]) => path.replaceAll("\\", "/").toLowerCase().includes(expectedDirectory));
@@ -1758,6 +1816,14 @@ function bindSettings() {
   updateThumb();
   updateBalanceState();
   document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { settingsTab = button.dataset.tab; settingsScrollReset = true; emojiPickerOpen = false; render(); }));
+  document.querySelectorAll("[data-notify]").forEach(input => input.addEventListener("change", () => {
+    settings.notificationSounds = { ...(settings.notificationSounds || {}), [input.dataset.notify]: input.checked };
+    void persist();
+  }));
+  document.querySelectorAll("[data-preview]").forEach(button => button.addEventListener("click", async () => {
+    await unlockAudio();
+    playNotification(button.dataset.preview, true);
+  }));
   document.querySelectorAll("[data-pref]").forEach(input => input.addEventListener("input", () => {
     settings[input.dataset.pref] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
     if (input.dataset.pref === "channelBalance") {

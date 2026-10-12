@@ -122,6 +122,7 @@ struct Preferences {
     minimize_to_tray: bool,
     idle_minutes: u32,
     use_24h: bool,
+    notification_sounds: std::collections::HashMap<String, bool>,
     resume_code: Option<String>,
     resume_key: Option<String>,
     user_volumes: std::collections::HashMap<String, u8>,
@@ -144,7 +145,7 @@ impl Default for Preferences {
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, idle_minutes: 30, use_24h: false, resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
+            listen_self: false, minimize_to_tray: true, idle_minutes: 30, use_24h: false, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
