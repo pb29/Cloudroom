@@ -310,8 +310,29 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
     }
 }
 
+
+/// "키보드 문자열 무작위 입력"가 켜져 있을 때 쓰는 소리 종류. 어느 열의 키인지와 무관하게 R1~R4(40~43) 중 하나를 무작위로 고른다.
+/// 이 함수는 눌린 키가 무엇인지 전혀 보지 않는다.
+fn random_alpha_kind() -> u8 {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    40 + (random % 4) as u8
+}
+
+fn random_alpha_rows_enabled() -> bool {
+    crate::RANDOM_ALPHA_ROWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn is_alpha_vk(vk: u16) -> bool {
+    matches!(vk, 0x41..=0x5A | 0x30..=0x39 | 0xBA..=0xBF | 0xDB | 0xDD | 0xDE)
+}
+
 #[cfg(windows)]
 fn raw_key_down_kind(vk: u16) -> Option<u8> {
+    if random_alpha_rows_enabled() && is_alpha_vk(vk) {
+        return Some(random_alpha_kind()); // 열 정보를 만들지 않는다.
+    }
     Some(match vk {
         0x09 => 17, // Tab
         0x14 => 18, // Caps Lock
@@ -485,7 +506,21 @@ fn classify(event: &EventType) -> Option<(Option<u8>, bool, Option<String>)> {
 }
 
 #[cfg(not(windows))]
+fn is_alpha_key(key: Key) -> bool {
+    matches!(key,
+        Key::KeyA | Key::KeyB | Key::KeyC | Key::KeyD | Key::KeyE | Key::KeyF | Key::KeyG | Key::KeyH | Key::KeyI
+        | Key::KeyJ | Key::KeyK | Key::KeyL | Key::KeyM | Key::KeyN | Key::KeyO | Key::KeyP | Key::KeyQ | Key::KeyR
+        | Key::KeyS | Key::KeyT | Key::KeyU | Key::KeyV | Key::KeyW | Key::KeyX | Key::KeyY | Key::KeyZ
+        | Key::Comma | Key::Dot | Key::Slash | Key::SemiColon | Key::Quote | Key::LeftBracket | Key::RightBracket
+        | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9
+        | Key::Num0 | Key::Equal | Key::Minus)
+}
+
+#[cfg(not(windows))]
 fn key_down(key: Key) -> Option<u8> {
+    if random_alpha_rows_enabled() && is_alpha_key(key) {
+        return Some(random_alpha_kind()); // 열 정보를 만들지 않는다.
+    }
     Some(match key {
         Key::Tab => 17,
         Key::CapsLock => 18,

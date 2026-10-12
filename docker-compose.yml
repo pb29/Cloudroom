@@ -12,5 +12,5 @@ services:
       CLOUDROOM_MAX_CONNECTIONS: "4000"
       CLOUDROOM_TRUST_PROXY: "1"
     volumes:
-      - /volume3/docker/cloudroom/data:/data
+      - ./data:/data
     mem_limit: 1024m

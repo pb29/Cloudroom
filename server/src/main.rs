@@ -30,7 +30,8 @@ const CLIENT_EVENT_SIZE: usize = 2;
 const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
-const OFFLINE_GRACE: Duration = Duration::from_secs(300);
+const OFFLINE_GRACE: Duration = Duration::from_secs(600);
+const LEAVE_GRACE: Duration = Duration::from_secs(180);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const PBKDF2_ITERATIONS: u32 = 120_000;
@@ -101,7 +102,7 @@ struct ErrorBody { error: String }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MemberInfo { slot: usize, order: u64, offline: bool, nick: String, cid: String, #[serde(skip_serializing_if = "Option::is_none")] uid: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] emoji: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] key: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] mouse: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pen: Option<String> }
+struct MemberInfo { slot: usize, order: u64, offline: bool, #[serde(skip_serializing_if = "std::ops::Not::not")] reconnected: bool, nick: String, cid: String, #[serde(skip_serializing_if = "Option::is_none")] uid: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] emoji: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] key: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] mouse: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pen: Option<String> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] public: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] host: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] chat: Option<bool> }
@@ -120,6 +121,8 @@ struct Member {
     events: AtomicU64,
     join_seq: AtomicU64,
     offline: AtomicBool,
+    left: AtomicBool,
+    reconnected: AtomicBool,
     resume_key: String,
 }
 // 구름(세션)이 닫힐 때까지만 서버 메모리에 보관하는 사용자별 누적 기록. 나갔다 다시 들어와도 이어서 센다.
@@ -379,7 +382,7 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), resume_key: new_uid() });
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -429,16 +432,20 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
     if let Some(room) = room {
         member.offline.store(true, Ordering::Relaxed);
         send_members(&room, None);
-        let state = state.clone();
-        let member = member.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(OFFLINE_GRACE).await;
-            if member.offline.load(Ordering::Relaxed) {
-                eprintln!("Room: {} did not return within the grace period; removing", member.nick.lock().unwrap());
-                leave_room(&state, &member);
-            }
-        });
+        if !member.left.load(Ordering::Relaxed) { schedule_removal(&state, &member, OFFLINE_GRACE); }
     }
+}
+
+fn schedule_removal(state: &AppState, member: &Arc<Member>, grace: Duration) {
+    let state = state.clone();
+    let member = member.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(grace).await;
+        if member.offline.load(Ordering::Relaxed) {
+            eprintln!("Room: {} did not return within the grace period ({}s); removing", member.nick.lock().unwrap(), grace.as_secs());
+            leave_room(&state, &member);
+        }
+    });
 }
 
 fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
@@ -447,6 +454,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
         eprintln!("WebSocket: ignored malformed client message");
         return;
     };
+    if member.left.load(Ordering::Relaxed) && message.t != "leave" { return; }
     match message.t.as_str() {
         "create" => {
             eprintln!("WebSocket: received create request");
@@ -478,7 +486,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
         "join_random" => {
             if member.room.lock().unwrap().is_some() { send_error(member, "already_in_room"); return; }
             let mut candidates: Vec<Arc<Room>> = state.0.rooms.lock().unwrap().values()
-                .filter(|room| room.public.load(Ordering::Relaxed) && room.slots.lock().unwrap().iter().any(Option::is_none))
+                .filter(|room| room.public.load(Ordering::Relaxed) && { let slots = room.slots.lock().unwrap(); slots.iter().any(Option::is_none) && slots.iter().flatten().any(|m| !m.offline.load(Ordering::Relaxed)) })
                 .cloned().collect();
             let mut rng = OsRng;
             while !candidates.is_empty() {
@@ -515,7 +523,9 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
                 let mut host = room.host.lock().unwrap();
                 if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, &old)) { *host = Some(member.clone()); }
             }
-            eprintln!("Room {}: {} resumed their seat", room.code, member.nick.lock().unwrap());
+            let was_left = old.left.load(Ordering::Relaxed);
+            member.reconnected.store(!was_left, Ordering::Relaxed);
+            eprintln!("Room {}: {} resumed their seat ({})", room.code, member.nick.lock().unwrap(), if was_left { "returned after leaving" } else { "reconnected after connection loss" });
             old.offline.store(false, Ordering::Relaxed);
             old.room.lock().unwrap().take();
             old.slot.lock().unwrap().take();
@@ -530,7 +540,6 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             send_members(&room, None);
         }
         "chat_enable" => {
-            // 채팅은 호스트만 켤 수 있고, 한 번 켜면 구름이 닫힐 때까지 끌 수 없다.
             let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
             let Some(room) = room else { return; };
             let is_host = room.host.lock().unwrap().as_ref().is_some_and(|host| Arc::ptr_eq(host, member));
@@ -545,7 +554,6 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             if !state.hit(&format!("chat|{}", member.cid), 10, Duration::from_secs(10)) { return; }
             let Some(slot) = *member.slot.lock().unwrap() else { return; };
             let emoji = member.sounds.lock().unwrap().3.clone();
-            // 채팅은 서버에 저장하지 않고 지금 구름에 있는 사람에게만 바로 전달한다.
             let payload = serde_json::json!({ "t": "chat", "slot": slot, "cid": member.cid, "nick": member.nick.lock().unwrap().clone(), "emoji": emoji, "text": text, "time": unix_ms() }).to_string();
             let recipients: Vec<Arc<Member>> = room.slots.lock().unwrap().iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).cloned().collect();
             for recipient in recipients { let _ = recipient.tx.try_send(Outgoing::Text(payload.clone())); }
@@ -574,11 +582,32 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             *member.sounds.lock().unwrap() = (clean_sound(message.key), clean_sound(message.mouse), clean_sound(message.pen), clean_emoji(message.emoji));
             if let Some(room) = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade) { send_members(&room, None); }
         }
-        "leave" => { eprintln!("Room: {} left on request", member.nick.lock().unwrap()); leave_room(state, member); send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None }); }
+        "leave" => {
+            eprintln!("Room: {} left on request (seat kept offline for {}s)", member.nick.lock().unwrap(), LEAVE_GRACE.as_secs());
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            if let Some(room) = room {
+                if !member.left.swap(true, Ordering::Relaxed) {
+                    member.offline.store(true, Ordering::Relaxed);
+                    {
+                        let slots = room.slots.lock().unwrap();
+                        let others: Vec<Arc<Member>> = slots.iter().flatten().filter(|m| !Arc::ptr_eq(m, member) && !m.offline.load(Ordering::Relaxed)).cloned().collect();
+                        drop(slots);
+                        let mut host = room.host.lock().unwrap();
+                        if host.as_ref().is_some_and(|h| Arc::ptr_eq(h, member)) && !others.is_empty() {
+                            *host = Some(others[OsRng.gen_range(0..others.len())].clone());
+                        }
+                    }
+                    send_members(&room, None);
+                    schedule_removal(state, member, LEAVE_GRACE);
+                }
+            }
+            send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None });
+        }
         _ => {}
     }
 }
 fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
+    if member.left.load(Ordering::Relaxed) { return; }
     if bytes.len() < CLIENT_EVENT_SIZE || bytes.len() % CLIENT_EVENT_SIZE != 0 || bytes.len() / CLIENT_EVENT_SIZE > MAX_FRAME_EVENTS { return; }
     let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
     let Some(room) = room else { return; };
@@ -612,7 +641,7 @@ fn add_member(room: &Arc<Room>, member: Arc<Member>) -> bool {
 fn send_members(room: &Arc<Room>, joined: Option<&Arc<Member>>) {
     let slots = room.slots.lock().unwrap();
     let members: Vec<MemberInfo> = slots.iter().enumerate().filter_map(|(i, m)| m.as_ref().map(|m| {
-        let sounds = m.sounds.lock().unwrap(); MemberInfo { slot: i, order: m.join_seq.load(Ordering::Relaxed), offline: m.offline.load(Ordering::Relaxed), nick: m.nick.lock().unwrap().clone(), cid: m.cid.clone(), uid: m.uid.clone(), emoji: sounds.3.clone(), key: sounds.0.clone(), mouse: sounds.1.clone(), pen: sounds.2.clone() }
+        let sounds = m.sounds.lock().unwrap(); MemberInfo { slot: i, order: m.join_seq.load(Ordering::Relaxed), offline: m.offline.load(Ordering::Relaxed), reconnected: m.reconnected.load(Ordering::Relaxed), nick: m.nick.lock().unwrap().clone(), cid: m.cid.clone(), uid: m.uid.clone(), emoji: sounds.3.clone(), key: sounds.0.clone(), mouse: sounds.1.clone(), pen: sounds.2.clone() }
     })).collect();
     let recipients: Vec<Arc<Member>> = slots.iter().flatten().filter(|m| !m.offline.load(Ordering::Relaxed)).cloned().collect();
     drop(slots);
@@ -632,7 +661,6 @@ fn leave_room(state: &AppState, member: &Arc<Member>) {
     let code = room.code.clone();
     let slot = member.slot.lock().unwrap().take();
     {
-        // 이번에 머무른 시간과 입력 수를 구름의 누적 기록에 더한다. 구름이 닫히면 기록도 함께 사라진다.
         let stayed = (unix_now() - *member.joined_at.lock().unwrap()).max(0);
         let events = member.events.swap(0, Ordering::Relaxed);
         let mut stats = room.stats.lock().unwrap();

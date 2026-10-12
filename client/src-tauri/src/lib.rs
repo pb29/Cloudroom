@@ -10,9 +10,15 @@ mod updater;
 mod mixer;
 mod audio;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
+// "최소화 시 절전 모드 사용" 설정. 켜져 있으면 트레이로 숨기거나 최소화할 때 WebView2 메모리 모드를 Low로 낮춘다.
+static SLEEP_ON_MINIMIZE: AtomicBool = AtomicBool::new(true);
+// WebView2에 마지막으로 적용한 메모리 모드(true=Low). 값이 바뀔 때만 WebView2를 호출하기 위해 기억해 둔다.
+static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
 static INPUT_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
+// "키보드 문자열 무작위 입력" 설정. 켜져 있으면 알파 키가 몇 번째 열인지 구분하지 않고 R1~R4 소리 중 하나를 무작위로 보낸다.
+pub(crate) static RANDOM_ALPHA_ROWS: AtomicBool = AtomicBool::new(false);
 const LOG_LIMIT_BYTES: u64 = 256 * 1024;
 
 type SessionStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -120,8 +126,11 @@ struct Preferences {
     tablet_sound: String,
     listen_self: bool,
     minimize_to_tray: bool,
+    sleep_on_minimize: bool,
     idle_minutes: u32,
     use_24h: bool,
+    random_alpha_rows: bool,
+    left_at: Option<i64>,
     notification_sounds: std::collections::HashMap<String, bool>,
     resume_code: Option<String>,
     resume_key: Option<String>,
@@ -145,7 +154,7 @@ impl Default for Preferences {
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, idle_minutes: 30, use_24h: false, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
+            listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: false, left_at: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
@@ -236,6 +245,11 @@ async fn play_sound(app: tauri::AppHandle, engine: State<'_, audio::AudioEngine>
         eq: eq.unwrap_or(false),
     };
     engine.play(&url, gain, placement, || load_sound_bytes(&app, &url))
+}
+
+#[tauri::command]
+fn set_random_alpha_rows(enabled: bool) {
+    RANDOM_ALPHA_ROWS.store(enabled, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -538,21 +552,83 @@ fn set_minimize_to_tray(enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
 }
 
+#[tauri::command]
+fn set_sleep_on_minimize(app: tauri::AppHandle, enabled: bool) {
+    SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        // 옵션을 끄는 순간 Low 상태로 남아 있지 않도록 되돌린다.
+        apply_webview_memory(&app, false);
+    }
+}
+
+// 창이 트레이로 숨겨진 동안 WebView2가 쓰는 메모리를 줄인다(low=true).
+// 창을 다시 보이기 전에 Normal로 되돌린다(low=false). 페이지와 자바스크립트는 멈추지 않는다.
+// WebView2 런타임이 이 기능(ICoreWebView2_19)을 지원하지 않으면 조용히 건너뛴다.
+#[cfg(windows)]
+fn set_webview_memory_low<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: bool) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows_core::Interface;
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else { return };
+            let Ok(core19) = core.cast::<ICoreWebView2_19>() else { return };
+            let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+            let _ = core19.SetMemoryUsageTargetLevel(level);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn set_webview_memory_low<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, _low: bool) {}
+
+// 지금 상태와 다를 때만 WebView2 메모리 모드를 바꾼다.
+// 창 크기를 조절하는 동안에는 Resized 이벤트가 계속 오기 때문에 매번 호출하지 않도록 상태를 기억한다.
+fn apply_webview_memory<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: bool) {
+    if WEBVIEW_LOW.swap(low, Ordering::Relaxed) != low {
+        set_webview_memory_low(app, low);
+    }
+}
+
+// 창이 최소화되면 Low, 보이는 상태로 돌아오면 Normal로 맞춘다.
+// 트레이로 숨겨진 창(보이지 않는 창)은 건드리지 않는다. 그 상태는 CloseRequested와 show_main_window가 관리한다.
+fn sync_memory_level<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let app = window.app_handle();
+    if window.is_minimized().unwrap_or(false) {
+        if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
+            apply_webview_memory(app, true);
+        }
+    } else if window.is_visible().unwrap_or(true) {
+        apply_webview_memory(app, false);
+    }
+}
+
+// 숨겨졌거나 최소화된 창을 다시 보인다. 보이기 전에 메모리 모드를 Normal로 되돌린다.
+fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        apply_webview_memory(app, false);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn run() {
     updater::startup_housekeeping();
     let startup_settings = load_settings();
     LOGGING_ENABLED.store(startup_settings.log_enabled, Ordering::Relaxed);
     INPUT_LOGGING_ENABLED.store(startup_settings.input_log_enabled, Ordering::Relaxed);
+    SLEEP_ON_MINIMIZE.store(startup_settings.sleep_on_minimize, Ordering::Relaxed);
+    RANDOM_ALPHA_ROWS.store(startup_settings.random_alpha_rows, Ordering::Relaxed);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
         .setup(|app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
@@ -595,34 +671,31 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "open" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
+                    "open" => show_main_window(app),
                     "exit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                    if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
+                        apply_webview_memory(window.app_handle(), true);
+                    }
                 }
             }
+            // Windows에서는 최소화할 때도 Resized가 온다. 복원할 때는 Focused(true)도 함께 확인한다.
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true) => sync_memory_level(window),
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("Cloudroom을 시작하지 못했습니다.");

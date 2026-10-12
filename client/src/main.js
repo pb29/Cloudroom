@@ -97,7 +97,7 @@ const defaultSoundSettings = () => ({
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, notificationSounds: {}, idleMinutes: 30, use24h: false, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: false, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
 // 가상 서라운드/채널 밸런스("효과")는 미완성 기능이라 UI에서 숨긴다. 완성되면 true로 바꾸면 된다.
@@ -516,7 +516,9 @@ async function openHome() {
   await persist(); view = "home"; render();
 }
 
-const sessionCloudSvg = `<svg class="session-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="cloud-fill" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="585"><stop offset="0" stop-color="#ffffff"/><stop offset=".42" stop-color="#f3f8fe"/><stop offset=".8" stop-color="#f1f8ff"/><stop offset="1" stop-color="#e0eefb"/></linearGradient><filter id="cloud-glow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000"><feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feGaussianBlur stdDeviation="13"/><feOffset dx="4" dy="-10" result="shifted"/><feFlood flood-color="#9cc9f2" flood-opacity=".5"/><feComposite in2="shifted" operator="in"/><feComposite in2="SourceAlpha" operator="in" result="glow"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="glow"/></feMerge></filter><filter id="cloud-shadow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1100"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#2f6f99" flood-opacity=".14"/></filter></defs><rect class="sky-rect" width="951" height="692"/><g filter="url(#cloud-shadow)"><g fill="url(#cloud-fill)" filter="url(#cloud-glow)"><circle cx="292" cy="190" r="169"/><circle cx="610" cy="160" r="250"/><circle cx="860" cy="400" r="185"/><circle cx="150" cy="405" r="180"/><rect x="150" y="300" width="710" height="285"/></g></g></svg>`;
+// 세션 구름(과 그 안의 멤버 목록·채팅)을 아래로 내린 거리(px). style.css의 --session-cloud-dy와 같은 값이어야 한다.
+const SESSION_CLOUD_DY = 33;
+const sessionCloudSvg = `<svg class="session-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="cloud-fill" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="585"><stop offset="0" stop-color="#ffffff"/><stop offset=".42" stop-color="#f3f8fe"/><stop offset=".8" stop-color="#f1f8ff"/><stop offset="1" stop-color="#e0eefb"/></linearGradient><filter id="cloud-glow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000"><feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feGaussianBlur stdDeviation="13"/><feOffset dx="4" dy="-10" result="shifted"/><feFlood flood-color="#9cc9f2" flood-opacity=".5"/><feComposite in2="shifted" operator="in"/><feComposite in2="SourceAlpha" operator="in" result="glow"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="glow"/></feMerge></filter><filter id="cloud-shadow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1100"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#2f6f99" flood-opacity=".14"/></filter></defs><rect class="sky-rect" width="951" height="692"/><g transform="translate(0 ${SESSION_CLOUD_DY})"><g filter="url(#cloud-shadow)"><g fill="url(#cloud-fill)" filter="url(#cloud-glow)"><circle cx="292" cy="190" r="169"/><circle cx="610" cy="160" r="250"/><circle cx="860" cy="400" r="185"/><circle cx="150" cy="405" r="180"/><rect x="150" y="300" width="710" height="285"/></g></g></g></svg>`;
 
 // 입력 소리가 난 멤버의 indicator를 잠깐 켠다. (slot -> 꺼지는 시각)
 const speakingUntil = new Map();
@@ -996,7 +998,7 @@ function leaveDialogMarkup() {
 }
 
 function bindLeaveDialog() {
-  document.querySelector("#leave-confirm")?.addEventListener("click", () => { leaveDialogOpen = false; leaveSession(); });
+  document.querySelector("#leave-confirm")?.addEventListener("click", () => { leaveDialogOpen = false; leaveSession(true); });
   document.querySelector("#leave-cancel")?.addEventListener("click", () => { leaveDialogOpen = false; render(); });
 }
 
@@ -1029,16 +1031,20 @@ function settingsContent() {
   }
   if (settingsTab === "system") {
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
-    return `<h2 class="heading" style="top:25px">일반</h2><div class="toggle-row system-row"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:111px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
-    <div class="volume-label" style="top:165px">자리비움 타이머</div>
-    <div class="dropdown" data-dd="idleMinutes" style="top:159px">
+    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row system-row"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:111px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:155px"><span>키보드 문자열 구분</span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
+    <p class="toggle-hint" style="top:191px">글자 키를 어느 열에서 눌렀는지 구분합니다.</p>
+    <h2 class="heading" style="top:245px">시간</h2>
+    <div class="toggle-row" style="top:287px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
+    <div class="volume-label" style="top:341px">자리비움 타이머</div>
+    <div class="dropdown" data-dd="idleMinutes" style="top:335px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="자리비움 타이머 선택"><span>${IDLE_CHOICES.find(([minutes]) => minutes === idle)[1]}</span></button>
       <ul class="dd-list" role="listbox">${IDLE_CHOICES.map(([minutes, name]) => `<li role="option" data-value="${minutes}" class="${minutes === idle ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>
-    <h2 class="heading" style="top:231px">고급</h2>
-    <div class="toggle-row" style="top:273px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
-    ${settings.logEnabled ? `<div class="toggle-row" style="top:317px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:369px">로그 폴더 열기</button>` : ""}`;
+    <h2 class="heading" style="top:407px">고급</h2>
+    <div class="toggle-row" style="top:449px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
+    ${settings.logEnabled ? `<div class="toggle-row" style="top:493px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:545px">로그 폴더 열기</button>` : ""}`;
   }
   if (settingsTab === "account") return accountMarkup();
   const labels = [["스피커 음량", "volume", 85, 113, 98], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
@@ -1216,7 +1222,7 @@ function bindHome() {
     noticeAnchor = "join";
     const code = document.querySelector("#room-code").value.trim().toUpperCase();
     if (code.length !== 6) { notify("구름 코드를 6자리로 입력해 주세요."); return; }
-    sessionIntent = "join"; roomCode = code; void unlockAudio(); void connectSession();
+    sessionIntent = leftSeatValid() && settings.resumeCode === code ? "rejoin" : "join"; roomCode = code; void unlockAudio(); void connectSession();
   });
   document.querySelector("#find-room").addEventListener("click", () => { noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
   document.querySelector("#room-code").addEventListener("keydown", e => { if (e.key === "Enter") document.querySelector("#join-room").click(); });
@@ -1416,14 +1422,14 @@ window.addEventListener("resize", closeMemberMenu);
 async function connectSession() {
   const attemptId = ++sessionAttemptId;
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
-  diagnosticLog(`session: connecting (intent=${sessionIntent}, code=${sessionIntent === "resume" ? settings.resumeCode : sessionIntent === "join" ? roomCode : "-"})`);
+  diagnosticLog(`session: connecting (intent=${sessionIntent}, code=${isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : "-"})`);
   notify("구름 서버에 연결 중...", 0);
   try {
     const initialMessage = await invoke("connect_session", {
       serverUrl: settings.serverUrl, nickname: displayName(), emoji: effectiveEmoji(), token: settings.token,
       keySound: settings.keyboardSound, mouseSound: settings.mouseSound, penSound: settings.tabletSound,
-      create: sessionIntent === "create", code: sessionIntent === "resume" ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
-      resumeKey: sessionIntent === "resume" ? settings.resumeKey : null,
+      create: sessionIntent === "create", code: isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
+      resumeKey: isResumeIntent() ? settings.resumeKey : null,
     });
     if (attemptId === sessionAttemptId) {
       sessionAttempting = false; sessionConnected = true;
@@ -1461,7 +1467,7 @@ function handleSessionMessage(raw) {
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
   } else if (message.t === "resume") {
-    settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; void persist();
+    settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; settings.leftAt = null; void persist();
   } else if (message.t === "members") {
     logMemberChanges(sessionMembers, message.members || [], message.host ?? -1);
     announceEntries(sessionMembers, message.members || []);
@@ -1471,10 +1477,14 @@ function handleSessionMessage(raw) {
   }
   else if (message.t === "chat") receiveChat(message);
   else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
-  else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); stashChat(); clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
+  else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); stashChat(); if (!settings.leftAt) clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
   else if (message.t === "error") {
     clearTimeout(roomAckTimer);
     diagnosticLog(`session: server error ${message.error} (intent=${sessionIntent})`);
+    if (sessionIntent === "rejoin") {
+      // 대기 시간이 지나 자리가 정리된 경우: 일반 입장으로 다시 시도한다.
+      clearResume(); sessionIntent = "join"; leaveSession(); void connectSession(); return;
+    }
     const resuming = sessionIntent === "resume";
     if (resuming) clearResume();
     const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다.", no_public_rooms: "공개된 구름을 찾을 수 없어요." })[message.error] || "참가하지 못했습니다.";
@@ -1484,9 +1494,19 @@ function handleSessionMessage(raw) {
 }
 
 function clearResume() {
-  if (!settings.resumeCode && !settings.resumeKey) return;
-  settings.resumeCode = null; settings.resumeKey = null;
+  if (!settings.resumeCode && !settings.resumeKey && !settings.leftAt) return;
+  settings.resumeCode = null; settings.resumeKey = null; settings.leftAt = null;
   void persist();
+}
+
+// "나가기"로 나간 뒤에도 서버가 자리를 오프라인으로 유지하는 시간(서버 LEAVE_GRACE와 같게 맞춘다).
+const LEFT_GRACE_MS = 3 * 60 * 1000;
+const isResumeIntent = () => sessionIntent === "resume" || sessionIntent === "rejoin";
+// 방금 나간 구름의 자리가 아직 남아 있는지. 시간이 지났으면 기록을 지운다.
+function leftSeatValid() {
+  if (!settings.leftAt) return false;
+  if (!settings.resumeCode || !settings.resumeKey || Date.now() - settings.leftAt >= LEFT_GRACE_MS) { clearResume(); return false; }
+  return true;
 }
 
 async function resumeSession() {
@@ -1496,7 +1516,7 @@ async function resumeSession() {
 }
 
 async function enterHome() {
-  if (settings.resumeCode && settings.resumeKey && await resumeSession()) return;
+  if (settings.resumeCode && settings.resumeKey && !leftSeatValid() && await resumeSession()) return;
   if (settings.isGuest && !settings.token) { view = "home"; render(); return; }
   await openHome();
 }
@@ -1554,7 +1574,7 @@ function playCloudEnter() { playNotification("cloud_enter"); }
 function announceEntries(previous, next) {
   if (!previous.length) return;
   const known = new Set(previous.map(member => member.cid || `slot-${member.slot}`));
-  const entered = next.filter(member => member.slot !== mySlot && !known.has(member.cid || `slot-${member.slot}`) && !isMuted(member));
+  const entered = next.filter(member => member.slot !== mySlot && !member.reconnected && !known.has(member.cid || `slot-${member.slot}`) && !isMuted(member));
   if (entered.length) playCloudEnter();
 }
 
@@ -1590,10 +1610,12 @@ function handleSessionClosed(reason) {
   else notify(`구름 서버 연결 실패: ${String(reason || "연결이 종료되었습니다.")}`);
 }
 
-function leaveSession() {
-  diagnosticLog(`session: leaving (joined=${sessionJoined})`);
+function leaveSession(keepSeat = false) {
+  diagnosticLog(`session: leaving (joined=${sessionJoined}, keepSeat=${keepSeat})`);
   if (sessionJoined) stashChat();
-  clearResume();
+  // 정상적으로 나가면 서버가 3분 동안 자리를 오프라인으로 남겨 두므로, 그 안에 같은 코드로 들어오면 같은 자리로 돌아온다.
+  if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); void persist(); }
+  else clearResume();
   profileData = null; sleeping = false; sessionMuted.clear();
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
@@ -1854,6 +1876,12 @@ function bindSettings() {
     if (input.dataset.pref === "minimizeToTray") {
       try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
     }
+    if (input.dataset.pref === "sleepOnMinimize") {
+      try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize }); } catch (error) { console.error(error); }
+    }
+    if (input.dataset.pref === "randomAlphaRows") {
+      try { await invoke("set_random_alpha_rows", { enabled: settings.randomAlphaRows }); } catch (error) { console.error(error); }
+    }
   }));
   bindDropdowns(content);
   document.querySelectorAll(".volume-slider").forEach(slider => {
@@ -2093,6 +2121,8 @@ async function initialize() {
   if (!soundPackHasAudio("Pen", settings.tabletSound)) { settings.tabletSound = defaultSoundPack("Pen"); correctedSoundPacks = true; }
   if (correctedSoundPacks) await persist();
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
+  try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
+  try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
   await startFlow();
 }
 
