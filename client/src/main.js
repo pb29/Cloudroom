@@ -97,10 +97,9 @@ const defaultSoundSettings = () => ({
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: false, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
-// 가상 서라운드/채널 밸런스("효과")는 미완성 기능이라 UI에서 숨긴다. 완성되면 true로 바꾸면 된다.
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
 // 설정 화면 스크롤 영역 아래쪽 여백(위쪽 첫 제목 여백과 동일)
@@ -2022,6 +2021,13 @@ function refreshUpdatePopup() {
 
 async function startUpdate() {
   if (!updateInfo || updateStatus === "downloading") return;
+
+  if (sessionJoined && roomCode) {
+    settings.resumeCode = roomCode;
+    settings.leftAt = Date.now();
+    await persist();
+  }
+
   updateStatus = "downloading";
   updateProgress = 0;
   refreshUpdatePopup();
@@ -2123,6 +2129,10 @@ async function initialize() {
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
   try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
   try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
+  if (settings.resumeCode && settings.resumeKey && leftSeatValid()) {
+    const success = await resumeSession();
+    if (success) return;
+  }
   await startFlow();
 }
 

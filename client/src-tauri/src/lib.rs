@@ -17,8 +17,8 @@ static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
 static INPUT_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
-// "키보드 문자열 무작위 입력" 설정. 켜져 있으면 알파 키가 몇 번째 열인지 구분하지 않고 R1~R4 소리 중 하나를 무작위로 보낸다.
-pub(crate) static RANDOM_ALPHA_ROWS: AtomicBool = AtomicBool::new(false);
+// "키보드 문자열 무작위 입력" 설정. 꺼져 있으면 알파 키가 몇 번째 열인지 구분하지 않고 R1~R4 소리 중 하나를 무작위로 보낸다.
+pub(crate) static RANDOM_ALPHA_ROWS: AtomicBool = AtomicBool::new(true);
 const LOG_LIMIT_BYTES: u64 = 256 * 1024;
 
 type SessionStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -154,7 +154,7 @@ impl Default for Preferences {
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: false, left_at: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
+            listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
@@ -162,9 +162,42 @@ impl Default for Preferences {
 }
 
 fn settings_path() -> Result<PathBuf, String> {
-    directories::ProjectDirs::from("", "Cloudroom", "Cloudroom")
-        .map(|dirs| dirs.config_dir().join("settings.json"))
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().join("Cloudroom").join("settings.json"))
         .ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
+}
+
+fn old_settings_path() -> Result<PathBuf, String> {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_dir().join("Cloudroom").join("Cloudroom").join("settings.json"))
+        .ok_or_else(|| "기존 설정 폴더를 찾지 못했습니다.".to_owned())
+}
+
+fn migrate_settings_location() {
+    let Ok(new_path) = settings_path() else { return; };
+    let Ok(old_path) = old_settings_path() else { return; };
+
+    // 1. Local에 설정 파일이 없고, Roaming에 기존 파일이 있는 경우에만 복사 시도
+    if !new_path.exists() && old_path.exists() {
+        if let Some(parent) = new_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        // 복사가 성공했을 때만 원본 파일을 삭제합니다.
+        if fs::copy(&old_path, &new_path).is_ok() {
+            let _ = fs::remove_file(&old_path);
+        }
+    }
+
+    // 2. Roaming 설정 파일이 성공적으로 옮겨져서 이제 존재하지 않고,
+    //    기존 Roaming Cloudroom 폴더가 남아 있는 경우에만 안전하게 폴더를 삭제합니다.
+    if let Some(cloudroom_dir) = old_path.parent().and_then(|p| p.parent()) {
+        if cloudroom_dir.exists() && !old_path.exists() {
+            // 단, Local 경로에 실제 설정 파일이 확실히 존재할 때만 폴더를 지웁니다.
+            if new_path.exists() {
+                let _ = fs::remove_dir_all(cloudroom_dir);
+            }
+        }
+    }
 }
 
 fn log_directory() -> Result<PathBuf, String> {
@@ -616,6 +649,8 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 pub fn run() {
+    migrate_settings_location();
+
     updater::startup_housekeeping();
     let startup_settings = load_settings();
     LOGGING_ENABLED.store(startup_settings.log_enabled, Ordering::Relaxed);

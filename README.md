@@ -106,6 +106,7 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 - 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 `client-version.json`과 `downloads/Cloudroom64Setup.exe` 교체
 
 ## TODO
+- 구름에서 떠나기를 사용해 나갔다가 다시 들어올 경우 사용자가 기존의 슬롯에 배치되지 않고 새로웃 슬롯에 배치되어 유령슬롯이 생기는 현상 고치기
 - 업데이트 시 패치 노트 표시
 - 키보드(플라스틱) 사운드 파일 잡음 제거 재작업
 - 타블렛 인식 고치기

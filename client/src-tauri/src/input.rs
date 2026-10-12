@@ -330,8 +330,8 @@ fn is_alpha_vk(vk: u16) -> bool {
 
 #[cfg(windows)]
 fn raw_key_down_kind(vk: u16) -> Option<u8> {
-    if random_alpha_rows_enabled() && is_alpha_vk(vk) {
-        return Some(random_alpha_kind()); // 열 정보를 만들지 않는다.
+    if !random_alpha_rows_enabled() && is_alpha_vk(vk) {
+        return Some(random_alpha_kind());
     }
     Some(match vk {
         0x09 => 17, // Tab
@@ -518,8 +518,8 @@ fn is_alpha_key(key: Key) -> bool {
 
 #[cfg(not(windows))]
 fn key_down(key: Key) -> Option<u8> {
-    if random_alpha_rows_enabled() && is_alpha_key(key) {
-        return Some(random_alpha_kind()); // 열 정보를 만들지 않는다.
+    if !random_alpha_rows_enabled() && is_alpha_key(key) {
+        return Some(random_alpha_kind());
     }
     Some(match key {
         Key::Tab => 17,
