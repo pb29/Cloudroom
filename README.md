@@ -118,6 +118,5 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 - macOS/Linux 클라이언트??
 
 ## LICENSE
-- 이모지: [Twemoji](https://github.com/jdecked/twemoji) © Twitter, Inc. and other contributors,
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 라이선스.
+- 이모지: [Twemoji](https://github.com/jdecked/twemoji) © Twitter, Inc. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 라이선스, [Noto Emoji](https://github.com/googlefonts/noto-emoji) © Google Inc. [SIL OFL 1.1](https://openfontlicense.org/open-font-license-official-text/) 라이선스
   `client/assets/emoji_profile`, `client/assets/emoji_system`에 포함되어 있으며 사용자의 프로필 아이콘으로 사용됨.
