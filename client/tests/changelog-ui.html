@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="UTF-8">
+<title>Cloudroom 패치노트 UI 검증</title>
+<style>
+  .test-controls { position: fixed; z-index: 60; top: 4px; left: 4px; display: flex; gap: 8px; font: 13px sans-serif; }
+  .test-controls button { padding: 6px 10px; }
+  #result { position: fixed; z-index: 60; bottom: 4px; left: 4px; max-width: 95vw; background: white; padding: 6px; font: 12px sans-serif; }
+</style>
+<nav class="test-controls"><button id="real">실제 YAML</button><button id="many">24개 버전</button><button id="run">자동 검증</button><button id="bubble">쿨다운 말풍선</button></nav>
+<output id="result">준비</output>
+<div id="fixture"></div>
+<script type="module">
+  import "../src/style.css";
+  import raw from "../changelog.yaml?raw";
+  import { parseYamlLite, launchChangelogEntries, changelogMarkup, bindChangelogDialog } from "../src/changelog.js";
+  const real = parseYamlLite(raw).changelog;
+  const many = Array.from({ length: 24 }, (_, index) => ({
+    ...(index % 4 !== 1 ? { tagline: `패치노트 ${index + 1}` } : {}),
+    ...(index % 4 !== 2 ? { date: `2026년 10월 ${24 - index}일` } : {}),
+    ...(index % 4 !== 3 ? { version: `v0.1.${24 - index}` } : {}),
+    versions: [{ number: "개선 사항", items: Array.from({ length: 2 + index % 6 }, (_, n) => `변경 사항 ${index + 1}-${n + 1}: ` + "공백없는긴문장".repeat(6)) }],
+  }));
+  let cleanup;
+  function show(entries) {
+    cleanup?.();
+    document.querySelector("#fixture").innerHTML = changelogMarkup();
+    cleanup = bindChangelogDialog({ entries, center: 0, scrollTop: 0 }, () => {
+      cleanup?.(); document.querySelector("#fixture").innerHTML = "";
+    });
+  }
+  document.querySelector("#real").onclick = () => show(real);
+  document.querySelector("#many").onclick = () => show(many);
+  document.querySelector("#bubble").onclick = () => {
+    cleanup?.();
+    document.querySelector("#fixture").innerHTML = `<button class="droplet" aria-label="설정"><svg viewBox="0 0 36 49"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg></button><div class="calm-bubble on">진정하세요 ! ! !</div>`;
+  };
+  const settle = async () => { for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame); };
+  document.querySelector("#run").onclick = async () => {
+    const output = document.querySelector("#result");
+    output.textContent = "검증 중";
+    try {
+      const assert = (condition, message) => { if (!condition) throw new Error(message); };
+      const titles = { tagline: "선택적 제목", date: "2026년 10월 14일", version: "v0.1.4" };
+      show([titles]);
+      await settle();
+      const allTitleHeight = document.querySelector(".cl-head").offsetHeight;
+      for (const key of ["tagline", "date", "version"]) {
+        show([{ [key]: titles[key] }]);
+        await settle();
+        assert(document.querySelector(".cl-head").offsetHeight < allTitleHeight, `단일 ${key} 제목 높이 오류`);
+      }
+      show(launchChangelogEntries([
+        { ...titles, showAfterLaunch: true },
+        { version: "v0.1.3", showAfterLaunch: true },
+      ], "0.1.4"));
+      await settle();
+      assert(document.querySelectorAll(".cl-release").length === 1, "업데이트 팝업에서 이전 버전 표시");
+      show([
+        { ...titles, versions: [{ number: "개선 사항", items: Array(12).fill("이전 버전의 긴 변경 사항입니다.") }] },
+        { date: "2026년 10월 10일", version: "v0.1.2", versions: [{ number: "개선 사항", items: ["짧은 변경 사항입니다."] }] },
+      ]);
+      await settle();
+      const shortScroll = document.querySelector("#changelog-scroll");
+      shortScroll.scrollTop = shortScroll.scrollHeight;
+      await settle();
+      const shortTop = shortScroll.getBoundingClientRect().top;
+      const shortHead = document.querySelector('.cl-release[data-index="1"] .cl-head');
+      const previousHead = document.querySelector('.cl-release[data-index="0"] .cl-head');
+      assert(Math.abs(shortHead.getBoundingClientRect().top - shortTop) < 1, "짧은 마지막 버전의 제목이 상단에 도달하지 않음");
+      assert(previousHead.getBoundingClientRect().bottom <= shortTop + 1, "이전 버전의 제목이 상단에 남음");
+      show(many);
+      await settle();
+      const scroll = document.querySelector("#changelog-scroll");
+      scroll.scrollTop = scroll.scrollHeight;
+      await settle();
+      assert(document.querySelector('.cl-release[data-index="23"]'), "마지막 버전으로 바로 이동 실패");
+      scroll.scrollTop = 0;
+      await settle();
+      assert(document.querySelector('.cl-release[data-index="0"]'), "첫 버전으로 바로 이동 실패");
+      const observed = new Set();
+      let pushed = false;
+      let pinned = false;
+      let maxNodes = 0;
+      for (const direction of [1, -1]) {
+        for (let step = 0; step < 300; step++) {
+          const bounds = scroll.getBoundingClientRect();
+          const articles = [...document.querySelectorAll(".cl-release")];
+          maxNodes = Math.max(maxNodes, articles.length);
+          assert(articles.length <= 7, "7개 초과 렌더링");
+          assert(scroll.scrollWidth <= scroll.clientWidth, "긴 글 가로 넘침");
+          const current = articles.find(article => article.getBoundingClientRect().bottom > bounds.top + 1);
+          if (current) {
+            observed.add(Number(current.dataset.index));
+            const head = current.querySelector(".cl-head").getBoundingClientRect();
+            pinned ||= Math.abs(head.top - bounds.top) < 1;
+            if (head.top < bounds.top - 1) {
+              pushed = true;
+              assert(getComputedStyle(document.querySelector(".cl-fade-top")).opacity === "0", "제목 밀림 중 상단 그라데이션 표시");
+            }
+          }
+          const ended = direction === 1 ? scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1 : scroll.scrollTop <= 1;
+          if (ended) break;
+          scroll.scrollTop += direction * 67;
+          await settle();
+        }
+      }
+      assert(observed.size === 24, `일부 버전 접근 불가: ${observed.size}/24`);
+      assert(scroll.scrollTop <= 1, "최신 버전으로 복귀 실패");
+      assert(pushed && pinned, "제목 고정 또는 밀림 미확인");
+      const fullHeight = document.querySelector('.cl-release[data-index="0"] .cl-head').offsetHeight;
+      const optionalHeight = document.querySelector('.cl-release[data-index="1"] .cl-head').offsetHeight;
+      assert(optionalHeight < fullHeight, "선택적 제목 높이 미반영");
+      output.textContent = `PASS: 24개 버전 왕복, 최대 ${maxNodes}개 DOM, 제목 고정/밀림, 밀림 중 그라데이션 숨김, 선택적 제목 높이, 긴 항목 줄바꿈`;
+      show(real);
+    } catch (error) { output.textContent = `FAIL: ${error.message}`; }
+  };
+  show(real);
+</script>
+</html>

@@ -1,7 +1,7 @@
 changelog:
-  - name: "v0.1.4"
-    tagline: "알림음과 채팅이 더 편해졌어요."
+  - tagline: "알림음과 채팅이 더 편해졌어요."
     date: "2026년 10월 12일"
+    version: "v0.1.4"
     showAfterLaunch: true
     versions:
       - number: "알림"
@@ -29,9 +29,9 @@ changelog:
           - "스크롤 테스트."
           - "스크롤 테스트."
           - "스크롤 테스트."
-  - name: "v0.1.3"
-    tagline: "2번."
+  - tagline: "2번."
     date: "2026년 10월 11일"
+    version: "v0.1.3"
     versions:
       - number: "알림"
         items:
@@ -44,9 +44,9 @@ changelog:
         items:
           - "설정 메뉴마다 옵션 높이를 통일했어요."
           - "설정 파일 위치를 옮기면서 기존 설정을 그대로 가져와요."
-  - name: "v0.1.2"
-    tagline: ""
+  - tagline: ""
     date: "2026년 10월 10일"
+    version: "v0.1.2"
     versions:
       - number: "알림"
         items:

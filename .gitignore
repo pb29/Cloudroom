@@ -12,3 +12,8 @@ Thumbs.db
 client/release/
 /cloudroom*.lnk
 /release.lnk
+/package-lock.json
+/client/src-tauri/gen/schemas/
+**/.tmp-*/
+__pycache__/
+*.py[cod]

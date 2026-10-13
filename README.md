@@ -63,7 +63,7 @@ npm run tauri build
 - `echo %INCLUDE%`에 `VC\Tools\MSVC\<버전>\include`가 없으면 Visual Studio Installer에서 **C++를 사용한 데스크톱 개발**, MSVC x64/x86 빌드 도구, Windows SDK가 설치되어 있는지 확인하고 복구하세요.
 - `'tauri'은(는) 내부 또는 외부 명령...`: `client`에서 `npm install`을 하지 않았거나 다른 폴더에서 실행한 것입니다.
 - Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 파일(NSIS)은 `client\src-tauri\target\release\bundle\nsis\`(workspace 빌드면 루트 `target\release\bundle\nsis\`)에 생성됩니다.
-- 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다.
+- 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 프런트엔드 파일을 감시해 저장할 때 자동 빌드하고, Tauri 내장 개발 서버가 화면을 자동 새로고침합니다. 앱 재실행이나 수동 빌드는 필요 없습니다. 내장 개발 서버 주소는 기본적으로 `http://127.0.0.1:1430/`입니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
 
 ## 배포용 빌드
 `client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다.
@@ -104,6 +104,28 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 
 ## 업데이트
 - 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 `client-version.json`과 `downloads/Cloudroom64Setup.exe` 교체
+
+### 패치노트
+
+`client/changelog.yaml`의 `changelog` 목록은 최신 버전부터 작성합니다. 제목 필드는 `tagline`, `date`, `version` 순으로 쓰며 각 필드는 생략할 수 있습니다. 화면에서도 이 순서로 표시하고, 생략한 필드의 공간은 남기지 않습니다.
+
+```yaml
+changelog:
+  - tagline: "알림음과 채팅이 더 편해졌어요."
+    date: "2026년 10월 12일"
+    version: "v0.1.4"
+    showAfterLaunch: true
+    versions:
+      - number: "개선 사항"
+        items:
+          - "변경 내용을 작성합니다. 긴 문장은 자동으로 줄바꿈됩니다."
+```
+
+업데이트 후 실행 시에는 실행 중인 앱 버전과 일치하고 `showAfterLaunch: true`인 항목만 표시합니다. 자동 표시할 항목에는 `version`을 작성해야 합니다. 설정의 버전 버튼은 전체 기록을 탐색하며, 현재 읽는 버전과 앞뒤 최대 3개씩만 화면 요소로 렌더링합니다.
+
+프런트엔드 회귀 검사는 레포 루트에서 `node --test client/tests/changelog.test.js`로 실행합니다. `client`에서 개발 서버를 실행한 뒤 `/tests/changelog-ui.html`의 **자동 검증** 버튼으로 24개 버전 왕복 스크롤, 제목 고정·밀림, 그라데이션, 줄바꿈을 확인할 수 있습니다. 이 검증 페이지는 배포 빌드에 포함되지 않습니다.
+
+게스트 자리 복귀의 구현 동작과 검증 방법은 [문서](docs/guest-seat-recovery.md)에 정리했습니다.
 
 ## TODO
 - 구름에서 떠나기를 사용해 나갔다가 다시 들어올 경우 사용자가 기존의 슬롯에 배치되지 않고 새로웃 슬롯에 배치되어 유령슬롯이 생기는 현상 고치기
