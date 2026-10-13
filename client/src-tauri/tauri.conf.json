@@ -3,7 +3,8 @@
   "productName": "Cloudroom",
   "identifier": "com.cloudroom.desktop",
   "build": {
-    "beforeDevCommand": "npm run build:watch",
+    "beforeDevCommand": "npm run dev:bundle",
+    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },

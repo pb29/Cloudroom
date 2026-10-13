@@ -63,7 +63,7 @@ npm run tauri build
 - `echo %INCLUDE%`에 `VC\Tools\MSVC\<버전>\include`가 없으면 Visual Studio Installer에서 **C++를 사용한 데스크톱 개발**, MSVC x64/x86 빌드 도구, Windows SDK가 설치되어 있는지 확인하고 복구하세요.
 - `'tauri'은(는) 내부 또는 외부 명령...`: `client`에서 `npm install`을 하지 않았거나 다른 폴더에서 실행한 것입니다.
 - Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 파일(NSIS)은 `client\src-tauri\target\release\bundle\nsis\`(workspace 빌드면 루트 `target\release\bundle\nsis\`)에 생성됩니다.
-- 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 프런트엔드 파일을 감시해 저장할 때 자동 빌드하고, Tauri 내장 개발 서버가 화면을 자동 새로고침합니다. 앱 재실행이나 수동 빌드는 필요 없습니다. 내장 개발 서버 주소는 기본적으로 `http://127.0.0.1:1430/`입니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
+- 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 감시 빌드의 첫 출력이 완료된 뒤 Vite가 빌드 파일 서버를 열고, Tauri가 서버 준비를 확인한 다음 앱을 실행합니다. 서버 주소는 `http://127.0.0.1:1420/`입니다. 파일을 저장하면 빌드 완료 후 화면이 자동 새로고침되므로 앱 재실행이나 수동 빌드는 필요 없습니다. 감시 빌드는 기존 파일을 유지합니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
 
 ## 배포용 빌드
 `client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다.

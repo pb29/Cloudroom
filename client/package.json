@@ -6,8 +6,9 @@
   "scripts": {
     "test": "node --test",
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "dev:bundle": "node scripts/dev-server.mjs",
     "build": "vite build",
-    "build:watch": "vite build --watch",
+    "build:watch": "vite build --watch --emptyOutDir false",
     "tauri": "tauri",
     "dev:live": "tauri dev --config src-tauri/tauri.live.conf.json",
     "release": "tauri build && node scripts/make-version.mjs"
