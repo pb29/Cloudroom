@@ -13,6 +13,7 @@ const H = 692;
 const emojiIdMap = urls => new Map(Object.entries(urls).map(([path, url]) => [path.split("/").pop().replace(/\.(png|svg)$/i, ""), url]));
 const emojiSystem = emojiIdMap(import.meta.glob("../assets/emoji_system/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
 const emojiProfile = emojiIdMap(import.meta.glob("../assets/emoji_profile/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
+const changelogFiles = import.meta.glob("../changelog.{yaml,yml}", { eager: true, query: "?raw", import: "default" });
 const DEFAULT_EMOJI = "1f4a7";
 const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지
 const emojiIds = [...emojiProfile.keys()].sort(); // 프로필 이모지 피커
@@ -97,13 +98,15 @@ const defaultSoundSettings = () => ({
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  minimizeToTray: true, lastSeenVersion: null, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   windowWidth: 951, windowHeight: 692,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
 // 설정 화면 스크롤 영역 아래쪽 여백(위쪽 첫 제목 여백과 동일)
 const SETTINGS_BOTTOM_PAD = 25;
+const ROW_TOP = 76;
+const ROW_STEP = 44;
 const cloudPath = "M388.527 317.44H101.915C54.679 317.44 16.386 279.073 16.386 231.744c0-42.356 30.678-77.512 70.979-84.436-.747-4.387-1.158-8.888-1.158-13.489 0-44 35.6-79.669 79.513-79.669 14.343 0 27.786 3.824 39.404 10.482C226.646 30.651 264.524 8.095 307.663 8.095c63.092 0 114.932 48.241 120.801 109.916 37.233 15.702 63.375 52.597 63.375 95.613 0 57.208-46.238 103.593-103.312 103.69Z";
 const backgroundCanvas = document.createElement("canvas");
 backgroundCanvas.id = "sky";
@@ -140,6 +143,15 @@ const CHAT_CACHE_TTL = 6 * 60 * 60 * 1000;
 const CHAT_CACHE_KEY = "cloudroom.chatCache";
 const CHAT_INPUT_MIN = 42;
 const CHAT_INPUT_MAX = 130; // 5줄 (줄 높이 22px × 5 + 위아래 여백 20px)
+const CHAT_COOLDOWN_MS = 5000;
+let chatBlockedUntil = 0;
+let chatLocalBlocks = 0;
+let chatSentTimes = [];
+const CHAT_BURST_COUNT = 10;
+const CHAT_WINDOW_MS = 10000;
+let lastChatText = "";
+let calmOn = false;
+let calmTimer = 0;
 let chatScrollState = { stick: true, top: 0 };
 let chatSuppressUntil = 0;
 let chatCache = {};
@@ -283,6 +295,7 @@ function render() {
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
+  ${changelogEntry ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
   if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; }
   const stage = document.querySelector("#stage");
@@ -294,6 +307,7 @@ function render() {
   bindLeaveDialog();
   bindChatDialog();
   bindProfileDialog();
+  bindChangelogDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
   if (refocusChat) {
     const input = document.querySelector("#chat-input");
@@ -927,7 +941,8 @@ function sessionControlsMarkup() {
       <div class="option-divider" role="separator"></div>
       <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !roomChat ? "" : " disabled"}"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !roomChat ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
     </div>
-    <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>`;
+    <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>
+    <div class="calm-bubble${calmOn ? " on" : ""}" id="calm-bubble" aria-live="polite">진정하세요 ! ! !</div>`;
 }
 
 // 멤버/호스트/공개 상태가 바뀌었을 때 화면 전체를 다시 그리지 않고 필요한 부분만 갱신한다.
@@ -1010,7 +1025,7 @@ function settingsMarkup() {
     ${emojiPickerOpen ? emojiPickerMarkup() : ""}
     <div class="settings-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>
     <div class="settings-scrollbar" id="settings-scrollbar" aria-hidden="true"><div class="settings-scroll-thumb"></div></div>
-    <span class="version">v ${escapeHtml(appVersion)}</span>
+    <button class="version" id="version-btn" type="button">v ${escapeHtml(appVersion)}<span class="tip">변경사항 확인</span></button>
   </div>`;
 }
 
@@ -1018,35 +1033,34 @@ function settingsContent() {
   if (settingsTab === "display") {
     const themes = [["cloudroom", "Cloudroom"], ["pastel", "파스텔"]];
     const current = settings.theme === "pastel" ? "pastel" : "cloudroom";
-    return `<h2 class="heading" style="top:25px">일반</h2><div class="volume-label" style="top:76px">테마</div>
-    <div class="dropdown" data-dd="theme" style="top:70px">
+    return `<h2 class="heading" style="top:25px">일반</h2><div class="volume-label" style="top:${ROW_TOP + 5}px">테마</div>
+    <div class="dropdown" data-dd="theme" style="top:${ROW_TOP - 1}px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="테마 선택"><span>${escapeHtml(themes.find(([id]) => id === current)[1])}</span></button>
       <ul class="dd-list" role="listbox">${themes.map(([id, name]) => `<li role="option" data-value="${id}" class="${id === current ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>`;
   }
   if (settingsTab === "notify") {
     const states = settings.notificationSounds || {};
-    return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="notice-row" style="top:${76 + index * 88}px"><div class="notice-text"><span>${escapeHtml(item.name)}</span><button type="button" class="preview-sound" data-preview="${escapeHtml(item.id)}">미리 듣기</button></div><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
+    return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${ROW_TOP + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
-    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row system-row"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:111px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:155px"><span>키보드 문자열 구분</span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
-    <p class="toggle-hint" style="top:191px">글자 키를 어느 열에서 눌렀는지 구분합니다.</p>
-    <h2 class="heading" style="top:245px">시간</h2>
-    <div class="toggle-row" style="top:287px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
-    <div class="volume-label" style="top:341px">자리비움 타이머</div>
-    <div class="dropdown" data-dd="idleMinutes" style="top:335px">
+    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
+    <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
+    <h2 class="heading" style="top:254px">시간</h2>
+    <div class="toggle-row" style="top:${254 + 51}px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
+    <div class="volume-label" style="top:${254 + 51 + ROW_STEP + 5}px">자리비움 타이머</div>
+    <div class="dropdown" data-dd="idleMinutes" style="top:${254 + 51 + ROW_STEP - 1}px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="자리비움 타이머 선택"><span>${IDLE_CHOICES.find(([minutes]) => minutes === idle)[1]}</span></button>
       <ul class="dd-list" role="listbox">${IDLE_CHOICES.map(([minutes, name]) => `<li role="option" data-value="${minutes}" class="${minutes === idle ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>
-    <h2 class="heading" style="top:407px">고급</h2>
-    <div class="toggle-row" style="top:449px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
-    ${settings.logEnabled ? `<div class="toggle-row" style="top:493px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:545px">로그 폴더 열기</button>` : ""}`;
+    <h2 class="heading" style="top:420px">고급</h2>
+    <div class="toggle-row" style="top:471px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
+    ${settings.logEnabled ? `<div class="toggle-row" style="top:515px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:567px">로그 폴더 열기</button>` : ""}`;
   }
   if (settingsTab === "account") return accountMarkup();
-  const labels = [["스피커 음량", "volume", 85, 113, 98], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
+  const labels = [["스피커 음량", "volume", 81, 109, 94], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
   const tabletShift = SHOW_TABLET ? 0 : 69;
   return `<h2 class="heading" style="top:25px">스피커</h2>
     ${labels.map(([name,key,labelY,sliderY,fieldY],i)=>SHOW_TABLET || i < 3 ? volumeMarkup(name,key,labelY,sliderY,fieldY,i) : "").join("")}
@@ -1057,7 +1071,6 @@ function settingsContent() {
     <button class="reset-sound" id="reset-sound" style="top:${(SHOW_EFFECTS ? 850 : 548) - tabletShift}px">설정 초기화</button>`;
 }
 
-// 미완성 기능(가상 서라운드, 채널 밸런스). SHOW_EFFECTS가 false이면 DOM에 아예 그려지지 않는다.
 function balanceLabel() {
   return settings.channelBalanceEnabled ? `${settings.channelBalance}:${100 - settings.channelBalance}` : "사용 안 함";
 }
@@ -1221,7 +1234,7 @@ function bindHome() {
     noticeAnchor = "join";
     const code = document.querySelector("#room-code").value.trim().toUpperCase();
     if (code.length !== 6) { notify("구름 코드를 6자리로 입력해 주세요."); return; }
-    sessionIntent = leftSeatValid() && settings.resumeCode === code ? "rejoin" : "join"; roomCode = code; void unlockAudio(); void connectSession();
+    sessionIntent = settings.resumeCode === code && settings.resumeKey ? "rejoin" : "join"; roomCode = code; void unlockAudio(); void connectSession();
   });
   document.querySelector("#find-room").addEventListener("click", () => { noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
   document.querySelector("#room-code").addEventListener("keydown", e => { if (e.key === "Enter") document.querySelector("#join-room").click(); });
@@ -1286,6 +1299,42 @@ function setOptionsOpen(open) {
   document.querySelector("#more-options")?.setAttribute("aria-expanded", String(open));
 }
 
+function setCalm(on) {
+  calmOn = on;
+  document.querySelector("#calm-bubble")?.classList.toggle("on", on);
+}
+
+function resetCalm() {
+  clearTimeout(calmTimer);
+  calmOn = false;
+  chatBlockedUntil = 0;
+  chatLocalBlocks = 0;
+  chatSentTimes = [];
+}
+
+function noteChatBlocked(ms) {
+  chatBlockedUntil = Date.now() + ms - 150;
+  setCalm(true);
+  clearTimeout(calmTimer);
+  calmTimer = setTimeout(() => { setCalm(false); chatLocalBlocks = 0; }, ms + 1000);
+}
+
+function shakeChatSend() {
+  const button = document.querySelector("#chat-send");
+  if (!button) return;
+  button.classList.remove("shake");
+  void button.offsetWidth;
+  button.classList.add("shake");
+}
+
+function restoreBlockedChat() {
+  const input = document.querySelector("#chat-input");
+  if (!input || input.value || !lastChatText) return;
+  input.value = lastChatText;
+  chatDraft = lastChatText;
+  autosizeChatInput(input);
+}
+
 function bindSession() {
   // 설정 창이 열려 있으면 나가기/더보기 버튼이 그려지지 않으므로 없는 경우를 허용한다.
   document.querySelector("#leave-room")?.addEventListener("click", () => { setOptionsOpen(false); leaveDialogOpen = true; render(); });
@@ -1314,6 +1363,18 @@ function bindSession() {
     const sendChat = () => {
       const text = chatInput.value.trim();
       if (!text) return;
+      const nowMs = Date.now();
+      if (chatBlockedUntil && nowMs >= chatBlockedUntil) { chatBlockedUntil = 0; chatSentTimes = []; }
+      chatSentTimes = chatSentTimes.filter(time => nowMs - time <= CHAT_WINDOW_MS);
+      if (nowMs < chatBlockedUntil || chatSentTimes.length >= CHAT_BURST_COUNT) {
+        chatLocalBlocks++;
+        noteChatBlocked(CHAT_COOLDOWN_MS);
+        shakeChatSend();
+        void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => {});
+        return;
+      }
+      lastChatText = text;
+      chatSentTimes.push(nowMs);
       chatInput.value = ""; chatDraft = "";
       autosizeChatInput(chatInput);
       void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => { chatInput.value = text; chatDraft = text; autosizeChatInput(chatInput); showToast("메시지를 보내지 못했어요."); });
@@ -1407,6 +1468,7 @@ document.addEventListener("pointerdown", event => {
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   closeMemberMenu();
+  if (changelogEntry) { changelogEntry = null; render(); return; }
   if (!settingsOpen) return;
   if (document.querySelector(".dropdown.open")) { closeDropdowns(); return; }
   if (emojiPickerOpen) { emojiPickerOpen = false; render(); return; }
@@ -1458,6 +1520,7 @@ async function connectSession() {
 function handleSessionMessage(raw) {
   let message; try { message = JSON.parse(raw); } catch { return; }
   if (message.t === "joined") {
+    resetCalm();
     clearTimeout(roomAckTimer);
     sessionMuted.clear();
     diagnosticLog(`session: joined room=${message.code} slot=${message.me} host=${message.host} members=${(message.members || []).length} intent=${sessionIntent}`);
@@ -1475,6 +1538,11 @@ function handleSessionMessage(raw) {
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
   }
   else if (message.t === "chat") receiveChat(message);
+  else if (message.t === "chat_blocked") {
+    noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS);
+    if (chatLocalBlocks > 0) chatLocalBlocks--;
+    else { shakeChatSend(); restoreBlockedChat(); }
+  }
   else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
   else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); stashChat(); if (!settings.leftAt) clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
   else if (message.t === "error") {
@@ -1776,6 +1844,12 @@ async function installGlobalInputListener() {
 }
 
 function bindSettings() {
+  document.querySelector("#version-btn")?.addEventListener("click", () => {
+    const entry = findChangelogEntry(appVersion);
+    if (!entry) { showToast("이 버전의 변경사항이 없어요."); return; }
+    changelogEntry = entry;
+    render();
+  });
   const content = document.querySelector(".settings-content");
   const scrollbar = document.querySelector("#settings-scrollbar");
   const thumb = scrollbar.querySelector(".settings-scroll-thumb");
@@ -2092,6 +2166,108 @@ async function applyAudioOutput(deviceId, showErrors = true) {
     return false;
   }
 }
+function parseYamlLite(text) {
+  const lines = [];
+  for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    lines.push({ indent: raw.match(/^ */)[0].length, text: trimmed });
+  }
+  let pos = 0;
+  const isItem = line => line.text === "-" || line.text.startsWith("- ");
+  const keyOf = text => text.match(/^([A-Za-z_][\w-]*):(?:\s+(.*))?$/);
+  const scalar = value => {
+    const text = value.trim();
+    if (text.startsWith('"')) {
+      const end = text.lastIndexOf('"');
+      const body = end > 0 ? text.slice(0, end + 1) : text;
+      try { return JSON.parse(body); } catch { return body.slice(1, -1); }
+    }
+    if (text.startsWith("'")) {
+      const end = text.lastIndexOf("'");
+      return (end > 0 ? text.slice(1, end) : text.slice(1)).replace(/''/g, "'");
+    }
+    const bare = text.replace(/\s+#.*$/, "");
+    if (bare === "true") return true;
+    if (bare === "false") return false;
+    if (bare === "null" || bare === "~" || bare === "") return null;
+    return bare;
+  };
+  function parseBlock() {
+    if (pos >= lines.length) return null;
+    return isItem(lines[pos]) ? parseList(lines[pos].indent) : parseMap(lines[pos].indent);
+  }
+  function parseMap(indent) {
+    const out = {};
+    while (pos < lines.length && lines[pos].indent === indent && !isItem(lines[pos])) {
+      const match = keyOf(lines[pos].text);
+      pos++;
+      if (!match) continue;
+      const [, key, rest] = match;
+      if (rest === undefined || rest === "") {
+        const next = lines[pos];
+        out[key] = next && (next.indent > indent || (next.indent === indent && isItem(next))) ? parseBlock() : null;
+      } else out[key] = scalar(rest);
+    }
+    return out;
+  }
+  function parseList(indent) {
+    const out = [];
+    while (pos < lines.length && lines[pos].indent === indent && isItem(lines[pos])) {
+      const line = lines[pos];
+      const content = line.text.slice(1).trim();
+      pos++;
+      if (!content) { out.push(pos < lines.length && lines[pos].indent > indent ? parseBlock() : null); continue; }
+      if (keyOf(content)) {
+        const keyIndent = indent + (line.text.length - content.length);
+        pos--;
+        lines[pos] = { indent: keyIndent, text: content };
+        out.push(parseMap(keyIndent));
+      } else out.push(scalar(content));
+    }
+    return out;
+  }
+  return parseBlock();
+}
+
+let changelogEntry = null;
+
+function loadChangelog() {
+  const raw = Object.values(changelogFiles)[0];
+  if (!raw) return [];
+  try {
+    const data = parseYamlLite(raw);
+    return Array.isArray(data?.changelog) ? data.changelog.filter(entry => entry && typeof entry === "object") : [];
+  } catch (error) { console.warn(error); return []; }
+}
+
+const versionKey = value => String(value ?? "").replace(/^v\s*/i, "").split(".").map(part => Number(part) || 0).join(".").replace(/(\.0)+$/, "");
+
+function changelogFlag(entry) {
+  for (const [key, value] of Object.entries(entry)) if (key.toLowerCase() === "showafterlaunch") return value === true;
+  return false;
+}
+
+function findChangelogEntry(version) {
+  return loadChangelog().find(entry => versionKey(entry.name) === versionKey(version)) || null;
+}
+
+function changelogMarkup() {
+  const entry = changelogEntry;
+  const sections = (Array.isArray(entry.versions) ? entry.versions : []).filter(section => section && Array.isArray(section.items) && section.items.length);
+  const title = String(entry.name || "");
+  const body = sections.map(section => `<div class="cl-section">${section.number ? `<h3>${escapeHtml(section.number)}</h3>` : ""}<ul>${section.items.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>`).join("");
+  return `<div class="modal-backdrop" id="changelog-dialog"><section class="modal-card changelog" role="dialog" aria-modal="true" aria-labelledby="changelog-title"><header class="cl-head"><b id="changelog-title">${escapeHtml(title)}</b>${entry.tagline ? `<span class="cl-tagline">${escapeHtml(entry.tagline)}</span>` : ""}${entry.date ? `<span class="cl-date">${escapeHtml(entry.date)}</span>` : ""}</header><section class="cl-scroll-wrap"><div class="emoji-scroll" id="changelog-scroll">${body}</div><div class="emoji-scrollbar" id="changelog-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section><footer class="cl-foot"><button class="modal-confirm" id="changelog-close">확인</button></footer></section></div>`;
+}
+
+function bindChangelogDialog() {
+  if (!changelogEntry) return;
+  const close = () => { changelogEntry = null; render(); };
+  bindFadingScrollbar(document.querySelector("#changelog-scroll"), document.querySelector("#changelog-scrollbar"));
+  document.querySelector("#changelog-close")?.addEventListener("click", close);
+  document.querySelector("#changelog-dialog")?.addEventListener("click", event => { if (event.target.id === "changelog-dialog") close(); });
+}
+
 function escapeHtml(value) { return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
 async function initialize() {
@@ -2132,6 +2308,13 @@ async function initialize() {
   if (settings.resumeCode && settings.resumeKey && leftSeatValid()) {
     const success = await resumeSession();
     if (success) return;
+  }
+  const seenVersion = settings.lastSeenVersion;
+  const updated = seenVersion ? seenVersion !== appVersion : !!(settings.nickname?.trim() || settings.token);
+  if (seenVersion !== appVersion) { settings.lastSeenVersion = appVersion; await persist(); }
+  if (updated) {
+    const entry = findChangelogEntry(appVersion);
+    if (entry && changelogFlag(entry)) changelogEntry = entry;
   }
   await startFlow();
 }

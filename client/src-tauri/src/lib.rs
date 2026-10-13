@@ -131,6 +131,7 @@ struct Preferences {
     use_24h: bool,
     random_alpha_rows: bool,
     left_at: Option<i64>,
+    last_seen_version: Option<String>,
     notification_sounds: std::collections::HashMap<String, bool>,
     resume_code: Option<String>,
     resume_key: Option<String>,
@@ -154,7 +155,7 @@ impl Default for Preferences {
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
+            listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
@@ -167,37 +168,42 @@ fn settings_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
 }
 
-fn old_settings_path() -> Result<PathBuf, String> {
-    directories::BaseDirs::new()
-        .map(|dirs| dirs.data_dir().join("Cloudroom").join("Cloudroom").join("settings.json"))
-        .ok_or_else(|| "기존 설정 폴더를 찾지 못했습니다.".to_owned())
+fn legacy_settings_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(dirs) = directories::ProjectDirs::from("", "Cloudroom", "Cloudroom") {
+        paths.push(dirs.config_dir().join("settings.json"));
+    }
+    if let Some(dirs) = directories::BaseDirs::new() {
+        paths.push(dirs.data_dir().join("Cloudroom").join("Cloudroom").join("settings.json"));
+    }
+    paths
+}
+
+fn migrate_settings_file(new_path: &std::path::Path, legacy: &[PathBuf]) {
+    if new_path.exists() { return; }
+    let Some(old_path) = legacy.iter().find(|path| path.is_file()) else { return; };
+    if let Some(parent) = new_path.parent() {
+        if fs::create_dir_all(parent).is_err() { return; }
+    }
+    let copied = fs::copy(old_path, new_path).ok();
+    let old_len = fs::metadata(old_path).map(|meta| meta.len()).ok();
+    let new_len = fs::metadata(new_path).map(|meta| meta.len()).ok();
+    if copied.is_none() || old_len.is_none() || old_len != new_len {
+        let _ = fs::remove_file(new_path);
+        return;
+    }
+    let _ = fs::remove_file(old_path);
+    let mut dir = old_path.parent();
+    while let Some(current) = dir {
+        if current.file_name().map_or(true, |name| !name.eq_ignore_ascii_case("config") && !name.eq_ignore_ascii_case("Cloudroom")) { break; }
+        if fs::remove_dir(current).is_err() { break; }
+        dir = current.parent();
+    }
 }
 
 fn migrate_settings_location() {
     let Ok(new_path) = settings_path() else { return; };
-    let Ok(old_path) = old_settings_path() else { return; };
-
-    // 1. Local에 설정 파일이 없고, Roaming에 기존 파일이 있는 경우에만 복사 시도
-    if !new_path.exists() && old_path.exists() {
-        if let Some(parent) = new_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        // 복사가 성공했을 때만 원본 파일을 삭제합니다.
-        if fs::copy(&old_path, &new_path).is_ok() {
-            let _ = fs::remove_file(&old_path);
-        }
-    }
-
-    // 2. Roaming 설정 파일이 성공적으로 옮겨져서 이제 존재하지 않고,
-    //    기존 Roaming Cloudroom 폴더가 남아 있는 경우에만 안전하게 폴더를 삭제합니다.
-    if let Some(cloudroom_dir) = old_path.parent().and_then(|p| p.parent()) {
-        if cloudroom_dir.exists() && !old_path.exists() {
-            // 단, Local 경로에 실제 설정 파일이 확실히 존재할 때만 폴더를 지웁니다.
-            if new_path.exists() {
-                let _ = fs::remove_dir_all(cloudroom_dir);
-            }
-        }
-    }
+    migrate_settings_file(&new_path, &legacy_settings_paths());
 }
 
 fn log_directory() -> Result<PathBuf, String> {
@@ -734,4 +740,54 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("Cloudroom을 시작하지 못했습니다.");
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cloudroom-migrate-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn copies_legacy_config_file_and_cleans_empty_dirs() {
+        let root = temp("a");
+        let legacy = root.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "{\"nickname\":\"x\"}").unwrap();
+        let new_path = root.join("Local").join("Cloudroom").join("settings.json");
+        migrate_settings_file(&new_path, &[legacy.clone()]);
+        assert_eq!(fs::read_to_string(&new_path).unwrap(), "{\"nickname\":\"x\"}");
+        assert!(!legacy.exists());
+        assert!(!root.join("Roaming").join("Cloudroom").exists());
+        assert!(root.join("Roaming").exists());
+    }
+
+    #[test]
+    fn keeps_other_files_and_existing_new_settings() {
+        let root = temp("b");
+        let legacy = root.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "old").unwrap();
+        fs::write(legacy.parent().unwrap().join("other.txt"), "keep").unwrap();
+        let new_path = root.join("Local").join("Cloudroom").join("settings.json");
+        fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        fs::write(&new_path, "new").unwrap();
+        migrate_settings_file(&new_path, &[legacy.clone()]);
+        assert_eq!(fs::read_to_string(&new_path).unwrap(), "new");
+        assert!(legacy.exists());
+        let root2 = temp("c");
+        let legacy2 = root2.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy2.parent().unwrap()).unwrap();
+        fs::write(&legacy2, "old").unwrap();
+        fs::write(legacy2.parent().unwrap().join("other.txt"), "keep").unwrap();
+        let new2 = root2.join("Local").join("Cloudroom").join("settings.json");
+        migrate_settings_file(&new2, &[legacy2.clone()]);
+        assert_eq!(fs::read_to_string(&new2).unwrap(), "old");
+        assert!(legacy2.parent().unwrap().join("other.txt").exists());
+    }
 }
