@@ -1,0 +1,37 @@
+export const LEFT_GRACE_MS = 3 * 60 * 1000;
+export const OFFLINE_GRACE_MS = 10 * 60 * 1000;
+
+function scope(settings) {
+  const address = settings.serverUrl.trim();
+  const owner = settings.isGuest ? "guest" : settings.username || "";
+  try {
+    const url = new URL(address.includes("://") ? address : `${/^(localhost|127\.0\.0\.1|\[::1\])/.test(address) ? "http" : "https"}://${address}`);
+    return { server: url.href.replace(/\/+$/, ""), owner };
+  } catch { return { server: address, owner }; }
+}
+
+export function returnSeats(settings, now = Date.now()) {
+  const current = scope(settings);
+  settings.seatReturns = (settings.seatReturns || []).filter(seat =>
+    seat && typeof seat.key === "string" && seat.key && /^[A-Z2-9]{6}$/.test(seat.code) &&
+    Number.isFinite(seat.expiresAt) && seat.expiresAt > now);
+  return settings.seatReturns.filter(seat => seat.server === current.server && seat.owner === current.owner);
+}
+
+export function rememberSeat(settings, code, key, isPublic, left = true, now = Date.now()) {
+  if (!code || !key) return;
+  const current = scope(settings);
+  returnSeats(settings, now);
+  settings.seatReturns = settings.seatReturns.filter(seat => !(seat.server === current.server && seat.owner === current.owner && seat.code === code));
+  settings.seatReturns.push({ ...current, code, key, public: !!isPublic, leftAt: now, expiresAt: now + (left ? LEFT_GRACE_MS : OFFLINE_GRACE_MS) });
+}
+
+export function findReturnSeat(settings, code, now = Date.now()) {
+  const seats = returnSeats(settings, now);
+  return code ? seats.find(seat => seat.code === code) : seats.filter(seat => seat.public).sort((a, b) => b.leftAt - a.leftAt)[0];
+}
+
+export function forgetSeat(settings, code) {
+  const current = scope(settings);
+  settings.seatReturns = (settings.seatReturns || []).filter(seat => !(seat.server === current.server && seat.owner === current.owner && seat.code === code));
+}

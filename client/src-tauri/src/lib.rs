@@ -135,6 +135,7 @@ struct Preferences {
     notification_sounds: std::collections::HashMap<String, bool>,
     resume_code: Option<String>,
     resume_key: Option<String>,
+    seat_returns: Vec<SeatReturn>,
     user_volumes: std::collections::HashMap<String, u8>,
     others_use_my_sounds: bool,
     spatial_audio: bool,
@@ -147,6 +148,18 @@ struct Preferences {
     muted_users: Vec<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeatReturn {
+    server: String,
+    owner: String,
+    code: String,
+    key: String,
+    public: bool,
+    left_at: i64,
+    expires_at: i64,
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -156,9 +169,33 @@ impl Default for Preferences {
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
             listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
-            channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
+            seat_returns: Vec::new(), channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod seat_return_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn existing_preferences_without_return_history_still_load() {
+        let preferences: Preferences = serde_json::from_str(r#"{"isGuest":true,"nickname":"Guest"}"#).unwrap();
+        assert!(preferences.is_guest);
+        assert!(preferences.seat_returns.is_empty());
+    }
+
+    #[test]
+    fn return_keys_survive_preferences_serialization() {
+        let json = r#"{"isGuest":true,"seatReturns":[{"server":"http://localhost:8080","owner":"guest","code":"ABCDEF","key":"return-key","public":true,"leftAt":1000,"expiresAt":181000}]}"#;
+        let preferences: Preferences = serde_json::from_str(json).unwrap();
+        let saved = serde_json::to_string(&preferences).unwrap();
+        let restored: Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.seat_returns.len(), 1);
+        assert_eq!(restored.seat_returns[0].key, "return-key");
+        assert_eq!(restored.seat_returns[0].expires_at, 181000);
+        assert!(restored.seat_returns[0].public);
     }
 }
 
@@ -429,10 +466,16 @@ async fn connect_session(
     random: Option<bool>,
     emoji: Option<String>,
     resume_key: Option<String>,
-) -> Result<String, String> {
-    if let Some(mut previous) = session.writer.lock().await.take() {
-        let _ = previous.send(Message::Close(None)).await;
-    }
+    connection_id: u64,
+) -> Result<Vec<String>, String> {
+    let generation = {
+        let mut guard = session.writer.lock().await;
+        let generation = session.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(mut previous) = guard.take() {
+            let _ = previous.send(Message::Close(None)).await;
+        }
+        generation
+    };
     let mut address = reqwest::Url::parse(&if server_url.contains("://") { server_url.clone() } else { format!("https://{server_url}") })
         .map_err(|_| "invalid_server_url".to_owned())?;
     let socket_scheme = match address.scheme() {
@@ -463,10 +506,20 @@ async fn connect_session(
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random"}) } else if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let initial_message = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    // Return the joined response and its new return key together. The UI must not
+    // allow leaving before the key that owns the newly occupied seat is known.
+    let initial_messages = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut messages = Vec::new();
+        let mut awaiting_resume = false;
         loop {
             match reader.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
+                Some(Ok(Message::Text(text))) => {
+                    let kind = serde_json::from_str::<serde_json::Value>(&text).ok()
+                        .and_then(|value| value.get("t").and_then(serde_json::Value::as_str).map(str::to_owned));
+                    if messages.is_empty() { awaiting_resume = kind.as_deref() == Some("joined"); }
+                    messages.push(text.to_string());
+                    if !awaiting_resume || kind.as_deref() == Some("resume") { return Ok(messages); }
+                }
                 Some(Ok(Message::Close(frame))) => {
                     let reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
                     return Err(format!("websocket_closed_before_join: {reason}"));
@@ -479,8 +532,14 @@ async fn connect_session(
     })
     .await
     .map_err(|_| "websocket_join_timeout".to_owned())??;
-    let generation = session.generation.fetch_add(1, Ordering::Relaxed) + 1;
-    *session.writer.lock().await = Some(writer);
+    {
+        let mut guard = session.writer.lock().await;
+        if session.generation.load(Ordering::Relaxed) != generation {
+            let _ = writer.send(Message::Close(None)).await;
+            return Err("session_cancelled".into());
+        }
+        *guard = Some(writer);
+    }
 
     let app_for_reader = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -488,8 +547,8 @@ async fn connect_session(
         while let Some(frame) = reader.next().await {
             if app_for_reader.state::<SessionState>().generation.load(Ordering::Relaxed) != generation { break; }
             match frame {
-                Ok(Message::Text(text)) => { let _ = app_for_reader.emit("session-message", serde_json::json!({"text":text.to_string()})); }
-                Ok(Message::Binary(data)) => { let _ = app_for_reader.emit("session-binary", data.to_vec()); }
+                Ok(Message::Text(text)) => { let _ = app_for_reader.emit("session-message", serde_json::json!({"connectionId":connection_id, "text":text.to_string()})); }
+                Ok(Message::Binary(data)) => { let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data.to_vec()})); }
                 Ok(Message::Close(frame)) => {
                     close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
                     diagnostic_log(format!("session socket: server close frame: {close_reason}"));
@@ -504,10 +563,11 @@ async fn connect_session(
             }
         }
         let state = app_for_reader.state::<SessionState>();
+        let mut guard = state.writer.lock().await;
         if state.generation.load(Ordering::Relaxed) == generation {
             diagnostic_log(format!("session socket closed: {close_reason}"));
-            let _ = app_for_reader.emit("session-closed", close_reason);
-            *state.writer.lock().await = None;
+            let _ = app_for_reader.emit("session-closed", serde_json::json!({"connectionId":connection_id, "reason":close_reason}));
+            *guard = None;
         }
     });
     let app_for_ping = app.clone();
@@ -517,6 +577,7 @@ async fn connect_session(
             let state = app_for_ping.state::<SessionState>();
             if state.generation.load(Ordering::Relaxed) != generation { break; }
             let mut guard = state.writer.lock().await;
+            if state.generation.load(Ordering::Relaxed) != generation { break; }
             let Some(writer) = guard.as_mut() else { break; };
             if let Err(error) = writer.send(Message::Ping(Vec::<u8>::new().into())).await {
                 diagnostic_log(format!("session socket: keepalive ping failed: {error}"));
@@ -526,7 +587,7 @@ async fn connect_session(
     });
     let _ = response;
     diagnostic_log("session socket connected");
-    Ok(initial_message)
+    Ok(initial_messages)
 }
 
 #[tauri::command]
@@ -545,7 +606,9 @@ async fn send_session_binary(session: State<'_, SessionState>, data: Vec<u8>) ->
 
 #[tauri::command]
 async fn disconnect_session(session: State<'_, SessionState>, leave: Option<bool>) -> Result<(), String> {
-    if let Some(mut writer) = session.writer.lock().await.take() {
+    let mut guard = session.writer.lock().await;
+    session.generation.fetch_add(1, Ordering::Relaxed);
+    if let Some(mut writer) = guard.take() {
         if leave.unwrap_or(false) {
             let _ = writer.send(Message::Text("{\"t\":\"leave\"}".into())).await;
         }
