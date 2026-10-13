@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./style.css";
+import { parseYamlLite, launchChangelogEntries, changelogMarkup, bindChangelogDialog as bindChangelogViewer } from "./changelog.js";
+import { LEFT_GRACE_MS, rememberSeat, findReturnSeat, forgetSeat, returnSeats } from "./seat-returns.js";
 
 // Cloudroom is a canvas-like desktop UI; suppress WebView's generic image actions.
 document.addEventListener("contextmenu", event => event.preventDefault());
@@ -99,7 +101,7 @@ const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
   minimizeToTray: true, lastSeenVersion: null, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
-  windowWidth: 951, windowHeight: 692,
+  seatReturns: [], windowWidth: 951, windowHeight: 692,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
@@ -128,6 +130,9 @@ let sessionConnected = false;
 let sessionJoined = false;
 let sessionAttempting = false;
 let sessionAttemptId = 0;
+let sessionDisconnect = Promise.resolve();
+let sessionFallback = null;
+let pendingSessionEvents = [];
 let roomAckTimer;
 let sessionMembers = [];
 let mySlot = -1;
@@ -151,7 +156,9 @@ const CHAT_BURST_COUNT = 10;
 const CHAT_WINDOW_MS = 10000;
 let lastChatText = "";
 let calmOn = false;
-let calmTimer = 0;
+let calmExclamations = 3;
+let chatBlockResetTimer = 0;
+let chatCooldownTimer = 0;
 let chatScrollState = { stick: true, top: 0 };
 let chatSuppressUntil = 0;
 let chatCache = {};
@@ -214,24 +221,28 @@ function drawCloud(ctx, x, y, scale, alpha, sigma) {
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
-  ctx.shadowColor = `rgba(79, 123, 153, ${alpha})`;
+  ctx.shadowColor = `rgba(${themeColor("--cloud-shadow-rgb", "79, 123, 153")}, ${alpha})`;
   ctx.shadowBlur = sigma * 3;
   ctx.shadowOffsetY = 6;
-  ctx.fillStyle = "#f3f9ff";
+  ctx.fillStyle = themeColor("--cloud-base", "#f3f9ff");
   ctx.fill(cloudPathObject);
   ctx.shadowColor = "transparent";
   ctx.shadowBlur = 0;
   const shade = ctx.createLinearGradient(0, 8, 0, 318);
-  shade.addColorStop(0, "#ffffff");
-  shade.addColorStop(1, "#eff8ff");
+  shade.addColorStop(0, themeColor("--cloud-top", "#ffffff"));
+  shade.addColorStop(1, themeColor("--cloud-bottom", "#eff8ff"));
   ctx.fillStyle = shade;
   ctx.fill(cloudPathObject);
   ctx.restore();
 }
 
 // 배경(하늘) 색은 테마의 --sky 변수를 따른다.
+function themeColor(name, fallback) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
 function skyColor() {
-  return getComputedStyle(document.documentElement).getPropertyValue("--sky").trim() || "#66ccff";
+  return themeColor("--sky", "#66ccff");
 }
 
 function paintSky(canvas, firstCloudY) {
@@ -258,9 +269,12 @@ cloudArtCanvas.height = 420;
 drawCloud(cloudArtCanvas.getContext("2d"), -66.0667 - CLOUD_ART_LEFT, HOME_CLOUD_Y - CLOUD_ART_TOP, 1, 0.06, 3.742);
 
 function applyTheme() {
-  document.documentElement.dataset.theme = settings.theme === "pastel" ? "pastel" : "cloudroom";
+  document.documentElement.dataset.theme = ["cloudroom", "pastel", "darkcloud"].includes(settings.theme) ? settings.theme : "cloudroom";
   paintSky(backgroundCanvas, 130.9);
   paintSky(homeBackgroundCanvas, null);
+  const ctx = cloudArtCanvas.getContext("2d");
+  ctx.clearRect(0, 0, cloudArtCanvas.width, cloudArtCanvas.height);
+  drawCloud(ctx, -66.0667 - CLOUD_ART_LEFT, HOME_CLOUD_Y - CLOUD_ART_TOP, 1, 0.06, 3.742);
 }
 
 function displayName() {
@@ -276,6 +290,8 @@ function resizeStage() {
 window.addEventListener("resize", resizeStage);
 
 function render() {
+  changelogCleanup?.();
+  changelogCleanup = null;
   if (!settingsOpen) emojiPickerOpen = false;
   const keepScroll = settingsOpen && !settingsScrollReset ? (document.querySelector(".settings-content")?.scrollTop || 0) : 0;
   settingsScrollReset = false;
@@ -295,7 +311,7 @@ function render() {
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
-  ${changelogEntry ? changelogMarkup() : ""}
+  ${changelogDialog ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
   if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; }
   const stage = document.querySelector("#stage");
@@ -328,7 +344,7 @@ function homeMarkup() {
 }
 
 function offlineMarkup() {
-  return `<svg class="offline-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="offline-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eff8ff"/></linearGradient><filter id="offline-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#4f7b99" flood-opacity=".12"/></filter></defs><rect class="sky-rect" width="951" height="692"/><path d="${cloudPath}" transform="translate(120.8 117.8) scale(1.4)" fill="url(#offline-fill)" filter="url(#offline-shadow)"/></svg>
+  return `<svg class="offline-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="offline-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--cloud-top)"/><stop offset="1" style="stop-color:var(--cloud-bottom)"/></linearGradient><filter id="offline-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#4f7b99" flood-opacity=".12"/></filter></defs><rect class="sky-rect" width="951" height="692"/><path d="${cloudPath}" transform="translate(120.8 117.8) scale(1.4)" fill="url(#offline-fill)" filter="url(#offline-shadow)"/></svg>
     <div class="offline-message" role="status" id="offline-text">${offlineText()}</div>`;
 }
 
@@ -456,6 +472,7 @@ function bindPrompt() {
     else showPrompt("username");
   });
   document.querySelector("#guest-confirm")?.addEventListener("click", () => {
+    settings.seatReturns = []; clearResume();
     guestConfirmOpen = false; settings.username = null; settings.token = null; settings.isGuest = true; showPrompt("nickname");
   });
   document.querySelector("#guest-cancel")?.addEventListener("click", () => { guestConfirmOpen = false; render(); });
@@ -489,10 +506,12 @@ async function submitPrompt() {
     } else if (step === "passwordConfirm") {
       if (value !== pendingPassword) throw new Error("비밀번호가 일치하지 않아요.");
       const auth = await callApi("POST", "api/register", { username: pendingUsername, password: value }, null);
+      settings.seatReturns = []; clearResume();
       settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || ""; settings.handle = auth.handle || null; pendingPassword = "";
       await persist(); showPrompt("handle");
     } else if (step === "login") {
       const auth = await callApi("POST", "api/login", { username: pendingUsername, password: value }, null);
+      settings.seatReturns = []; clearResume();
       settings.username = auth.username; settings.token = auth.token; settings.isGuest = false; settings.nickname = auth.nickname || ""; settings.handle = auth.handle || null;
       if (settings.nickname || settings.handle) await openHome(); else showPrompt("nickname");
     } else if (step === "handle") {
@@ -531,7 +550,7 @@ async function openHome() {
 
 // 세션 구름(과 그 안의 멤버 목록·채팅)을 아래로 내린 거리(px). style.css의 --session-cloud-dy와 같은 값이어야 한다.
 const SESSION_CLOUD_DY = 33;
-const sessionCloudSvg = `<svg class="session-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="cloud-fill" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="585"><stop offset="0" stop-color="#ffffff"/><stop offset=".42" stop-color="#f3f8fe"/><stop offset=".8" stop-color="#f1f8ff"/><stop offset="1" stop-color="#e0eefb"/></linearGradient><filter id="cloud-glow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000"><feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feGaussianBlur stdDeviation="13"/><feOffset dx="4" dy="-10" result="shifted"/><feFlood flood-color="#9cc9f2" flood-opacity=".5"/><feComposite in2="shifted" operator="in"/><feComposite in2="SourceAlpha" operator="in" result="glow"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="glow"/></feMerge></filter><filter id="cloud-shadow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1100"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#2f6f99" flood-opacity=".14"/></filter></defs><rect class="sky-rect" width="951" height="692"/><g transform="translate(0 ${SESSION_CLOUD_DY})"><g filter="url(#cloud-shadow)"><g fill="url(#cloud-fill)" filter="url(#cloud-glow)"><circle cx="292" cy="190" r="169"/><circle cx="610" cy="160" r="250"/><circle cx="860" cy="400" r="185"/><circle cx="150" cy="405" r="180"/><rect x="150" y="300" width="710" height="285"/></g></g></g></svg>`;
+const sessionCloudSvg = `<svg class="session-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="cloud-fill" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="585"><stop offset="0" style="stop-color:var(--cloud-top)"/><stop offset=".42" style="stop-color:var(--cloud-mid)"/><stop offset=".8" style="stop-color:var(--cloud-low)"/><stop offset="1" style="stop-color:var(--cloud-foot)"/></linearGradient><filter id="cloud-glow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000"><feComponentTransfer in="SourceAlpha"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer><feGaussianBlur stdDeviation="13"/><feOffset dx="4" dy="-10" result="shifted"/><feFlood style="flood-color:var(--cloud-glow);flood-opacity:var(--cloud-glow-opacity)"/><feComposite in2="shifted" operator="in"/><feComposite in2="SourceAlpha" operator="in" result="glow"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="glow"/></feMerge></filter><filter id="cloud-shadow" filterUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1100"><feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#2f6f99" flood-opacity=".14"/></filter></defs><rect class="sky-rect" width="951" height="692"/><g transform="translate(0 ${SESSION_CLOUD_DY})"><g filter="url(#cloud-shadow)"><g fill="url(#cloud-fill)" filter="url(#cloud-glow)"><circle cx="292" cy="190" r="169"/><circle cx="610" cy="160" r="250"/><circle cx="860" cy="400" r="185"/><circle cx="150" cy="405" r="180"/><rect x="150" y="300" width="710" height="285"/></g></g></g></svg>`;
 
 // 입력 소리가 난 멤버의 indicator를 잠깐 켠다. (slot -> 꺼지는 시각)
 const speakingUntil = new Map();
@@ -685,10 +704,13 @@ function fitChatNicks(root) {
 }
 
 function chatPanelMarkup() {
-  return `<section class="chat-panel${chatDraft.trim() ? "" : " chat-empty"}" id="chat-panel" style="--input-h:${CHAT_INPUT_MIN}px" aria-label="채팅">
+  return `<section class="chat-panel${chatDraft.trim() ? "" : " chat-empty"}${Date.now() < chatBlockedUntil ? " chat-cooldown" : ""}" id="chat-panel" style="--input-h:${CHAT_INPUT_MIN}px" aria-label="채팅">
     <div class="scroll-area chat-area" id="chat-area"><div class="scroll-body"><div class="chat-list">${chatListMarkup()}</div></div>${edgeFadesMarkup()}</div>
     <div class="chat-compose"><textarea class="chat-input" id="chat-input" rows="1" maxlength="200" autocomplete="off" spellcheck="false" placeholder="메시지 입력..." aria-label="메시지 입력"></textarea><div class="chat-scrollbar" id="chat-scrollbar" aria-hidden="true"><div class="chat-thumb"></div></div></div>
-    <button class="chat-send" id="chat-send" type="button" aria-label="메시지 전송"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <div class="chat-send-anchor" id="chat-send-anchor">
+      <button class="chat-send" id="chat-send" type="button" aria-label="메시지 전송"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      <div class="calm-bubble${calmOn ? " on" : ""}" id="calm-bubble" aria-live="polite"><span id="calm-text">${calmText()}</span><svg class="calm-tail" viewBox="0 0 36 36" aria-hidden="true"><path d="M0 0H32C28 10 27 22 31 34C17 27 15 18 10 12C7 6 3 3 0 0Z"/></svg></div>
+    </div>
     <span class="link-tip" id="link-tip">링크 연결</span>
   </section>`;
 }
@@ -942,7 +964,7 @@ function sessionControlsMarkup() {
       <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !roomChat ? "" : " disabled"}"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !roomChat ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
     </div>
     <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>
-    <div class="calm-bubble${calmOn ? " on" : ""}" id="calm-bubble" aria-live="polite">진정하세요 ! ! !</div>`;
+`;
 }
 
 // 멤버/호스트/공개 상태가 바뀌었을 때 화면 전체를 다시 그리지 않고 필요한 부분만 갱신한다.
@@ -1031,8 +1053,8 @@ function settingsMarkup() {
 
 function settingsContent() {
   if (settingsTab === "display") {
-    const themes = [["cloudroom", "Cloudroom"], ["pastel", "파스텔"]];
-    const current = settings.theme === "pastel" ? "pastel" : "cloudroom";
+    const themes = [["cloudroom", "Cloudroom"], ["pastel", "파스텔"], ["darkcloud", "먹구름"]];
+    const current = themes.some(([id]) => id === settings.theme) ? settings.theme : "cloudroom";
     return `<h2 class="heading" style="top:25px">일반</h2><div class="volume-label" style="top:${ROW_TOP + 5}px">테마</div>
     <div class="dropdown" data-dd="theme" style="top:${ROW_TOP - 1}px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="테마 선택"><span>${escapeHtml(themes.find(([id]) => id === current)[1])}</span></button>
@@ -1229,14 +1251,15 @@ function positionVolumeTooltip(slider, tooltip) {
 }
 
 function bindHome() {
-  document.querySelector("#create-room").addEventListener("click", () => { noticeAnchor = null; sessionIntent = "create"; void unlockAudio(); void connectSession(); });
+  document.querySelector("#create-room").addEventListener("click", () => { if (sessionAttempting) return; noticeAnchor = null; sessionIntent = "create"; void unlockAudio(); void connectSession(); });
   document.querySelector("#join-room").addEventListener("click", () => {
+    if (sessionAttempting) return;
     noticeAnchor = "join";
     const code = document.querySelector("#room-code").value.trim().toUpperCase();
     if (code.length !== 6) { notify("구름 코드를 6자리로 입력해 주세요."); return; }
-    sessionIntent = settings.resumeCode === code && settings.resumeKey ? "rejoin" : "join"; roomCode = code; void unlockAudio(); void connectSession();
+    sessionIntent = "join"; roomCode = code; void unlockAudio(); void connectSession();
   });
-  document.querySelector("#find-room").addEventListener("click", () => { noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
+  document.querySelector("#find-room").addEventListener("click", () => { if (sessionAttempting) return; noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
   document.querySelector("#room-code").addEventListener("keydown", e => { if (e.key === "Enter") document.querySelector("#join-room").click(); });
 }
 
@@ -1299,32 +1322,49 @@ function setOptionsOpen(open) {
   document.querySelector("#more-options")?.setAttribute("aria-expanded", String(open));
 }
 
+function calmText() {
+  return `진정하세요 ${Array(calmExclamations).fill("!").join(" ")}`;
+}
+
 function setCalm(on) {
   calmOn = on;
+  if (!on) calmExclamations = 3;
+  const text = document.querySelector("#calm-text");
+  if (on && text) text.textContent = calmText();
   document.querySelector("#calm-bubble")?.classList.toggle("on", on);
 }
 
-function resetCalm() {
-  clearTimeout(calmTimer);
-  calmOn = false;
+function resetChatCooldown() {
+  clearTimeout(chatBlockResetTimer);
+  clearTimeout(chatCooldownTimer);
   chatBlockedUntil = 0;
   chatLocalBlocks = 0;
   chatSentTimes = [];
+  setCalm(false);
+  document.querySelector("#app")?.classList.remove("chat-shaking");
+  document.querySelector("#chat-panel")?.classList.remove("chat-cooldown");
 }
 
-function noteChatBlocked(ms) {
+function noteChatBlocked(ms, countAttempt = true) {
+  if (Date.now() >= chatBlockedUntil) calmExclamations = 3;
+  else if (countAttempt) calmExclamations = Math.min(20, calmExclamations + 1);
   chatBlockedUntil = Date.now() + ms - 150;
+  document.querySelector("#chat-panel")?.classList.add("chat-cooldown");
+  clearTimeout(chatCooldownTimer);
+  chatCooldownTimer = setTimeout(() => {
+    document.querySelector("#chat-panel")?.classList.remove("chat-cooldown");
+  }, Math.max(0, chatBlockedUntil - Date.now()));
+  clearTimeout(chatBlockResetTimer);
   setCalm(true);
-  clearTimeout(calmTimer);
-  calmTimer = setTimeout(() => { setCalm(false); chatLocalBlocks = 0; }, ms + 1000);
+  chatBlockResetTimer = setTimeout(() => { setCalm(false); chatLocalBlocks = 0; }, ms + 1000);
 }
 
-function shakeChatSend() {
-  const button = document.querySelector("#chat-send");
-  if (!button) return;
-  button.classList.remove("shake");
-  void button.offsetWidth;
-  button.classList.add("shake");
+function shakeScreen() {
+  const app = document.querySelector("#app");
+  if (!app) return;
+  app.classList.remove("chat-shaking");
+  void app.offsetWidth;
+  app.classList.add("chat-shaking");
 }
 
 function restoreBlockedChat() {
@@ -1369,7 +1409,7 @@ function bindSession() {
       if (nowMs < chatBlockedUntil || chatSentTimes.length >= CHAT_BURST_COUNT) {
         chatLocalBlocks++;
         noteChatBlocked(CHAT_COOLDOWN_MS);
-        shakeChatSend();
+        shakeScreen();
         void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => {});
         return;
       }
@@ -1468,7 +1508,7 @@ document.addEventListener("pointerdown", event => {
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   closeMemberMenu();
-  if (changelogEntry) { changelogEntry = null; render(); return; }
+  if (changelogDialog) { changelogDialog = null; render(); return; }
   if (!settingsOpen) return;
   if (document.querySelector(".dropdown.open")) { closeDropdowns(); return; }
   if (emojiPickerOpen) { emojiPickerOpen = false; render(); return; }
@@ -1481,12 +1521,24 @@ window.addEventListener("blur", closeMemberMenu);
 window.addEventListener("resize", closeMemberMenu);
 
 async function connectSession() {
+  if (sessionAttempting) return;
   const attemptId = ++sessionAttemptId;
+  pendingSessionEvents = [];
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
+  sessionFallback = null;
+  const seat = sessionIntent === "join" ? findReturnSeat(settings, roomCode) : sessionIntent === "random" && settings.isGuest ? findReturnSeat(settings) : null;
+  if (seat) {
+    sessionFallback = sessionIntent;
+    sessionIntent = "rejoin";
+    settings.resumeCode = seat.code; settings.resumeKey = seat.key; settings.leftAt = seat.leftAt;
+  }
   diagnosticLog(`session: connecting (intent=${sessionIntent}, code=${isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : "-"})`);
   notify("구름 서버에 연결 중...", 0);
   try {
-    const initialMessage = await invoke("connect_session", {
+    await sessionDisconnect;
+    if (attemptId !== sessionAttemptId) return;
+    const initialMessages = await invoke("connect_session", {
+      connectionId: attemptId,
       serverUrl: settings.serverUrl, nickname: displayName(), emoji: effectiveEmoji(), token: settings.token,
       keySound: settings.keyboardSound, mouseSound: settings.mouseSound, penSound: settings.tabletSound,
       create: sessionIntent === "create", code: isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
@@ -1494,7 +1546,14 @@ async function connectSession() {
     });
     if (attemptId === sessionAttemptId) {
       sessionAttempting = false; sessionConnected = true;
-      if (initialMessage) handleSessionMessage(initialMessage);
+      for (const message of initialMessages) {
+        if (attemptId !== sessionAttemptId) return;
+        handleSessionMessage(message);
+      }
+      for (const event of pendingSessionEvents.splice(0)) {
+        if (attemptId !== sessionAttemptId) return;
+        dispatchSessionEvent(event.type, event.payload);
+      }
       if (attemptId !== sessionAttemptId) return;
       if (!sessionJoined) {
         notify("구름 생성 응답을 기다리는 중...", 0);
@@ -1520,7 +1579,7 @@ async function connectSession() {
 function handleSessionMessage(raw) {
   let message; try { message = JSON.parse(raw); } catch { return; }
   if (message.t === "joined") {
-    resetCalm();
+    resetChatCooldown();
     clearTimeout(roomAckTimer);
     sessionMuted.clear();
     diagnosticLog(`session: joined room=${message.code} slot=${message.me} host=${message.host} members=${(message.members || []).length} intent=${sessionIntent}`);
@@ -1529,6 +1588,7 @@ function handleSessionMessage(raw) {
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
   } else if (message.t === "resume") {
+    forgetSeat(settings, message.code || roomCode);
     settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; settings.leftAt = null; void persist();
   } else if (message.t === "members") {
     logMemberChanges(sessionMembers, message.members || [], message.host ?? -1);
@@ -1539,21 +1599,23 @@ function handleSessionMessage(raw) {
   }
   else if (message.t === "chat") receiveChat(message);
   else if (message.t === "chat_blocked") {
-    noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS);
+    noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS, chatLocalBlocks === 0);
     if (chatLocalBlocks > 0) chatLocalBlocks--;
-    else { shakeChatSend(); restoreBlockedChat(); }
+    else { shakeScreen(); restoreBlockedChat(); }
   }
   else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
-  else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); stashChat(); if (!settings.leftAt) clearResume(); void invoke("disconnect_session"); sessionMuted.clear(); sessionConnected = false; sessionJoined = false; view = "home"; sessionMembers = []; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; render(); }
+  else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); leaveSession(true); }
   else if (message.t === "error") {
     clearTimeout(roomAckTimer);
     diagnosticLog(`session: server error ${message.error} (intent=${sessionIntent})`);
-    if (sessionIntent === "rejoin") {
+    if (sessionIntent === "rejoin" && message.error === "not_found") {
       // 대기 시간이 지나 자리가 정리된 경우: 일반 입장으로 다시 시도한다.
-      clearResume(); sessionIntent = "join"; leaveSession(); void connectSession(); return;
+      forgetSeat(settings, settings.resumeCode);
+      const fallback = sessionFallback || "join";
+      clearResume(); leaveSession(); sessionIntent = fallback; void connectSession(); return;
     }
     const resuming = sessionIntent === "resume";
-    if (resuming) clearResume();
+    if (resuming && message.error === "not_found") { forgetSeat(settings, settings.resumeCode); clearResume(); }
     const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다.", no_public_rooms: "공개된 구름을 찾을 수 없어요." })[message.error] || "참가하지 못했습니다.";
     leaveSession();
     if (!resuming) notify(messageText);
@@ -1567,7 +1629,6 @@ function clearResume() {
 }
 
 // "나가기"로 나간 뒤에도 서버가 자리를 오프라인으로 유지하는 시간(서버 LEAVE_GRACE와 같게 맞춘다).
-const LEFT_GRACE_MS = 3 * 60 * 1000;
 const isResumeIntent = () => sessionIntent === "resume" || sessionIntent === "rejoin";
 // 방금 나간 구름의 자리가 아직 남아 있는지. 시간이 지났으면 기록을 지운다.
 function leftSeatValid() {
@@ -1668,6 +1729,7 @@ function handleSessionClosed(reason) {
   if (!sessionConnected && !sessionJoined && !sessionAttempting) return;
   clearTimeout(roomAckTimer);
   const wasJoined = sessionJoined;
+  if (wasJoined && settings.resumeKey) { rememberSeat(settings, roomCode, settings.resumeKey, roomPublic, false); void persist(); }
   if (wasJoined) stashChat();
   sessionMuted.clear();
   sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
@@ -1680,6 +1742,10 @@ function handleSessionClosed(reason) {
 function leaveSession(keepSeat = false) {
   diagnosticLog(`session: leaving (joined=${sessionJoined}, keepSeat=${keepSeat})`);
   if (sessionJoined) stashChat();
+  if (sessionJoined && settings.resumeKey && settings.resumeCode === roomCode) {
+    rememberSeat(settings, roomCode, settings.resumeKey, roomPublic);
+    void persist();
+  }
   // 정상적으로 나가면 서버가 3분 동안 자리를 오프라인으로 남겨 두므로, 그 안에 같은 코드로 들어오면 같은 자리로 돌아온다.
   if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); void persist(); }
   else clearResume();
@@ -1687,7 +1753,8 @@ function leaveSession(keepSeat = false) {
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
   sessionAttempting = false; sessionAttemptId++;
-  void invoke("disconnect_session", { leave: sessionJoined }).catch(() => {});
+  const leave = sessionJoined;
+  sessionDisconnect = sessionDisconnect.then(() => invoke("disconnect_session", { leave })).catch(error => diagnosticLog(`session disconnect failed: ${String(error)}`));
   sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
 }
 
@@ -1833,9 +1900,9 @@ async function installGlobalInputListener() {
       diagnosticLog(`global input hook error: ${String(event.payload || "unknown")}`);
       showToast(`전역 입력 감지를 시작하지 못했습니다. ${String(event.payload || "")}`);
     });
-    await listen("session-message", event => handleSessionMessage(event.payload?.text || ""));
-    await listen("session-binary", event => receiveSoundEvents(event.payload || []));
-    await listen("session-closed", event => handleSessionClosed(event.payload));
+    await listen("session-message", event => dispatchSessionEvent("message", event.payload));
+    await listen("session-binary", event => dispatchSessionEvent("binary", event.payload));
+    await listen("session-closed", event => dispatchSessionEvent("closed", event.payload));
     diagnosticLog("frontend input and session event listeners installed");
   } catch (error) {
     console.error("전역 입력 감지 연결 실패", error);
@@ -1843,11 +1910,17 @@ async function installGlobalInputListener() {
   }
 }
 
+function dispatchSessionEvent(type, payload) {
+  if (payload?.connectionId !== sessionAttemptId) return;
+  if (sessionAttempting) { pendingSessionEvents.push({ type, payload }); return; }
+  if (type === "message") handleSessionMessage(payload.text || "");
+  else if (type === "binary") receiveSoundEvents(payload.data || []);
+  else if (type === "closed") handleSessionClosed(payload.reason);
+}
+
 function bindSettings() {
   document.querySelector("#version-btn")?.addEventListener("click", () => {
-    const entry = findChangelogEntry(appVersion);
-    if (!entry) { showToast("이 버전의 변경사항이 없어요."); return; }
-    changelogEntry = entry;
+    changelogDialog = { entries: loadChangelog(), center: 0, scrollTop: 0 };
     render();
   });
   const content = document.querySelector(".settings-content");
@@ -1997,6 +2070,7 @@ function bindSettings() {
       clearChatCache();
       if (settings.token) { try { await callApi("POST", "api/logout"); } catch (error) { console.error(error); } }
       settings.username = null; settings.token = null; settings.nickname = ""; settings.handle = null; settings.isGuest = false;
+      settings.seatReturns = []; clearResume();
       settingsOpen = false; await persist(); showPrompt("username");
     } else {
       if (view === "session") leaveSession();
@@ -2166,71 +2240,8 @@ async function applyAudioOutput(deviceId, showErrors = true) {
     return false;
   }
 }
-function parseYamlLite(text) {
-  const lines = [];
-  for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    lines.push({ indent: raw.match(/^ */)[0].length, text: trimmed });
-  }
-  let pos = 0;
-  const isItem = line => line.text === "-" || line.text.startsWith("- ");
-  const keyOf = text => text.match(/^([A-Za-z_][\w-]*):(?:\s+(.*))?$/);
-  const scalar = value => {
-    const text = value.trim();
-    if (text.startsWith('"')) {
-      const end = text.lastIndexOf('"');
-      const body = end > 0 ? text.slice(0, end + 1) : text;
-      try { return JSON.parse(body); } catch { return body.slice(1, -1); }
-    }
-    if (text.startsWith("'")) {
-      const end = text.lastIndexOf("'");
-      return (end > 0 ? text.slice(1, end) : text.slice(1)).replace(/''/g, "'");
-    }
-    const bare = text.replace(/\s+#.*$/, "");
-    if (bare === "true") return true;
-    if (bare === "false") return false;
-    if (bare === "null" || bare === "~" || bare === "") return null;
-    return bare;
-  };
-  function parseBlock() {
-    if (pos >= lines.length) return null;
-    return isItem(lines[pos]) ? parseList(lines[pos].indent) : parseMap(lines[pos].indent);
-  }
-  function parseMap(indent) {
-    const out = {};
-    while (pos < lines.length && lines[pos].indent === indent && !isItem(lines[pos])) {
-      const match = keyOf(lines[pos].text);
-      pos++;
-      if (!match) continue;
-      const [, key, rest] = match;
-      if (rest === undefined || rest === "") {
-        const next = lines[pos];
-        out[key] = next && (next.indent > indent || (next.indent === indent && isItem(next))) ? parseBlock() : null;
-      } else out[key] = scalar(rest);
-    }
-    return out;
-  }
-  function parseList(indent) {
-    const out = [];
-    while (pos < lines.length && lines[pos].indent === indent && isItem(lines[pos])) {
-      const line = lines[pos];
-      const content = line.text.slice(1).trim();
-      pos++;
-      if (!content) { out.push(pos < lines.length && lines[pos].indent > indent ? parseBlock() : null); continue; }
-      if (keyOf(content)) {
-        const keyIndent = indent + (line.text.length - content.length);
-        pos--;
-        lines[pos] = { indent: keyIndent, text: content };
-        out.push(parseMap(keyIndent));
-      } else out.push(scalar(content));
-    }
-    return out;
-  }
-  return parseBlock();
-}
-
-let changelogEntry = null;
+let changelogDialog = null;
+let changelogCleanup = null;
 
 function loadChangelog() {
   const raw = Object.values(changelogFiles)[0];
@@ -2241,31 +2252,13 @@ function loadChangelog() {
   } catch (error) { console.warn(error); return []; }
 }
 
-const versionKey = value => String(value ?? "").replace(/^v\s*/i, "").split(".").map(part => Number(part) || 0).join(".").replace(/(\.0)+$/, "");
-
-function changelogFlag(entry) {
-  for (const [key, value] of Object.entries(entry)) if (key.toLowerCase() === "showafterlaunch") return value === true;
-  return false;
-}
-
-function findChangelogEntry(version) {
-  return loadChangelog().find(entry => versionKey(entry.name) === versionKey(version)) || null;
-}
-
-function changelogMarkup() {
-  const entry = changelogEntry;
-  const sections = (Array.isArray(entry.versions) ? entry.versions : []).filter(section => section && Array.isArray(section.items) && section.items.length);
-  const title = String(entry.name || "");
-  const body = sections.map(section => `<div class="cl-section">${section.number ? `<h3>${escapeHtml(section.number)}</h3>` : ""}<ul>${section.items.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>`).join("");
-  return `<div class="modal-backdrop" id="changelog-dialog"><section class="modal-card changelog" role="dialog" aria-modal="true" aria-labelledby="changelog-title"><header class="cl-head"><b id="changelog-title">${escapeHtml(title)}</b>${entry.tagline ? `<span class="cl-tagline">${escapeHtml(entry.tagline)}</span>` : ""}${entry.date ? `<span class="cl-date">${escapeHtml(entry.date)}</span>` : ""}</header><section class="cl-scroll-wrap"><div class="emoji-scroll" id="changelog-scroll">${body}</div><div class="emoji-scrollbar" id="changelog-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section><footer class="cl-foot"><button class="modal-confirm" id="changelog-close">확인</button></footer></section></div>`;
-}
-
 function bindChangelogDialog() {
-  if (!changelogEntry) return;
-  const close = () => { changelogEntry = null; render(); };
-  bindFadingScrollbar(document.querySelector("#changelog-scroll"), document.querySelector("#changelog-scrollbar"));
-  document.querySelector("#changelog-close")?.addEventListener("click", close);
-  document.querySelector("#changelog-dialog")?.addEventListener("click", event => { if (event.target.id === "changelog-dialog") close(); });
+  if (!changelogDialog) return;
+  changelogCleanup = bindChangelogViewer(changelogDialog, () => {
+    changelogDialog = null;
+    render();
+    document.querySelector("#version-btn")?.focus({ preventScroll: true });
+  });
 }
 
 function escapeHtml(value) { return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -2286,6 +2279,11 @@ async function initialize() {
     });
   } catch (error) { console.warn(error); }
   try { settings = { ...initialSettings, ...await invoke("load_settings") }; } catch (error) { console.error(error); }
+  returnSeats(settings);
+  if (settings.leftAt && settings.resumeCode && settings.resumeKey && !findReturnSeat(settings, settings.resumeCode)) {
+    // Migrate a still-valid return key from older clients without extending its grace period.
+    if (Date.now() - settings.leftAt < LEFT_GRACE_MS) rememberSeat(settings, settings.resumeCode, settings.resumeKey, false, true, settings.leftAt);
+  }
   loadChatCache();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   applyTheme();
@@ -2305,16 +2303,16 @@ async function initialize() {
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
   try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
   try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
-  if (settings.resumeCode && settings.resumeKey && leftSeatValid()) {
-    const success = await resumeSession();
-    if (success) return;
-  }
   const seenVersion = settings.lastSeenVersion;
   const updated = seenVersion ? seenVersion !== appVersion : !!(settings.nickname?.trim() || settings.token);
   if (seenVersion !== appVersion) { settings.lastSeenVersion = appVersion; await persist(); }
   if (updated) {
-    const entry = findChangelogEntry(appVersion);
-    if (entry && changelogFlag(entry)) changelogEntry = entry;
+    const entries = launchChangelogEntries(loadChangelog(), appVersion);
+    if (entries.length) changelogDialog = { entries, center: 0, scrollTop: 0 };
+  }
+  if (settings.resumeCode && settings.resumeKey && leftSeatValid()) {
+    const success = await resumeSession();
+    if (success) return;
   }
   await startFlow();
 }
@@ -2384,6 +2382,7 @@ async function startFlow() {
     } catch (error) {
       if (String(error).includes("unauthorized") || String(error).includes("http_401")) {
         settings.username = null; settings.token = null; settings.nickname = ""; settings.handle = null; settings.isGuest = false;
+        settings.seatReturns = []; clearResume();
         await persist(); showPrompt("username", "", "로그인이 만료되었어요. 다시 로그인해주세요."); return;
       }
       showOffline(); return;
