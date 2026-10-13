@@ -12,7 +12,7 @@ use rand::{rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, Weak},
@@ -31,6 +31,9 @@ const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
 const OFFLINE_GRACE: Duration = Duration::from_secs(600);
+const RESTORE_GRACE: Duration = Duration::from_secs(900);
+const SNAPSHOT_CHECK: Duration = Duration::from_secs(3);
+const SNAPSHOT_FORCE: Duration = Duration::from_secs(60);
 const LEAVE_GRACE: Duration = Duration::from_secs(180);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -116,6 +119,7 @@ struct Member {
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
     limiter: Mutex<(f64, Instant)>,
+    chat_flood: Mutex<(VecDeque<Instant>, Option<Instant>)>,
     room: Mutex<Option<Weak<Room>>>,
     joined_at: Mutex<i64>,
     events: AtomicU64,
@@ -221,6 +225,8 @@ impl AppState {
 #[tokio::main]
 async fn main() {
     let state = AppState::new();
+    restore_rooms(&state);
+    spawn_room_snapshots(&state);
     let downloads = state.0.data_dir.join("downloads");
     let app = Router::new()
         .route("/health", get(health))
@@ -242,6 +248,141 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind server port");
     eprintln!("Cloudroom Rust server listening on 0.0.0.0:{port}");
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.expect("run server");
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemberSnap {
+    slot: usize, nick: String, user: Option<String>, uid: Option<String>, cid: String,
+    sounds: (Option<String>, Option<String>, Option<String>, Option<String>),
+    resume_key: String, joined_at: i64, events: u64, join_seq: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct RoomSnap {
+    code: String, public: bool, chat: bool, next_seq: u64, host_key: Option<String>,
+    stats: Vec<(String, i64, u64)>, members: Vec<MemberSnap>,
+}
+
+fn snapshot_rooms(state: &AppState) -> Vec<RoomSnap> {
+    let rooms: Vec<Arc<Room>> = state.0.rooms.lock().unwrap().values().cloned().collect();
+    let mut out = Vec::new();
+    for room in rooms {
+        let host_key = room.host.lock().unwrap().as_ref().map(|host| host.resume_key.clone());
+        let members: Vec<MemberSnap> = room.slots.lock().unwrap().iter().enumerate().filter_map(|(slot, member)| member.as_ref().map(|member| MemberSnap {
+            slot, nick: member.nick.lock().unwrap().clone(), user: member.user.clone(), uid: member.uid.clone(), cid: member.cid.clone(),
+            sounds: member.sounds.lock().unwrap().clone(), resume_key: member.resume_key.clone(),
+            joined_at: *member.joined_at.lock().unwrap(), events: member.events.load(Ordering::Relaxed), join_seq: member.join_seq.load(Ordering::Relaxed),
+        })).collect();
+        if members.is_empty() { continue; }
+        let mut stats: Vec<(String, i64, u64)> = room.stats.lock().unwrap().iter().map(|(key, stat)| (key.clone(), stat.stayed, stat.events)).collect();
+        stats.sort();
+        out.push(RoomSnap { code: room.code.clone(), public: room.public.load(Ordering::Relaxed), chat: room.chat.load(Ordering::Relaxed), next_seq: room.next_seq.load(Ordering::Relaxed), host_key, stats, members });
+    }
+    out.sort_by(|a, b| a.code.cmp(&b.code));
+    out
+}
+
+fn write_rooms(data_dir: &Path, snaps: &[RoomSnap]) -> Result<(), String> {
+    let path = data_dir.join("rooms.json");
+    let temp = data_dir.join("rooms.json.tmp");
+    let text = serde_json::to_string(snaps).map_err(|e| e.to_string())?;
+    std::fs::write(&temp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&temp, &path).map_err(|e| e.to_string())
+}
+
+fn save_rooms_now(state: &AppState) {
+    let snaps = snapshot_rooms(state);
+    if let Err(e) = write_rooms(&state.0.data_dir, &snaps) { eprintln!("rooms.json save failed: {e}"); }
+}
+
+fn structure_key(snaps: &[RoomSnap]) -> String {
+    let mut copy: Vec<serde_json::Value> = snaps.iter().filter_map(|snap| serde_json::to_value(snap).ok()).collect();
+    for room in &mut copy {
+        if let Some(members) = room.get_mut("members").and_then(|m| m.as_array_mut()) {
+            for member in members { if let Some(map) = member.as_object_mut() { map.remove("events"); } }
+        }
+        if let Some(stats) = room.get_mut("stats").and_then(|m| m.as_array_mut()) { stats.clear(); }
+    }
+    serde_json::to_string(&copy).unwrap_or_default()
+}
+
+fn restore_rooms(state: &AppState) {
+    let path = state.0.data_dir.join("rooms.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return; };
+    let snaps: Vec<RoomSnap> = match serde_json::from_str(&text) {
+        Ok(snaps) => snaps,
+        Err(e) => { eprintln!("rooms.json unreadable, ignoring: {e}"); return; }
+    };
+    let mut restored = 0usize;
+    for snap in snaps {
+        if !valid_room_code(&snap.code) || snap.members.is_empty() { continue; }
+        if state.0.rooms.lock().unwrap().len() >= state.0.max_rooms { break; }
+        let room = Arc::new(Room {
+            code: snap.code.clone(), slots: Mutex::new(vec![None; state.0.room_size]), public: AtomicBool::new(snap.public), host: Mutex::new(None),
+            stats: Mutex::new(snap.stats.iter().map(|(key, stayed, events)| (key.clone(), Stat { stayed: *stayed, events: *events })).collect()),
+            chat: AtomicBool::new(snap.chat), next_seq: AtomicU64::new(snap.next_seq),
+        });
+        let mut members: Vec<Arc<Member>> = Vec::new();
+        for saved in snap.members {
+            if saved.slot >= state.0.room_size || saved.resume_key.is_empty() { continue; }
+            let (tx, _rx) = mpsc::channel::<Outgoing>(1);
+            let member = Arc::new(Member {
+                nick: Mutex::new(saved.nick), user: saved.user, uid: saved.uid, cid: saved.cid, sounds: Mutex::new(saved.sounds),
+                slot: Mutex::new(Some(saved.slot)), tx, limiter: Mutex::new((10.0, Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)),
+                room: Mutex::new(Some(Arc::downgrade(&room))), joined_at: Mutex::new(saved.joined_at), events: AtomicU64::new(saved.events),
+                join_seq: AtomicU64::new(saved.join_seq), offline: AtomicBool::new(true), left: AtomicBool::new(false), reconnected: AtomicBool::new(false),
+                resume_key: saved.resume_key,
+            });
+            room.slots.lock().unwrap()[saved.slot] = Some(member.clone());
+            members.push(member);
+        }
+        if members.is_empty() { continue; }
+        let host = members.iter().find(|m| Some(&m.resume_key) == snap.host_key.as_ref()).unwrap_or(&members[0]).clone();
+        *room.host.lock().unwrap() = Some(host);
+        state.0.rooms.lock().unwrap().insert(room.code.clone(), room);
+        for member in &members { schedule_removal(state, member, RESTORE_GRACE); }
+        restored += 1;
+    }
+    eprintln!("Restored {restored} room(s) from rooms.json; waiting for members to reconnect");
+}
+
+fn spawn_room_snapshots(state: &AppState) {
+    let periodic = state.clone();
+    tokio::spawn(async move {
+        let mut last_key = structure_key(&snapshot_rooms(&periodic));
+        let mut last_write = Instant::now();
+        let mut tick = tokio::time::interval(SNAPSHOT_CHECK);
+        loop {
+            tick.tick().await;
+            let snaps = snapshot_rooms(&periodic);
+            let key = structure_key(&snaps);
+            if key != last_key || (!snaps.is_empty() && last_write.elapsed() >= SNAPSHOT_FORCE) {
+                if let Err(e) = write_rooms(&periodic.0.data_dir, &snaps) { eprintln!("rooms.json save failed: {e}"); }
+                last_key = key;
+                last_write = Instant::now();
+            }
+        }
+    });
+    let on_exit = state.clone();
+    tokio::spawn(async move {
+        wait_for_shutdown().await;
+        eprintln!("Shutdown requested; saving rooms");
+        save_rooms_now(&on_exit);
+        std::process::exit(0);
+    });
+}
+
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    { let _ = tokio::signal::ctrl_c().await; }
 }
 
 async fn health(State(state): State<AppState>) -> String {
@@ -382,7 +523,7 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -480,6 +621,10 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             if !valid_room_code(&code) { send_error(member, "not_found"); return; }
             let room = state.0.rooms.lock().unwrap().get(&code).cloned();
             let Some(room) = room else { send_error(member, "not_found"); return; };
+            if let Some(key) = own_offline_seat(&room, member) {
+                handle_text(state, member, &serde_json::json!({ "t": "resume", "code": room.code, "key": key }).to_string());
+                return;
+            }
             if !add_member(&room, member.clone()) { send_error(member, "room_full"); return; }
             send_members(&room, Some(member));
         }
@@ -491,6 +636,10 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             let mut rng = OsRng;
             while !candidates.is_empty() {
                 let room = candidates.swap_remove(rng.gen_range(0..candidates.len()));
+                if let Some(key) = own_offline_seat(&room, member) {
+                    handle_text(state, member, &serde_json::json!({ "t": "resume", "code": room.code, "key": key }).to_string());
+                    return;
+                }
                 if add_member(&room, member.clone()) { send_members(&room, Some(member)); return; }
             }
             send_error(member, "no_public_rooms");
@@ -551,7 +700,10 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             let Some(room) = room else { return; };
             if !room.chat.load(Ordering::Relaxed) { return; }
             let Some(text) = message.text.as_deref().map(clean_chat).filter(|t| !t.is_empty()) else { return; };
-            if !state.hit(&format!("chat|{}", member.cid), 10, Duration::from_secs(10)) { return; }
+            if let Err(wait) = chat_allowed(&member) {
+                let _ = member.tx.try_send(Outgoing::Text(serde_json::json!({ "t": "chat_blocked", "ms": wait }).to_string()));
+                return;
+            }
             let Some(slot) = *member.slot.lock().unwrap() else { return; };
             let emoji = member.sounds.lock().unwrap().3.clone();
             let payload = serde_json::json!({ "t": "chat", "slot": slot, "cid": member.cid, "nick": member.nick.lock().unwrap().clone(), "emoji": emoji, "text": text, "time": unix_ms() }).to_string();
@@ -628,6 +780,13 @@ fn consume_event(member: &Arc<Member>) -> bool {
     if limiter.0 < 1.0 { return false; } limiter.0 -= 1.0; true
 }
 
+fn own_offline_seat(room: &Room, member: &Member) -> Option<String> {
+    let uid = member.uid.as_ref()?;
+    room.slots.lock().unwrap().iter().flatten()
+        .find(|seat| seat.offline.load(Ordering::Relaxed) && seat.uid.as_ref() == Some(uid))
+        .map(|seat| seat.resume_key.clone())
+}
+
 fn add_member(room: &Arc<Room>, member: Arc<Member>) -> bool {
     let mut slots = room.slots.lock().unwrap();
     let Some(slot) = slots.iter().position(Option::is_none) else { return false; };
@@ -688,6 +847,31 @@ fn send(member: &Arc<Member>, message: ServerMessage) {
         }
     }
 }
+const CHAT_BURST: usize = 10;
+const CHAT_WINDOW: Duration = Duration::from_secs(10);
+const CHAT_COOLDOWN: Duration = Duration::from_secs(5);
+
+fn chat_allowed(member: &Member) -> Result<(), u64> {
+    let now = Instant::now();
+    let wait = CHAT_COOLDOWN.as_millis() as u64;
+    let mut flood = member.chat_flood.lock().unwrap();
+    if let Some(until) = flood.1 {
+        if now < until {
+            flood.1 = Some(now + CHAT_COOLDOWN);
+            return Err(wait);
+        }
+        flood.1 = None;
+        flood.0.clear();
+    }
+    while flood.0.front().is_some_and(|sent| now.duration_since(*sent) > CHAT_WINDOW) { flood.0.pop_front(); }
+    if flood.0.len() >= CHAT_BURST {
+        flood.1 = Some(now + CHAT_COOLDOWN);
+        return Err(wait);
+    }
+    flood.0.push_back(now);
+    Ok(())
+}
+
 fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { t: "error".into(), code: None, me: None, members: None, error: Some(error.into()), public: None, host: None, chat: None }); }
 
 fn valid_username(s: &str) -> bool { (3..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') }
