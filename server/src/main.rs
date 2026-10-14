@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, OnceLock, Weak},
+    sync::{atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}, Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -36,6 +36,7 @@ const OFFLINE_GRACE: Duration = Duration::from_secs(600);
 // 서버가 다시 켜진 뒤 클라이언트가 그 입장권을 보내면 검증해서 방과 자리를 다시 만든다.
 const TICKET_LIFETIME: i64 = 900;
 const TICKET_REFRESH: Duration = Duration::from_secs(60);
+const CHAT_UNLOCK: i64 = 300; // 채팅을 켠 뒤 이 시간(초) 안에는 다시 끌 수 있다.
 const LEAVE_GRACE: Duration = Duration::from_secs(180);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -111,9 +112,9 @@ struct ErrorBody { error: String }
 struct MemberInfo { slot: usize, order: u64, offline: bool, #[serde(skip_serializing_if = "std::ops::Not::not")] reconnected: bool, nick: String, cid: String, #[serde(skip_serializing_if = "Option::is_none")] uid: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] emoji: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] key: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] mouse: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pen: Option<String> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] public: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] host: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] chat: Option<bool> }
+struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] public: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] host: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] chat: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] chat_lock: Option<u64> }
 #[derive(Deserialize)]
-struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String>, ticket: Option<String> }
+struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, chat: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String>, ticket: Option<String> }
 
 enum Outgoing { Event(u8, u8, u8), Text(String), Close }
 struct Member {
@@ -136,12 +137,18 @@ struct Member {
 // 키는 계정 uid이고, 계정이 없는 게스트는 접속마다 새로 생기는 cid라서 다시 접속하면 새로 시작한다.
 #[derive(Default)]
 struct Stat { stayed: i64, events: u64 }
-struct Room { code: String, rid: String, slots: Mutex<Vec<Option<Arc<Member>>>>, public: AtomicBool, host: Mutex<Option<Arc<Member>>>, stats: Mutex<HashMap<String, Stat>>, chat: AtomicBool, next_seq: AtomicU64, restore: Mutex<Option<RestoreState>> }
+struct Room { code: String, rid: String, slots: Mutex<Vec<Option<Arc<Member>>>>, public: AtomicBool, host: Mutex<Option<Arc<Member>>>, stats: Mutex<HashMap<String, Stat>>, chat: AtomicBool, chat_at: AtomicI64, next_seq: AtomicU64, restore: Mutex<Option<RestoreState>> }
 // 입장권으로 다시 만든 방에서만 쓴다. 가장 최근에 발급된 입장권의 방 설정과 호스트 정보를 기억한다.
 struct RestoreState { iat: i64, host_key: Option<String>, used: HashSet<String> }
 impl Room {
     fn new(code: String, rid: String, size: usize, host: Option<Arc<Member>>) -> Self {
-        Room { code, rid, slots: Mutex::new(vec![None; size]), public: AtomicBool::new(false), host: Mutex::new(host), stats: Mutex::new(HashMap::new()), chat: AtomicBool::new(false), next_seq: AtomicU64::new(0), restore: Mutex::new(None) }
+        Room { code, rid, slots: Mutex::new(vec![None; size]), public: AtomicBool::new(false), host: Mutex::new(host), stats: Mutex::new(HashMap::new()), chat: AtomicBool::new(false), chat_at: AtomicI64::new(0), next_seq: AtomicU64::new(0), restore: Mutex::new(None) }
+    }
+    // 채팅을 끌 수 있는 남은 시간(ms). 끌 수 없으면 None.
+    fn chat_unlock_ms(&self) -> Option<u64> {
+        if !self.chat.load(Ordering::Relaxed) { return None; }
+        let left = (self.chat_at.load(Ordering::Relaxed) + CHAT_UNLOCK) * 1000 - unix_ms();
+        (left > 0).then_some(left as u64)
     }
 }
 fn stat_key(member: &Member) -> String { member.uid.clone().unwrap_or_else(|| member.cid.clone()) }
@@ -289,7 +296,7 @@ fn ticket_keys() -> &'static TicketKeys { TICKET_KEYS.get().expect("ticket keys 
 // 멤버 한 명의 자리와 방 설정을 담은 입장권. 키 이름은 메시지 크기 제한(TEXT_LIMIT) 때문에 짧게 쓴다.
 #[derive(Serialize, Deserialize)]
 struct Ticket {
-    b: String, r: String, c: String, p: bool, ch: bool, q: u64,
+    b: String, r: String, c: String, p: bool, ch: bool, ca: i64, q: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] hk: Option<String>,
     k: String, s: usize, o: u64, j: i64, e: u64, ps: i64, pe: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] u: Option<String>,
@@ -325,7 +332,7 @@ fn issue_ticket(room: &Room, member: &Member) -> Option<String> {
     let (ps, pe) = room.stats.lock().unwrap().get(&stat_key(member)).map(|stat| (stat.stayed, stat.events)).unwrap_or((0, 0));
     Some(sign_jwt(&Ticket {
         b: ticket_keys().boot.clone(), r: room.rid.clone(), c: room.code.clone(),
-        p: room.public.load(Ordering::Relaxed), ch: room.chat.load(Ordering::Relaxed), q: room.next_seq.load(Ordering::Relaxed),
+        p: room.public.load(Ordering::Relaxed), ch: room.chat.load(Ordering::Relaxed), ca: room.chat_at.load(Ordering::Relaxed), q: room.next_seq.load(Ordering::Relaxed),
         hk, k: member.resume_key.clone(), s: slot, o: member.join_seq.load(Ordering::Relaxed), j: *member.joined_at.lock().unwrap(), e: member.events.load(Ordering::Relaxed),
         ps, pe, u: member.uid.clone(), iat: now, exp: now + TICKET_LIFETIME,
     }))
@@ -378,6 +385,7 @@ fn restore_seat(state: &AppState, member: &Arc<Member>, token: &str) -> Option<A
             restore.host_key = ticket.hk.clone();
             room.public.store(ticket.p, Ordering::Relaxed);
             room.chat.store(ticket.ch, Ordering::Relaxed);
+            room.chat_at.store(ticket.ca, Ordering::Relaxed);
         }
         room.next_seq.fetch_max(ticket.q, Ordering::Relaxed);
         restore.host_key.as_deref() == Some(key_hash(&ticket.k).as_str())
@@ -653,6 +661,9 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             for _ in 0..20 {
                 let code = new_code(); if rooms.contains_key(&code) { continue; }
                 let room = Arc::new(Room::new(code.clone(), new_uid(), state.0.room_size, Some(member.clone())));
+                // 사용자가 기본값으로 고정한 공개/채팅 설정으로 띄운다.
+                room.public.store(message.public.unwrap_or(false), Ordering::Relaxed);
+                if message.chat == Some(true) { room.chat.store(true, Ordering::Relaxed); room.chat_at.store(unix_now(), Ordering::Relaxed); }
                 rooms.insert(code.clone(), room.clone()); drop(rooms);
                 if add_member(&room, member.clone()) {
                     eprintln!("WebSocket: created room and queued joined response");
@@ -750,7 +761,14 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
             let Some(room) = room else { return; };
             let is_host = room.host.lock().unwrap().as_ref().is_some_and(|host| Arc::ptr_eq(host, member));
-            if is_host { room.chat.store(true, Ordering::Relaxed); }
+            if is_host && !room.chat.swap(true, Ordering::Relaxed) { room.chat_at.store(unix_now(), Ordering::Relaxed); }
+            send_members(&room, None);
+        }
+        "chat_disable" => {
+            let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            let Some(room) = room else { return; };
+            let is_host = room.host.lock().unwrap().as_ref().is_some_and(|host| Arc::ptr_eq(host, member));
+            if is_host && room.chat_unlock_ms().is_some() { room.chat.store(false, Ordering::Relaxed); room.chat_at.store(0, Ordering::Relaxed); }
             send_members(&room, None);
         }
         "chat" => {
@@ -811,7 +829,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
                     schedule_removal(state, member, LEAVE_GRACE);
                 }
             }
-            send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None });
+            send(member, ServerMessage { t: "left".into(), code: None, me: None, members: None, error: None, public: None, host: None, chat: None, chat_lock: None });
         }
         _ => {}
     }
@@ -864,10 +882,11 @@ fn send_members(room: &Arc<Room>, joined: Option<&Arc<Member>>) {
     drop(slots);
     let public = room.public.load(Ordering::Relaxed);
     let chat = room.chat.load(Ordering::Relaxed);
+    let chat_lock = room.chat_unlock_ms();
     let host = room.host.lock().unwrap().as_ref().and_then(|host| *host.slot.lock().unwrap());
     for member in recipients {
         let is_joined = joined.is_some_and(|j| Arc::ptr_eq(j, &member));
-        send(&member, ServerMessage { t: if is_joined { "joined" } else { "members" }.into(), code: if is_joined { Some(room.code.clone()) } else { None }, me: if is_joined { *member.slot.lock().unwrap() } else { None }, members: Some(members.clone()), error: None, public: Some(public), host, chat: Some(chat) });
+        send(&member, ServerMessage { t: if is_joined { "joined" } else { "members" }.into(), code: if is_joined { Some(room.code.clone()) } else { None }, me: if is_joined { *member.slot.lock().unwrap() } else { None }, members: Some(members.clone()), error: None, public: Some(public), host, chat: Some(chat), chat_lock });
         if is_joined {
             let _ = member.tx.try_send(Outgoing::Text(serde_json::json!({ "t": "resume", "code": room.code, "key": member.resume_key }).to_string()));
         }
@@ -935,7 +954,7 @@ fn chat_allowed(member: &Member) -> Result<(), u64> {
     Ok(())
 }
 
-fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { t: "error".into(), code: None, me: None, members: None, error: Some(error.into()), public: None, host: None, chat: None }); }
+fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { t: "error".into(), code: None, me: None, members: None, error: Some(error.into()), public: None, host: None, chat: None, chat_lock: None }); }
 
 fn valid_username(s: &str) -> bool { (3..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') }
 fn valid_password(s: &str) -> bool { (8..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()) }

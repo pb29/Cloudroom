@@ -102,6 +102,7 @@ const initialSettings = {
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
   minimizeToTray: true, lastSeenVersion: null, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
+  publicNoticeSeen: false, chatNoticeSeen: false, pinTipSeen: false, pinPublic: false, pinChat: false,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
@@ -138,7 +139,11 @@ let sessionMembers = [];
 let mySlot = -1;
 let sessionIntent = "create";
 let roomPublic = false;
-let roomChat = false; // 채팅은 호스트가 한 번 켜면 구름이 닫힐 때까지 끌 수 없다.
+let roomChat = false;
+let chatLockAt = 0; // 이 시각(ms)이 지나면 채팅을 다시 끌 수 없다. (켠 뒤 5분)
+let chatLockTimer;
+let publicDialogOpen = false;
+let pinTipOpen = false;
 let returnDialogOpen = false;
 let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은 메시지만 가진다.
 let chatDialogOpen = false;
@@ -315,11 +320,13 @@ function render() {
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
+  ${view === "session" && publicDialogOpen ? publicDialogMarkup() : ""}
+  ${pinTipOpen ? pinTipMarkup() : ""}
   ${view === "home" && returnDialogOpen ? returnDialogMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
   ${changelogDialog ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
-  if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; }
+  if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; }
   if (view !== "home") returnDialogOpen = false;
   const stage = document.querySelector("#stage");
   stage.querySelector(".sky-holder").append(view === "home" ? homeBackgroundCanvas : backgroundCanvas);
@@ -329,6 +336,8 @@ function render() {
   bindUpdatePopup();
   bindLeaveDialog();
   bindChatDialog();
+  bindPublicDialog();
+  bindPinTip();
   bindReturnDialog();
   bindProfileDialog();
   bindChangelogDialog();
@@ -963,17 +972,85 @@ document.addEventListener("visibilitychange", () => { if (isClientActive()) setT
 setInterval(() => { if (pruneChatCache()) storeChatCache(); }, 10 * 60 * 1000);
 
 function chatDialogMarkup() {
-  const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n구름 채팅은 서버에 저장되지 않으며\n사용자가 들어온 시점부터의 채팅만 볼 수 있습니다.\n한번 채팅 기능을 활성화 하고나면\n다시 비활성화 할 수 없습니다.";
+  const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n구름 채팅은 서버에 저장되지 않으며\n사용자가 들어온 시점부터의 채팅만 볼 수 있습니다.\n채팅 기능을 활성화 하고 5분이 지나면\n다시 비활성화 할 수 없습니다.";
   return `<div class="modal-backdrop" id="chat-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="chat-dialog-text"><p id="chat-dialog-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="chat-confirm">활성화</button><button class="modal-cancel" id="chat-cancel">취소</button></div></section></div>`;
 }
 
 function bindChatDialog() {
   document.querySelector("#chat-confirm")?.addEventListener("click", () => {
     chatDialogOpen = false;
+    noticeAnswered("chatNoticeSeen");
     render();
-    void invoke("send_session_text", { text: JSON.stringify({ t: "chat_enable" }) }).catch(() => showToast("채팅을 활성화하지 못했어요."));
+    sendChatEnabled(true);
   });
-  document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; render(); });
+  document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; noticeAnswered("chatNoticeSeen"); render(); });
+}
+
+function sendChatEnabled(on) {
+  void invoke("send_session_text", { text: JSON.stringify({ t: on ? "chat_enable" : "chat_disable" }) }).catch(() => showToast(on ? "채팅을 활성화하지 못했어요." : "채팅을 비활성화하지 못했어요."));
+}
+
+function publicDialogMarkup() {
+  const message = "이 구름을 공개 구름으로 전환합니다.\n메인 메뉴에서 누구나 이 구름에\n코드 없이 참여할 수 있습니다.";
+  return `<div class="modal-backdrop" id="public-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="public-dialog-text"><p id="public-dialog-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="public-confirm">전환</button><button class="modal-cancel" id="public-cancel">취소</button></div></section></div>`;
+}
+
+function bindPublicDialog() {
+  document.querySelector("#public-confirm")?.addEventListener("click", () => {
+    publicDialogOpen = false;
+    noticeAnswered("publicNoticeSeen");
+    render();
+    setRoomPublic(true);
+  });
+  document.querySelector("#public-cancel")?.addEventListener("click", () => { publicDialogOpen = false; noticeAnswered("publicNoticeSeen"); render(); });
+}
+
+// 공개 구름·채팅 안내는 각각 한 번만 보여 준다. 둘 중 처음 답한 뒤에 기본값 고정 안내를 한 번 더 보여 준다.
+function noticeAnswered(key) {
+  settings[key] = true;
+  if (!settings.pinTipSeen) { settings.pinTipSeen = true; pinTipOpen = true; }
+  void persist();
+}
+
+function pinTipMarkup() {
+  return `<div class="modal-backdrop" id="pin-tip"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-tip-text"><p id="pin-tip-text">공개 구름 및 채팅 토글 스위치를 우클릭하여\n구름을 띄울 때 기본값으로 고정할 수 있습니다.</p><div><button class="modal-confirm" id="pin-tip-ok">확인</button></div></section></div>`;
+}
+
+function bindPinTip() {
+  document.querySelector("#pin-tip-ok")?.addEventListener("click", () => { pinTipOpen = false; render(); });
+}
+
+function setRoomPublic(on) {
+  roomPublic = on;
+  // 클릭 기본 동작을 막은 뒤 같은 이벤트 안에서 바꾼 checked는 되돌려지므로 다음 틱에 반영한다.
+  setTimeout(() => { const toggle = document.querySelector("#public-toggle"); if (toggle) toggle.checked = roomPublic; });
+  void invoke("send_session_text", { text: JSON.stringify({ t: "visibility", public: on }) }).catch(() => {
+    roomPublic = !on;
+    const current = document.querySelector("#public-toggle");
+    if (current) current.checked = roomPublic;
+    showToast("공개 설정을 바꾸지 못했어요.");
+  });
+}
+
+const PIN_KEYS = { public: "pinPublic", chat: "pinChat" };
+const pinTipText = pinned => pinned ? "우클릭해 기본값 고정을 해제합니다." : "우클릭해 활성화 상태를\n기본값으로 고정합니다.";
+
+// 우클릭으로 고정하면 구름을 새로 띄울 때 이 설정이 켜진 채로 만들어진다. 호스트가 아니어도 고정할 수 있다.
+function togglePin(kind) {
+  const key = PIN_KEYS[kind];
+  settings[key] = !settings[key];
+  void persist();
+  const row = document.querySelector(`#${kind}-row`);
+  row?.querySelector(".switch")?.classList.toggle("pinned", settings[key]);
+  const tip = row?.querySelector(".pin-tip");
+  if (tip) tip.textContent = pinTipText(settings[key]);
+}
+
+function chatLocked() { return roomChat && Date.now() >= chatLockAt; }
+
+function scheduleChatLock() {
+  clearTimeout(chatLockTimer);
+  if (roomChat && chatLockAt > Date.now()) chatLockTimer = setTimeout(() => { if (view === "session") updateSessionView(); }, chatLockAt - Date.now() + 50);
 }
 
 // 나가기/더보기 버튼과 옵션 팝업은 설정 물방울처럼 창 크기에 맞춰 화면 모서리에 고정한다. (stage 밖에 그린다)
@@ -982,9 +1059,9 @@ function sessionControlsMarkup() {
   return `<button class="session-fab leave-cloud" id="leave-room" aria-label="구름에서 떠나기">${leaveArrowSvg}<span class="tip">구름에서 떠나기</span></button>
     <div class="session-options${optionsOpen ? " open" : ""}" id="session-options">
       <div class="option-row"><span>구름 코드</span><span class="code-wrap"><button class="code-copy" id="copy-code">${escapeHtml(roomCode)}</button><span class="tip hint">클릭해 복사</span></span></div>
-      <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}${settings.pinPublic ? " pinned" : ""}" data-pin="public"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span><span class="tip pin-tip">${pinTipText(settings.pinPublic)}</span></div>
       <div class="option-divider" role="separator"></div>
-      <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !roomChat ? "" : " disabled"}"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !roomChat ? "" : "disabled"}></label><span class="tip">호스트만 조작할 수 있습니다.</span></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !chatLocked() ? "" : " disabled"}${settings.pinChat ? " pinned" : ""}" data-pin="chat"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !chatLocked() ? "" : "disabled"}></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span><span class="tip pin-tip">${pinTipText(settings.pinChat)}</span></div>
     </div>
     <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>
 `;
@@ -1005,10 +1082,10 @@ function updateSessionView() {
   toggle.closest(".switch")?.classList.toggle("disabled", !isHost);
   document.querySelector("#public-row")?.classList.toggle("locked", !isHost);
   document.querySelector("#chat-row")?.classList.toggle("locked", !isHost);
-  const chatLocked = !isHost || roomChat;
+  const chatDisabled = !isHost || chatLocked();
   chatToggle.checked = roomChat;
-  chatToggle.disabled = chatLocked;
-  chatToggle.closest(".switch")?.classList.toggle("disabled", chatLocked);
+  chatToggle.disabled = chatDisabled;
+  chatToggle.closest(".switch")?.classList.toggle("disabled", chatDisabled);
   updateEdgeFades(document.querySelector("#members-area"));
   return true;
 }
@@ -1468,11 +1545,17 @@ function bindSession() {
     document.querySelector("#chat-send")?.addEventListener("click", () => { sendChat(); chatInput.focus(); });
   }
   document.querySelector("#chat-toggle")?.addEventListener("click", event => {
-    // 켜기 전에는 확인 팝업을 거친다. 한 번 켜지면 이 토글은 잠긴다.
+    // 처음 켤 때만 확인 팝업을 거친다. 켠 뒤 5분이 지나면 이 토글은 잠긴다.
     event.preventDefault();
-    if (roomHost !== mySlot || roomChat) return;
-    chatDialogOpen = true; render();
+    if (roomHost !== mySlot || chatLocked()) return;
+    if (roomChat) { sendChatEnabled(false); return; }
+    if (!settings.chatNoticeSeen) { chatDialogOpen = true; render(); return; }
+    sendChatEnabled(true);
   });
+  document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    togglePin(sw.dataset.pin);
+  }));
   const membersEl = document.querySelector(".members");
   membersEl?.addEventListener("click", event => {
     const member = event.target.closest(".member");
@@ -1488,10 +1571,11 @@ function bindSession() {
     try { await navigator.clipboard.writeText(roomCode); showCopyTip("복사 완료"); }
     catch { showCopyTip("복사 실패"); }
   });
-  document.querySelector("#public-toggle")?.addEventListener("change", event => {
-    if (roomHost !== mySlot) { event.target.checked = roomPublic; return; }
-    roomPublic = event.target.checked;
-    void invoke("send_session_text", { text: JSON.stringify({ t: "visibility", public: roomPublic }) }).catch(() => { roomPublic = !roomPublic; event.target.checked = roomPublic; showToast("공개 설정을 바꾸지 못했어요."); });
+  document.querySelector("#public-toggle")?.addEventListener("click", event => {
+    event.preventDefault();
+    if (roomHost !== mySlot) return;
+    if (!roomPublic && !settings.publicNoticeSeen) { publicDialogOpen = true; render(); return; }
+    setRoomPublic(!roomPublic);
   });
 }
 
@@ -1584,6 +1668,7 @@ async function connectSession() {
       resumeKey: isResumeIntent() ? settings.resumeKey : null,
       // 서버가 다시 켜져 방이 사라졌으면 서버가 이 입장권을 검증해 방과 자리를 다시 만든다.
       ticket: sessionIntent === "resume" && settings.roomTicket?.code === settings.resumeCode ? settings.roomTicket.token : null,
+      public: sessionIntent === "create" && !!settings.pinPublic, chat: sessionIntent === "create" && !!settings.pinChat,
     });
     if (attemptId === sessionAttemptId) {
       sessionAttempting = false; sessionConnected = true;
@@ -1629,7 +1714,7 @@ function handleSessionMessage(raw) {
     const draft = reconnecting && roomCode === message.code ? chatDraft : "";
     if (reconnecting) diagnosticLog("session: reconnected after connection loss");
     clearOffline();
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; restoreChat(roomCode); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
     lastLocalInput = Date.now(); sleeping = false;
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
@@ -1639,7 +1724,7 @@ function handleSessionMessage(raw) {
   } else if (message.t === "members") {
     logMemberChanges(sessionMembers, message.members || [], message.host ?? -1);
     announceEntries(sessionMembers, message.members || []);
-    sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
+    sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
     syncSeats();
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
   }
@@ -1683,6 +1768,11 @@ let persistTimer;
 function schedulePersist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => void persist(), 1000);
+}
+
+function setChatLock(message) {
+  chatLockAt = roomChat ? Date.now() + Math.max(0, Number(message.chatLock) || 0) : 0;
+  scheduleChatLock();
 }
 
 // 구름에 다시 연결하지 못하면 연결 끊김 팝업을 닫고 홈으로 돌아간다.
@@ -1801,7 +1891,7 @@ function handleSessionClosed(reason) {
     // 화면은 그대로 두고(멤버·채팅 유지) 연결 끊김 팝업을 띄운 채 같은 자리로 다시 연결한다.
     clearSpeaking(); closeMemberMenu();
     sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false;
-    profileData = null; leaveDialogOpen = false; chatDialogOpen = false; optionsOpen = false;
+    profileData = null; leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; optionsOpen = false;
     reconnecting = true; showOffline(); return;
   }
   sessionMuted.clear();
@@ -1828,7 +1918,7 @@ function leaveSession(keepSeat = false) {
   sessionAttempting = false; sessionAttemptId++;
   const leave = sessionJoined;
   sessionDisconnect = sessionDisconnect.then(() => invoke("disconnect_session", { leave })).catch(error => diagnosticLog(`session disconnect failed: ${String(error)}`));
-  sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
+  sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
 }
 
 function receiveSoundEvents(data) {

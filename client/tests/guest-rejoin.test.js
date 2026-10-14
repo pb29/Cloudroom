@@ -38,8 +38,8 @@ function client(serverUrl, saved) {
     diagnosticLog: noop, notify: noop, resetChatCooldown: noop, render: noop, syncSeats: noop,
     stashChat: noop, restoreChat: noop, playNotification: noop, clearSpeaking: noop, closeMemberMenu: noop,
     logMemberChanges: noop, announceEntries: noop, updateSessionView: () => true, receiveSoundEvents: noop,
-    showOffline: noop, showToast: noop,
-    offline: false, reconnecting: false, persistTimer: null,
+    showOffline: noop, showToast: noop, scheduleChatLock: noop,
+    offline: false, reconnecting: false, publicDialogOpen: false, chatLockAt: 0, chatLockTimer: null, persistTimer: null,
   });
   context.clearOffline = () => { context.offline = false; context.reconnecting = false; };
   let active;
@@ -69,7 +69,7 @@ function client(serverUrl, saved) {
     await until(() => socket.readyState === WebSocket.OPEN, "WebSocket did not open");
     socket.send(JSON.stringify({ t: "sounds", key: "plastic", mouse: "plastic", pen: "paper", emoji: "1f4a7" }));
     socket.send(JSON.stringify(args.resumeKey ? { t: "resume", code: args.code, key: args.resumeKey, ticket: args.ticket } :
-      args.random ? { t: "join_random" } : args.create ? { t: "create" } : { t: "join", code: args.code }));
+      args.random ? { t: "join_random" } : args.create ? { t: "create", public: args.public, chat: args.chat } : { t: "join", code: args.code }));
     await until(() => queue.some(text => ["resume", "error"].includes(JSON.parse(text).t)), "No joined/resume response");
     peer.initial = false;
     return queue;
@@ -207,8 +207,11 @@ test("guest seat recovery against the unmodified local server", { skip: !existsS
     await guest.leave();
     const host = client(url); clients.push(host);
     const other = client(url); clients.push(other);
+    host.context.settings.pinPublic = true; host.context.settings.pinChat = true;
     await host.enter("create");
-    await host.publish();
+    assert.equal(host.context.roomPublic, true);
+    assert.equal(host.context.roomChat, true);
+    assert.ok(host.context.chatLockAt > Date.now(), "chat can still be turned off right after creation");
     const code = host.context.roomCode;
     await other.enter("join", code);
     await until(() => host.context.settings.roomTicket && other.context.settings.roomTicket && host.context.sessionMembers.length === 2, "tickets were not issued");
@@ -228,6 +231,7 @@ test("guest seat recovery against the unmodified local server", { skip: !existsS
     assert.equal(other.context.reconnecting, false);
     assert.equal(other.context.roomCode, code);
     assert.equal(other.context.roomPublic, true);
+    assert.equal(other.context.roomChat, true);
     host.context.sessionIntent = "resume"; await host.context.connectSession();
     await until(() => host.context.sessionJoined && host.context.sessionMembers.length === 2, "host did not restore");
     assert.equal(host.context.mySlot, hostSlot);
