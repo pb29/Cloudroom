@@ -10,29 +10,17 @@ pub struct UpdateInfo {
 }
 
 #[derive(Deserialize)]
-struct RemoteAsset {
+struct RemoteVersion {
     version: String,
     sha256: String,
     url: String,
 }
 
-// 최상위 version/sha256/url은 Windows용이다. 이미 배포된 Windows 클라이언트가 이 필드를 읽으므로 형식을 유지한다.
-#[derive(Deserialize)]
-struct RemoteVersion {
-    version: Option<String>,
-    sha256: Option<String>,
-    url: Option<String>,
-    macos: Option<RemoteAsset>,
-}
-
-impl RemoteVersion {
-    fn for_this_platform(self) -> Option<RemoteAsset> {
-        if cfg!(target_os = "macos") {
-            return self.macos;
-        }
-        Some(RemoteAsset { version: self.version?, sha256: self.sha256?, url: self.url? })
-    }
-}
+// Windows는 client-version.json, macOS는 client-version-osx.json을 받는다.
+#[cfg(not(target_os = "macos"))]
+const VERSION_ENDPOINT: &str = "api/version";
+#[cfg(target_os = "macos")]
+const VERSION_ENDPOINT: &str = "api/version-osx";
 
 pub fn base_url(server_url: &str) -> Result<reqwest::Url, String> {
     let address = server_url.trim();
@@ -89,7 +77,7 @@ fn to_hex(bytes: &[u8]) -> String {
 
 pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
     let base = base_url(server_url)?;
-    let endpoint = base.join("api/version").map_err(|_| "invalid_server_url".to_owned())?;
+    let endpoint = base.join(VERSION_ENDPOINT).map_err(|_| "invalid_server_url".to_owned())?;
     let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
     let response = client.get(endpoint).send().await.map_err(|e| e.to_string())?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -99,9 +87,6 @@ pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>
         return Err(format!("http_{}", response.status().as_u16()));
     }
     let remote: RemoteVersion = response.json().await.map_err(|e| e.to_string())?;
-    let Some(remote) = remote.for_this_platform() else {
-        return Ok(None);
-    };
     if !valid_sha256(&remote.sha256) {
         return Err("invalid_sha256".into());
     }
@@ -278,15 +263,6 @@ mod tests {
         assert_eq!(fallback.file_name().unwrap(), "Cloudroom-update.tar.gz");
     }
 
-    #[test]
-    fn picks_platform_entry() {
-        let both: RemoteVersion = serde_json::from_str(r#"{"version":"0.2.0","sha256":"a","url":"downloads/Cloudroom64Setup.exe","macos":{"version":"0.2.1","sha256":"b","url":"downloads/Cloudroom.app.tar.gz"}}"#).unwrap();
-        let picked = both.for_this_platform().unwrap();
-        assert_eq!(picked.version, if cfg!(target_os = "macos") { "0.2.1" } else { "0.2.0" });
-        let windows_only: RemoteVersion = serde_json::from_str(r#"{"version":"0.2.0","sha256":"a","url":"downloads/Cloudroom64Setup.exe"}"#).unwrap();
-        assert_eq!(windows_only.for_this_platform().is_none(), cfg!(target_os = "macos"));
-    }
-
     #[tokio::test]
     async fn downloads_and_verifies() {
         use std::io::{Read, Write as _};
@@ -302,7 +278,7 @@ mod tests {
                 let n = stream.read(&mut buffer).unwrap();
                 let request = String::from_utf8_lossy(&buffer[..n]).to_string();
                 if request.starts_with("GET /api/version") {
-                    let json = format!("{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/setup.exe\",\"macos\":{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/Cloudroom.app.tar.gz\"}}}}");
+                    let json = format!("{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/setup.exe\"}}");
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
                 } else {
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len());

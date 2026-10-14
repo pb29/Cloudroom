@@ -42,7 +42,7 @@ location / {
 - `CLOUDROOM_MAX_ROOMS` 동시 세션 수
 - `CLOUDROOM_MAX_CONNECTIONS` 동시 접속 수
 - `CLOUDROOM_TRUST_PROXY` 0 또는 1
-- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
+- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `client-version-osx.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
 
 ## Windows 클라이언트 빌드
 
@@ -83,16 +83,7 @@ npm run release:mac
 ## 배포용 빌드
 `client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다. Windows 전용입니다.
 
-macOS에서는 `npm run release:mac`을 실행하면 같은 폴더에 `Cloudroom.dmg`(새로 설치용)와 `Cloudroom.app.tar.gz`(자동 업데이트용)가 생성되고, `client-version.json`의 `macos` 항목이 갱신됩니다.
-
-`client-version.json`의 최상위 `version`/`sha256`/`url`은 Windows용, `macos` 항목은 macOS용입니다. 두 스크립트는 서버에 올라가 있는 `client-version.json`(`https://cr.nanliburusu.com/api/version`, `--server <주소>` 또는 `CLOUDROOM_SERVER_URL`로 변경)을 받아 자기 플랫폼 항목만 바꿉니다. 그래서 한 플랫폼을 빌드하면 바로 서버에 올린 뒤 다음 플랫폼을 빌드하세요. 서버에 접속하지 못하면 경고를 띄우고 출력 폴더의 `client-version.json`을 기준으로 삼으니, 이때는 다른 플랫폼 항목이 서버와 같은지 확인하세요.
-
-```json
-{
-  "version": "0.1.5", "sha256": "...", "url": "downloads/Cloudroom64Setup.exe",
-  "macos": { "version": "0.1.5", "sha256": "...", "url": "downloads/Cloudroom.app.tar.gz" }
-}
-```
+macOS에서는 `npm run release:mac`을 실행하면 같은 폴더에 `Cloudroom.dmg`(새로 설치용), `Cloudroom.app.tar.gz`(자동 업데이트용), `client-version-osx.json`이 생성됩니다. Windows는 `/api/version`(`client-version.json`), macOS는 `/api/version-osx`(`client-version-osx.json`)로 업데이트를 확인하며 두 파일의 형식은 같습니다.
 
 ## 소리 설정
 
@@ -129,9 +120,9 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 - 클라이언트: /client/src-tauri/Cargo.toml 에서 version 수정
 
 ## 업데이트
-- 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 `client-version.json`과 `downloads/` 아래 파일 교체
-  - Windows: `downloads/Cloudroom64Setup.exe`
-  - macOS: `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/downloads/Cloudroom.dmg`로 받을 수 있음)
+- 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 파일 교체
+  - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
+  - macOS: `client-version-osx.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/downloads/Cloudroom.dmg`로 받을 수 있음)
 - macOS 자동 업데이트는 실행 중인 `Cloudroom.app`을 새 앱으로 바꾸고 다시 실행합니다. 앱 폴더에 쓸 권한이 없으면 관리자 암호를 묻고, dmg 안에서 실행 중이면 응용 프로그램 폴더로 옮기라고 안내합니다. 0.1.4 이하 macOS 클라이언트는 이 기능이 없어 한 번은 dmg로 직접 설치해야 합니다.
 - ad-hoc 서명이라 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 앱이 권한을 다시 요청합니다.
 

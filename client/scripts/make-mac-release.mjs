@@ -1,5 +1,5 @@
 // macOS 배포 파일 정리. 코드 서명/공증 없이 ad-hoc 서명(tauri.macos.conf.json의 signingIdentity "-")만 합니다.
-// Cloudroom.dmg(새로 설치용)와 Cloudroom.app.tar.gz(자동 업데이트용)를 만들고 client-version.json의 "macos" 항목을 갱신합니다.
+// Cloudroom.dmg(새로 설치용)와 Cloudroom.app.tar.gz(자동 업데이트용), client-version-osx.json(/api/version-osx 응답)을 만듭니다.
 //
 // 유니버설(Intel + Apple Silicon) 빌드가 필요하면:
 //   rustup target add x86_64-apple-darwin aarch64-apple-darwin
@@ -7,10 +7,9 @@
 // 결과물은 target/universal-apple-darwin/release/bundle/dmg에 생기며 이 스크립트가 같이 찾습니다.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { updateManifest } from "./release-manifest.mjs";
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outFlag = process.argv.indexOf("--out");
@@ -62,7 +61,7 @@ const archiveName = "Cloudroom.app.tar.gz";
 const archive = join(outDir, archiveName);
 execFileSync("tar", ["-czf", archive, "-C", dirname(app), basename(app)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 const archiveSha256 = sha256Of(archive);
-await updateManifest(outDir, "macos", { version, sha256: archiveSha256, url: `downloads/${archiveName}` });
+writeFileSync(join(outDir, "client-version-osx.json"), `${JSON.stringify({ version, sha256: archiveSha256, url: `downloads/${archiveName}` }, null, 2)}\n`);
 
 console.log(`version : ${version}`);
 console.log(`source  : ${basename(dmg)}`);

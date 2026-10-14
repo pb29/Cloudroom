@@ -256,6 +256,7 @@ async fn main() {
         .route("/api/handle", get(handle_available).put(set_handle))
         .route("/api/client-version", get(client_version))
         .route("/api/version", get(client_version))
+        .route("/api/version-osx", get(client_version_osx))
         .route("/download", get(download_latest))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
@@ -552,7 +553,15 @@ async fn set_handle(State(state): State<AppState>, headers: HeaderMap, body: Res
     Json(MeResponse { username: user, nickname, handle: Some(body.handle) }).into_response()
 }
 async fn client_version(State(state): State<AppState>) -> Response {
-    match tokio::fs::read(state.0.data_dir.join("client-version.json")).await {
+    version_file(&state, "client-version.json").await
+}
+
+async fn client_version_osx(State(state): State<AppState>) -> Response {
+    version_file(&state, "client-version-osx.json").await
+}
+
+async fn version_file(state: &AppState, name: &str) -> Response {
+    match tokio::fs::read(state.0.data_dir.join(name)).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
