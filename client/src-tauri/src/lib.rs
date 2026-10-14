@@ -265,7 +265,7 @@ pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
     let Ok(_guard) = DIAGNOSTIC_LOG_LOCK.lock() else { return; };
     if !LOGGING_ENABLED.load(Ordering::Relaxed) { return; }
     if fs::create_dir_all(parent).is_err() { return; }
-    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
     let text: String = message.as_ref().chars().take(4096).collect();
     let line = format!("{timestamp} {text}\n");
     let current = fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
