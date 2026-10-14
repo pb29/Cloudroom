@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
 use tauri::{Emitter, Manager, State};
 use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message}, MaybeTlsStream, WebSocketStream};
