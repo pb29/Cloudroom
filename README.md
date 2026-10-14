@@ -65,8 +65,25 @@ npm run tauri build
 - Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 파일(NSIS)은 `client\src-tauri\target\release\bundle\nsis\`(workspace 빌드면 루트 `target\release\bundle\nsis\`)에 생성됩니다.
 - 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 감시 빌드의 첫 출력이 완료된 뒤 Vite가 빌드 파일 서버를 열고, Tauri가 서버 준비를 확인한 다음 앱을 실행합니다. 서버 주소는 `http://127.0.0.1:1420/`입니다. 파일을 저장하면 빌드 완료 후 화면이 자동 새로고침되므로 앱 재실행이나 수동 빌드는 필요 없습니다. 감시 빌드는 기존 파일을 유지합니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
 
+## macOS 클라이언트 빌드
+
+Rust와 Xcode Command Line Tools(`xcode-select --install`)가 필요합니다.
+
+```sh
+cd Cloudroom/client
+npm install
+npm run release:mac
+```
+
+- macOS 설정은 `client/src-tauri/tauri.macos.conf.json`이 `tauri.conf.json` 위에 덮어씁니다(번들 대상 `app`, `dmg`, macOS 아이콘). 앱 번들에는 `assets/cloudroom-macos.icns`, 창 아이콘에는 PNG가 쓰이므로 둘 다 있어야 합니다. 아이콘을 바꾸면 `npx tauri icon assets/cloudroom-icon-macos.png -o <임시 폴더>`로 만든 `icon.icns`를 `assets/cloudroom-macos.icns`로 복사하세요.
+- Apple 개발자 서명·공증 없이 ad-hoc 서명(`signingIdentity: "-"`)만 합니다. 다른 Mac에서 받은 앱은 처음 실행 시 Gatekeeper에 막히므로 **시스템 설정 > 개인정보 보호 및 보안**에서 실행을 허용하거나 `xattr -dr com.apple.quarantine /Applications/Cloudroom.app`을 실행하세요.
+- 전역 키보드·마우스 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**)에서 Cloudroom을 허용해야 합니다. ad-hoc 서명이라 다시 빌드하면 권한이 풀릴 수 있으니, 그때는 목록에서 지우고 다시 추가하세요.
+- 기본은 빌드하는 Mac의 아키텍처용입니다. Intel + Apple Silicon 유니버설 빌드는 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 후 `npx tauri build --bundles app,dmg --target universal-apple-darwin && node scripts/make-mac-release.mjs`로 만듭니다.
+
 ## 배포용 빌드
-`client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다.
+`client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다. Windows 전용입니다.
+
+macOS에서는 `npm run release:mac`을 실행하면 같은 폴더에 `Cloudroom.dmg`가 생성됩니다. `client-version.json`은 Windows 자동 업데이트용이라 만들거나 덮어쓰지 않습니다.
 
 ## 소리 설정
 
