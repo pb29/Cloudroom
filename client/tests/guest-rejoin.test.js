@@ -7,9 +7,9 @@ import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LEFT_GRACE_MS, rememberSeat, findReturnSeat, forgetSeat } from "../src/seat-returns.js";
+import { LEFT_GRACE_MS, rememberSeat, findReturnSeat, latestReturnSeat, forgetSeat } from "../src/seat-returns.js";
 
-const executable = fileURLToPath(new URL("../../target/debug/cloudroom-server.exe", import.meta.url));
+const executable = fileURLToPath(new URL(`../../target/debug/cloudroom-server${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const source = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const flow = section("async function connectSession()", "function syncSeats()") +
@@ -123,15 +123,19 @@ test("guest seat recovery against the unmodified local server", { skip: !existsS
     assert.equal(guest.calls.filter(call => call.command === "connect_session").at(-1).resumeKey, originalKey);
   });
 
-  await t.test("public search first resumes the guest's previous public seat", async () => {
+  await t.test("returning from the home dialog resumes the previous seat; random join does not", async () => {
     await guest.publish();
     const code = guest.context.roomCode;
     const slot = guest.context.mySlot;
     await guest.leave();
+    assert.equal(latestReturnSeat(guest.context.settings).code, code);
     await guest.enter("random");
+    assert.equal(guest.calls.filter(call => call.command === "connect_session").at(-1).resumeKey, null);
+    await guest.leave();
+    await guest.enter("join", latestReturnSeat(guest.context.settings).code);
     assert.equal(guest.context.roomCode, code);
     assert.equal(guest.context.mySlot, slot);
-    assert.equal(guest.context.sessionMembers.length, 1);
+    assert.equal(guest.context.sessionMembers.filter(m => !m.offline).length, 1);
   });
 
   await t.test("saved keys survive restart and stale connection events cannot remove the new seat", async () => {

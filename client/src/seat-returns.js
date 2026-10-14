@@ -35,3 +35,8 @@ export function forgetSeat(settings, code) {
   const current = scope(settings);
   settings.seatReturns = (settings.seatReturns || []).filter(seat => !(seat.server === current.server && seat.owner === current.owner && seat.code === code));
 }
+
+// 홈 화면의 "이전에 참가했던 구름으로 돌아가기"에 쓰는 가장 최근의 자리. 공개 여부와 관계없이 고른다.
+export function latestReturnSeat(settings, now = Date.now()) {
+  return returnSeats(settings, now).sort((a, b) => b.leftAt - a.leftAt)[0];
+}

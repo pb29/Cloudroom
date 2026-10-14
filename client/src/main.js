@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./style.css";
 import { parseYamlLite, launchChangelogEntries, changelogMarkup, bindChangelogDialog as bindChangelogViewer } from "./changelog.js";
-import { LEFT_GRACE_MS, rememberSeat, findReturnSeat, forgetSeat, returnSeats } from "./seat-returns.js";
+import { LEFT_GRACE_MS, rememberSeat, findReturnSeat, latestReturnSeat, forgetSeat, returnSeats } from "./seat-returns.js";
 
 // Cloudroom is a canvas-like desktop UI; suppress WebView's generic image actions.
 document.addEventListener("contextmenu", event => event.preventDefault());
@@ -139,6 +139,7 @@ let mySlot = -1;
 let sessionIntent = "create";
 let roomPublic = false;
 let roomChat = false; // 채팅은 호스트가 한 번 켜면 구름이 닫힐 때까지 끌 수 없다.
+let returnDialogOpen = false;
 let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은 메시지만 가진다.
 let chatDialogOpen = false;
 let chatDraft = "";
@@ -310,10 +311,12 @@ function render() {
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
+  ${view === "home" && returnDialogOpen ? returnDialogMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
   ${changelogDialog ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
   if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; }
+  if (view !== "home") returnDialogOpen = false;
   const stage = document.querySelector("#stage");
   stage.querySelector(".sky-holder").append(view === "home" ? homeBackgroundCanvas : backgroundCanvas);
   document.querySelector(".cloud-art")?.append(cloudArtCanvas);
@@ -322,6 +325,7 @@ function render() {
   bindUpdatePopup();
   bindLeaveDialog();
   bindChatDialog();
+  bindReturnDialog();
   bindProfileDialog();
   bindChangelogDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
@@ -340,7 +344,7 @@ function homeMarkup() {
     <button class="create-cloud" id="create-room" aria-label="구름 띄우기"><span class="cloud-art"></span><span class="create-label">구름 띄우기</span><span class="cloud-hit" style="clip-path:path('${cloudPath}')"></span></button>
     <div class="find-title">구름 찾기</div>
     <div class="code-entry"><input id="room-code" maxlength="6" autocomplete="off" placeholder="코드 입력" aria-label="코드 입력"><button id="join-room" class="enter-button" aria-label="참가"><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 22h23M23 11l11 11-11 11"/></svg></button></div>
-    <button class="search-button" id="find-room" aria-label="공개된 구름 찾기"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="19" cy="19" r="11"/><path d="M27.5 27.5 37 37"/></svg><span class="tip">공개된 구름 찾기</span></button>`;
+    <button class="search-button${latestReturnSeat(settings) ? " returning" : ""}" id="find-room" aria-label="공개된 구름 찾기"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="19" cy="19" r="11"/><path d="M27.5 27.5 37 37"/></svg><span class="tip">공개된 구름 찾기</span></button>`;
 }
 
 function offlineMarkup() {
@@ -349,6 +353,23 @@ function offlineMarkup() {
 }
 
 function offlineText() { return `서버에 연결할 수 없습니다.\n연결 재시도 중 (${offlineRemaining}초)`; }
+
+function returnDialogMarkup() {
+  return `<div class="modal-backdrop" id="return-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="return-title"><p id="return-title">이전에 참가했던 구름으로 돌아갈까요?</p><div><button class="modal-confirm" id="return-confirm">돌아가기</button><button class="modal-cancel" id="return-random">무작위 참가</button></div></section></div>`;
+}
+
+function bindReturnDialog() {
+  document.querySelector("#return-dialog")?.addEventListener("click", event => {
+    if (event.target.id === "return-dialog") { returnDialogOpen = false; render(); }
+  });
+  document.querySelector("#return-confirm")?.addEventListener("click", () => {
+    returnDialogOpen = false;
+    const seat = latestReturnSeat(settings);
+    render();
+    if (seat) enterRoom("join", seat.code); else enterRoom("random");
+  });
+  document.querySelector("#return-random")?.addEventListener("click", () => { returnDialogOpen = false; render(); enterRoom("random"); });
+}
 
 function promptMarkup() {
   const p = promptState;
@@ -1259,9 +1280,26 @@ function bindHome() {
     if (code.length !== 6) { notify("구름 코드를 6자리로 입력해 주세요."); return; }
     sessionIntent = "join"; roomCode = code; void unlockAudio(); void connectSession();
   });
-  document.querySelector("#find-room").addEventListener("click", () => { if (sessionAttempting) return; noticeAnchor = "find"; sessionIntent = "random"; roomCode = ""; void unlockAudio(); void connectSession(); });
+  document.querySelector("#find-room").addEventListener("click", () => {
+    if (sessionAttempting) return;
+    // 오프라인 자리가 남아 있는 구름이 있으면 무작위 참가 전에 돌아갈지 묻는다.
+    if (latestReturnSeat(settings)) { returnDialogOpen = true; render(); return; }
+    enterRoom("random");
+  });
   document.querySelector("#room-code").addEventListener("keydown", e => { if (e.key === "Enter") document.querySelector("#join-room").click(); });
 }
+
+function enterRoom(intent, code = "") {
+  if (sessionAttempting) return;
+  noticeAnchor = intent === "random" ? "find" : "join";
+  sessionIntent = intent; roomCode = code;
+  void unlockAudio(); void connectSession();
+}
+
+// 자리 기록은 시간이 지나면 사라지므로 홈 화면의 버튼 색을 주기적으로 맞춘다.
+setInterval(() => {
+  if (view === "home") document.querySelector("#find-room")?.classList.toggle("returning", !!latestReturnSeat(settings));
+}, 5000);
 
 // 홈 화면의 버튼(공개된 구름 찾기, 코드 입력의 화살표) 위에 알림을 띄운다. 호버 말풍선 자리에 대신 표시된다.
 function clearButtonNotice() {
@@ -1526,7 +1564,7 @@ async function connectSession() {
   pendingSessionEvents = [];
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
   sessionFallback = null;
-  const seat = sessionIntent === "join" ? findReturnSeat(settings, roomCode) : sessionIntent === "random" && settings.isGuest ? findReturnSeat(settings) : null;
+  const seat = sessionIntent === "join" ? findReturnSeat(settings, roomCode) : null;
   if (seat) {
     sessionFallback = sessionIntent;
     sessionIntent = "rejoin";

@@ -68,7 +68,9 @@ button { border: 0; cursor: pointer; }
 .enter-button:hover { background: var(--hl); color: var(--on-accent); }
 .enter-button svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .search-button { position: absolute; left: 759px; top: 522px; width: 92px; height: 80px; border-radius: 18px; background: var(--entry); color: rgba(255,255,255,.85); transition: color .15s ease, background .15s ease; }
-.search-button:hover { background: var(--hl-dark); color: var(--on-accent); }
+/* 오프라인 자리가 남은 구름이 있으면 하이라이트 색으로 표시한다. */
+.search-button.returning { background: var(--hl); }
+.search-button:hover, .search-button.returning:hover { background: var(--hl-dark); color: var(--on-accent); }
 .search-button svg { width: 42px; height: 42px; fill: none; stroke: currentColor; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
 .tip { position: absolute; z-index: 30; left: 50%; bottom: calc(100% + 8px); padding: 5px 15px; border-radius: 11px; background: var(--hl); color: var(--on-accent); font-size: 16px; font-weight: 700; line-height: 22px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 4px); transition: opacity .15s ease, transform .15s ease; }
 :hover > .tip { opacity: 1; transform: translate(-50%, 0); }
