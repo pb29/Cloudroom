@@ -304,7 +304,7 @@ function render() {
   </div>
   ${updatePopupMarkup()}
   ${view === "session" && !settingsOpen ? sessionControlsMarkup() : ""}
-  ${view === "prompt" || view === "offline" ? "" : `<button class="droplet" id="options" aria-label="설정"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : ""}</button>`}
+  ${view === "prompt" || view === "offline" ? "" : `<button class="droplet" id="options" aria-label="${settingsOpen ? "닫기" : "설정"}"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : ""}<span class="tip">${settingsOpen ? "닫기" : "설정"}</span></button>`}
   ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">소리에서 변경한 값을 초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
@@ -1341,7 +1341,7 @@ function resetChatCooldown() {
   chatLocalBlocks = 0;
   chatSentTimes = [];
   setCalm(false);
-  document.querySelector("#app")?.classList.remove("chat-shaking");
+  document.querySelector("#chat-send-anchor")?.classList.remove("shake");
   document.querySelector("#chat-panel")?.classList.remove("chat-cooldown");
 }
 
@@ -1359,12 +1359,12 @@ function noteChatBlocked(ms, countAttempt = true) {
   chatBlockResetTimer = setTimeout(() => { setCalm(false); chatLocalBlocks = 0; }, ms + 1000);
 }
 
-function shakeScreen() {
-  const app = document.querySelector("#app");
-  if (!app) return;
-  app.classList.remove("chat-shaking");
-  void app.offsetWidth;
-  app.classList.add("chat-shaking");
+function shakeChatSend() {
+  const anchor = document.querySelector("#chat-send-anchor");
+  if (!anchor) return;
+  anchor.classList.remove("shake");
+  void anchor.offsetWidth;
+  anchor.classList.add("shake");
 }
 
 function restoreBlockedChat() {
@@ -1409,7 +1409,7 @@ function bindSession() {
       if (nowMs < chatBlockedUntil || chatSentTimes.length >= CHAT_BURST_COUNT) {
         chatLocalBlocks++;
         noteChatBlocked(CHAT_COOLDOWN_MS);
-        shakeScreen();
+        shakeChatSend();
         void invoke("send_session_text", { text: JSON.stringify({ t: "chat", text }) }).catch(() => {});
         return;
       }
@@ -1533,7 +1533,6 @@ async function connectSession() {
     settings.resumeCode = seat.code; settings.resumeKey = seat.key; settings.leftAt = seat.leftAt;
   }
   diagnosticLog(`session: connecting (intent=${sessionIntent}, code=${isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : "-"})`);
-  notify("구름 서버에 연결 중...", 0);
   try {
     await sessionDisconnect;
     if (attemptId !== sessionAttemptId) return;
@@ -1601,7 +1600,7 @@ function handleSessionMessage(raw) {
   else if (message.t === "chat_blocked") {
     noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS, chatLocalBlocks === 0);
     if (chatLocalBlocks > 0) chatLocalBlocks--;
-    else { shakeScreen(); restoreBlockedChat(); }
+    else { shakeChatSend(); restoreBlockedChat(); }
   }
   else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
   else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); leaveSession(true); }

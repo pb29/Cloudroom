@@ -74,6 +74,8 @@ button { border: 0; cursor: pointer; }
 :hover > .tip { opacity: 1; transform: translate(-50%, 0); }
 .droplet { position: fixed; z-index: 20; top: 16px; right: 18px; width: 35px; height: 49px; padding: 0; background: transparent; transition: transform .14s ease; }
 .droplet:hover { transform: scale(1.08); }
+.droplet .tip { left: auto; right: 0; bottom: auto; top: calc(100% + 8px); background: #fff; color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); transform: translate(0, -4px); }
+.droplet:hover > .tip { transform: translate(0, 0); }
 .droplet svg { width: 35px; height: 49px; overflow: visible; filter: drop-shadow(0 2px 4px rgba(110,164,195,.18)); }
 .droplet svg path { fill: var(--droplet); }
 .droplet .droplet-x { position: absolute; left: 0; top: 0; width: 35px; height: 49px; filter: none; }
@@ -337,8 +339,8 @@ button { border: 0; cursor: pointer; }
 .notice-tip { position: absolute; z-index: 3; left: 50%; bottom: calc(100% + 2px); padding: 3px 12px; border-radius: 10px; background: var(--hl); color: var(--on-accent); font-size: 14px; font-style: normal; font-weight: 700; line-height: 20px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 4px); transition: opacity .15s ease, transform .15s ease; }
 .notice-name:hover .notice-tip, .notice-name:focus-visible .notice-tip { opacity: 1; transform: translate(-50%, 0); }
 
-@keyframes chat-screen-shake { 0%, 100% { translate: 0; } 15% { translate: -5.6px; } 30% { translate: 5.6px; } 45% { translate: -4px; } 60% { translate: 4px; } 75% { translate: -2.4px; } 90% { translate: 2.4px; } }
-#app.chat-shaking { animation: chat-screen-shake .42s ease; }
+@keyframes chat-shake { 0%, 100% { translate: 0; } 15% { translate: -7px; } 30% { translate: 7px; } 45% { translate: -5px; } 60% { translate: 5px; } 75% { translate: -3px; } 90% { translate: 3px; } }
+.chat-send-anchor.shake { animation: chat-shake .42s ease; }
 
 .calm-bubble { position: absolute; right: 0; bottom: 54px; width: max-content; padding: 12px 28px; border-radius: 28px; background: var(--hl); color: var(--on-accent); font-size: 34px; font-weight: 800; line-height: 1.35; white-space: nowrap; text-align: center; pointer-events: none; opacity: 0; transform: scale(.05); transform-origin: calc(100% - 15px) calc(100% + 39px); filter: drop-shadow(0 6px 9px rgba(46,100,140,.28)); transition: transform .14s cubic-bezier(.5,0,.9,.6), opacity .12s ease .02s; }
 .calm-tail { position: absolute; right: 10px; bottom: -20px; width: 36px; height: 36px; fill: var(--hl); }

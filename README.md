@@ -128,12 +128,12 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 
 ```yaml
 changelog:
-  - tagline: "알림음과 채팅이 더 편해졌어요."
-    date: "2026년 10월 12일"
-    version: "v0.1.4"
+  - tagline: "<패치 요약>"
+    date: "<날짜"
+    version: "v<버전>"
     showAfterLaunch: true
     versions:
-      - number: "개선 사항"
+      - number: "<변경 사항 제목>"
         items:
           - "변경 내용을 작성합니다. 긴 문장은 자동으로 줄바꿈됩니다."
 ```
@@ -145,8 +145,6 @@ changelog:
 게스트 자리 복귀의 구현 동작과 검증 방법은 [문서](docs/guest-seat-recovery.md)에 정리했습니다.
 
 ## TODO
-- 구름에서 떠나기를 사용해 나갔다가 다시 들어올 경우 사용자가 기존의 슬롯에 배치되지 않고 새로웃 슬롯에 배치되어 유령슬롯이 생기는 현상 고치기
-- 업데이트 시 패치 노트 표시
 - 키보드(플라스틱) 사운드 파일 잡음 제거 재작업
 - 타블렛 인식 고치기
 - alt+tab 조합 입력 시 tab 소리가 나지않는 현상 고치기(저수준 키보드 훅 추가하지 않으면 어려운 것으로 보임)
