@@ -323,6 +323,7 @@ function render() {
   ${view === "session" && publicDialogOpen ? publicDialogMarkup() : ""}
   ${pinTipOpen ? pinTipMarkup() : ""}
   ${view === "home" && returnDialogOpen ? returnDialogMarkup() : ""}
+  ${view === "home" && inputAccessDialog ? inputAccessMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
   ${changelogDialog ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
@@ -339,6 +340,7 @@ function render() {
   bindPublicDialog();
   bindPinTip();
   bindReturnDialog();
+  bindInputAccessDialog();
   bindProfileDialog();
   bindChangelogDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
@@ -347,6 +349,7 @@ function render() {
     if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
   }
   if (settingsOpen) { bindSettings(); if (keepScroll) document.querySelector(".settings-content").scrollTop = keepScroll; }
+  if (view === "home") void checkInputAccess();
 }
 
 function homeMarkup() {
@@ -380,6 +383,42 @@ function bindReturnDialog() {
     if (seat) enterRoom("join", seat.code); else enterRoom("random");
   });
   document.querySelector("#return-random")?.addEventListener("click", () => { returnDialogOpen = false; render(); enterRoom("random"); });
+}
+
+// macOS 입력 모니터링 권한이 없으면 전역 입력 감지가 마우스와 보조 키만 받는다.
+// 실행할 때마다 메인 화면에서 다른 팝업이 없을 때 한 번 확인한다. ("ask" -> "restart")
+let inputAccessChecked = false;
+let inputAccessDialog = null;
+
+async function checkInputAccess() {
+  if (inputAccessChecked || changelogDialog || returnDialogOpen || settingsOpen) return;
+  inputAccessChecked = true;
+  let granted = true;
+  try { granted = await invoke("input_access"); } catch (error) { console.warn(error); }
+  if (granted) return;
+  diagnosticLog("input access: macOS Input Monitoring not granted; showing popup");
+  inputAccessDialog = "ask";
+  if (view === "home") render();
+}
+
+function inputAccessMarkup() {
+  const message = inputAccessDialog === "ask"
+    ? "키보드 입력 소리를 내려면\n입력 모니터링 권한이 필요합니다.\n시스템 설정에서 Cloudroom을 허용해 주세요."
+    : "Cloudroom을 허용한 뒤 앱을 다시 시작해야 적용됩니다.\n이미 켜져 있다면 목록에서 Cloudroom을\n지우고(−) 다시 추가해 주세요.";
+  const confirm = inputAccessDialog === "ask" ? "설정 열기" : "다시 시작";
+  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="input-access-confirm">${confirm}</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
+}
+
+function bindInputAccessDialog() {
+  document.querySelector("#input-access-confirm")?.addEventListener("click", () => {
+    if (inputAccessDialog === "ask") {
+      inputAccessDialog = "restart"; render();
+      void invoke("request_input_access").catch(error => { diagnosticLog(`input access: failed to open settings: ${error}`); showToast("시스템 설정을 열지 못했어요."); });
+      return;
+    }
+    void invoke("restart_app").catch(error => console.error(error));
+  });
+  document.querySelector("#input-access-later")?.addEventListener("click", () => { inputAccessDialog = null; render(); });
 }
 
 function promptMarkup() {

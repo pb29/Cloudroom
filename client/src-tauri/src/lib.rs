@@ -733,6 +733,38 @@ async fn apply_update(app: tauri::AppHandle, info: updater::UpdateInfo) -> Resul
     Ok(())
 }
 
+// macOS Input Monitoring: without it the global hook only hears mouse and modifier keys.
+#[tauri::command]
+fn input_access() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos_input::has_input_access();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+#[tauri::command]
+fn request_input_access() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let granted = macos_input::request_input_access();
+        diagnostic_log(format!("macOS Input Monitoring requested; granted={granted}"));
+        // After the first answer macOS stops prompting, so always open the pane as well.
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// The event tap only picks up a new Input Monitoring grant after the process restarts.
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    diagnostic_log("restarting application");
+    app.restart();
+}
+
 #[tauri::command]
 fn set_minimize_to_tray(enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
@@ -816,7 +848,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
         .setup(|app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

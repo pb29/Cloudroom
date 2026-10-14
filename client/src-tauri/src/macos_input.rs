@@ -17,6 +17,8 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: CFTypeRef, enable: bool);
     fn CGEventGetIntegerValueField(event: CFTypeRef, field: u32) -> i64;
     fn CGEventGetFlags(event: CFTypeRef) -> u64;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -63,6 +65,18 @@ const FLAG_RIGHT_CONTROL: u64 = 0x0000_2000;
 const FLAG_FUNCTION: u64 = 0x0080_0000;
 
 const CAPS_LOCK_KEYCODE: i64 = 57;
+
+// Without Input Monitoring the tap is still created and still sees mouse and modifier
+// (flags-changed) events; macOS only drops key down/up. Nothing fails, so check explicitly.
+pub fn has_input_access() -> bool {
+    unsafe { CGPreflightListenEventAccess() }
+}
+
+// Shows the system prompt the first time and adds the app to the Input Monitoring list.
+// Once the user has answered, macOS no longer prompts and this only reports the state.
+pub fn request_input_access() -> bool {
+    unsafe { CGRequestListenEventAccess() }
+}
 
 struct TapContext {
     tap: CFTypeRef,

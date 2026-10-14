@@ -387,6 +387,8 @@ pub fn start(_app: AppHandle) {
 #[cfg(not(windows))]
 pub fn start(app: AppHandle) {
     crate::diagnostic_log("input hook thread starting");
+    #[cfg(target_os = "macos")]
+    crate::diagnostic_log(format!("macOS Input Monitoring access: {}", crate::macos_input::has_input_access()));
     let (output_tx, output_rx) = mpsc::channel::<HookOutput>();
     let dispatch_app = app.clone();
     if let Err(error) = std::thread::Builder::new()
