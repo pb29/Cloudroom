@@ -384,12 +384,74 @@ fn open_external_url(url: String) -> Result<(), String> {
     command.arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+// reqwest 오류의 Display는 원인(DNS·TLS·프록시 등)을 숨기므로 source 체인을 모두 이어 붙인다.
+fn describe_request_error(error: &reqwest::Error) -> String {
+    let kind = if error.is_timeout() { "timeout" } else if error.is_connect() { "connect" } else if error.is_request() { "request" } else if error.is_decode() { "decode" } else { "other" };
+    let mut text = format!("[{kind}] {error}");
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push_str(&format!(" <- {cause}"));
+        source = cause.source();
+    }
+    text
+}
+
+// 헬스 체크가 실패하기 시작하면 DNS와 TCP 연결을 따로 시험해 어느 단계에서 막히는지 남긴다.
+async fn log_network_probe(url: &reqwest::Url) {
+    let Some(host) = url.host_str() else { return; };
+    let port = url.port_or_known_default().unwrap_or(443);
+    let started = std::time::Instant::now();
+    let lookup = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((host, port))).await;
+    let addresses: Vec<std::net::SocketAddr> = match lookup {
+        Ok(Ok(addresses)) => addresses.collect(),
+        Ok(Err(error)) => { diagnostic_log(format!("network: dns lookup failed for {host}: {error} ({}ms)", started.elapsed().as_millis())); return; }
+        Err(_) => { diagnostic_log(format!("network: dns lookup timed out for {host} ({}ms)", started.elapsed().as_millis())); return; }
+    };
+    diagnostic_log(format!("network: dns {host} -> {addresses:?} ({}ms)", started.elapsed().as_millis()));
+    for address in addresses.iter().take(4) {
+        let started = std::time::Instant::now();
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::TcpStream::connect(address)).await {
+            Ok(Ok(_)) => "ok".to_owned(),
+            Ok(Err(error)) => format!("failed: {error}"),
+            Err(_) => "timed out".to_owned(),
+        };
+        diagnostic_log(format!("network: tcp connect {address} {result} ({}ms)", started.elapsed().as_millis()));
+    }
+    let proxies: Vec<String> = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"].iter()
+        .filter_map(|key| std::env::var(key).ok().map(|value| format!("{key}={value}"))).collect();
+    if !proxies.is_empty() { diagnostic_log(format!("network: proxy env {}", proxies.join(" "))); }
+}
+
+static PING_FAILING: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 async fn ping_server(server_url: String) -> bool {
-    let Ok(base) = updater::base_url(&server_url) else { return false; };
-    let Ok(url) = base.join("health") else { return false; };
-    let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() else { return false; };
-    client.get(url).send().await.is_ok_and(|response| response.status().is_success())
+    let url = match updater::base_url(&server_url).and_then(|base| base.join("health").map_err(|e| e.to_string())) {
+        Ok(url) => url,
+        Err(error) => { diagnostic_log(format!("network: invalid server url {server_url:?}: {error}")); return false; }
+    };
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() {
+        Ok(client) => client,
+        Err(error) => { diagnostic_log(format!("network: http client build failed: {}", describe_request_error(&error))); return false; }
+    };
+    let started = std::time::Instant::now();
+    let failure = match client.get(url.clone()).send().await {
+        Ok(response) if response.status().is_success() => None,
+        Ok(response) => Some(format!("http {}", response.status())),
+        Err(error) => Some(describe_request_error(&error)),
+    };
+    let elapsed = started.elapsed().as_millis();
+    match failure {
+        None => {
+            if PING_FAILING.swap(false, Ordering::Relaxed) { diagnostic_log(format!("network: health check recovered ({elapsed}ms)")); }
+            true
+        }
+        Some(reason) => {
+            diagnostic_log(format!("network: health check {url} failed after {elapsed}ms: {reason}"));
+            if !PING_FAILING.swap(true, Ordering::Relaxed) { log_network_probe(&url).await; }
+            false
+        }
+    }
 }
 
 #[tauri::command]
@@ -453,7 +515,10 @@ async fn api_request(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = request.send().await.map_err(|error| {
+        diagnostic_log(format!("network: api {path} failed: {}", describe_request_error(&error)));
+        error.to_string()
+    })?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND && path == "api/client-version" {
         return Ok(serde_json::Value::Null);
