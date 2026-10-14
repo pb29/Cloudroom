@@ -917,8 +917,15 @@ pub fn run() {
             tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true) => sync_memory_level(window),
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("Cloudroom을 시작하지 못했습니다.");
+        .build(tauri::generate_context!())
+        .expect("Cloudroom을 시작하지 못했습니다.")
+        .run(|_app, _event| {
+            // macOS에서 트레이로 숨긴 뒤 Dock 아이콘을 누르면 Reopen이 온다. 숨겨진 창을 다시 보인다.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_main_window(_app);
+            }
+        });
 }
 
 #[cfg(test)]
