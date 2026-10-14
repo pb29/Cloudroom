@@ -6,6 +6,8 @@ use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::A
 
 pub mod protocol;
 mod input;
+#[cfg(target_os = "macos")]
+mod macos_input;
 mod updater;
 mod mixer;
 mod audio;
