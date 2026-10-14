@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { updateManifest } from "./release-manifest.mjs";
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outFlag = process.argv.indexOf("--out");
@@ -34,7 +35,7 @@ const name = "Cloudroom64Setup.exe";
 const target = join(outDir, name);
 copyFileSync(setup, target);
 const sha256 = createHash("sha256").update(readFileSync(target)).digest("hex");
-writeFileSync(join(outDir, "client-version.json"), `${JSON.stringify({ version, sha256, url: `downloads/${name}` }, null, 2)}\n`);
+await updateManifest(outDir, "windows", { version, sha256, url: `downloads/${name}` });
 
 console.log(`version : ${version}`);
 console.log(`setup   : ${name}`);

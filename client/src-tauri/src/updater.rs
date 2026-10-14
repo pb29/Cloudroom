@@ -10,10 +10,28 @@ pub struct UpdateInfo {
 }
 
 #[derive(Deserialize)]
-struct RemoteVersion {
+struct RemoteAsset {
     version: String,
     sha256: String,
     url: String,
+}
+
+// 최상위 version/sha256/url은 Windows용이다. 이미 배포된 Windows 클라이언트가 이 필드를 읽으므로 형식을 유지한다.
+#[derive(Deserialize)]
+struct RemoteVersion {
+    version: Option<String>,
+    sha256: Option<String>,
+    url: Option<String>,
+    macos: Option<RemoteAsset>,
+}
+
+impl RemoteVersion {
+    fn for_this_platform(self) -> Option<RemoteAsset> {
+        if cfg!(target_os = "macos") {
+            return self.macos;
+        }
+        Some(RemoteAsset { version: self.version?, sha256: self.sha256?, url: self.url? })
+    }
 }
 
 pub fn base_url(server_url: &str) -> Result<reqwest::Url, String> {
@@ -81,6 +99,9 @@ pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>
         return Err(format!("http_{}", response.status().as_u16()));
     }
     let remote: RemoteVersion = response.json().await.map_err(|e| e.to_string())?;
+    let Some(remote) = remote.for_this_platform() else {
+        return Ok(None);
+    };
     if !valid_sha256(&remote.sha256) {
         return Err("invalid_sha256".into());
     }
@@ -137,6 +158,15 @@ fn staging_directory() -> PathBuf {
     std::env::temp_dir().join("Cloudroom-update")
 }
 
+#[cfg(not(target_os = "macos"))]
+const PACKAGE_SUFFIX: &str = ".exe";
+#[cfg(not(target_os = "macos"))]
+const PACKAGE_FALLBACK: &str = "Cloudroom-setup.exe";
+#[cfg(target_os = "macos")]
+const PACKAGE_SUFFIX: &str = ".tar.gz";
+#[cfg(target_os = "macos")]
+const PACKAGE_FALLBACK: &str = "Cloudroom-update.tar.gz";
+
 pub fn staging_path(url: &str) -> Result<PathBuf, String> {
     let directory = staging_directory();
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -144,17 +174,72 @@ pub fn staging_path(url: &str) -> Result<PathBuf, String> {
         .ok()
         .and_then(|parsed| parsed.path_segments().and_then(|mut segments| segments.next_back().map(str::to_owned)))
         .map(|segment| segment.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect::<String>())
-        .filter(|segment| segment.to_ascii_lowercase().ends_with(".exe"))
-        .unwrap_or_else(|| "Cloudroom-setup.exe".to_owned());
+        .filter(|segment| segment.to_ascii_lowercase().ends_with(PACKAGE_SUFFIX))
+        .unwrap_or_else(|| PACKAGE_FALLBACK.to_owned());
     Ok(directory.join(name))
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn run_installer(installer: &Path) -> Result<(), String> {
     std::process::Command::new(installer)
         .args(["/P", "/UPDATE", "/R"])
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("installer_failed: {e}"))
+}
+
+// macOS: 받은 .app.tar.gz를 풀어 실행 중인 .app 번들과 바꾸고, 이 프로세스가 끝나면 새 앱을 연다.
+// 번들 폴더에 쓸 권한이 없으면(/Applications에 일반 사용자 계정 등) 관리자 암호를 물어 다시 시도한다.
+#[cfg(target_os = "macos")]
+pub fn run_installer(archive: &Path) -> Result<(), String> {
+    use std::process::Command;
+
+    let bundle = current_bundle()?;
+    let unpacked = staging_directory().join("unpacked");
+    let _ = fs::remove_dir_all(&unpacked);
+    fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+    let extracted = Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&unpacked).status().map_err(|e| format!("extract_failed: {e}"))?;
+    if !extracted.success() {
+        return Err("extract_failed".into());
+    }
+    let fresh = fs::read_dir(&unpacked)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "app") && path.join("Contents").join("MacOS").is_dir())
+        .ok_or("invalid_archive")?;
+    let _ = Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(&fresh).status();
+
+    let old = bundle.with_extension("app.old");
+    let (app, old, new) = (shell_quote(&bundle), shell_quote(&old), shell_quote(&fresh));
+    let swap = format!("rm -rf {old} && mv {app} {old} && if mv {new} {app}; then rm -rf {old}; else mv {old} {app}; exit 1; fi");
+    let swapped = Command::new("/bin/sh").arg("-c").arg(&swap).status().is_ok_and(|status| status.success());
+    if !swapped {
+        let script = format!("do shell script \"{}\" with administrator privileges", swap.replace('\\', "\\\\").replace('"', "\\\""));
+        let elevated = Command::new("/usr/bin/osascript").arg("-e").arg(script).status().map_err(|e| format!("install_failed: {e}"))?;
+        if !elevated.success() {
+            return Err("install_failed".into());
+        }
+    }
+
+    let relaunch = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; open {app}", std::process::id());
+    Command::new("/bin/sh").arg("-c").arg(relaunch).spawn().map(|_| ()).map_err(|e| format!("relaunch_failed: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn current_bundle() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = exe.ancestors().nth(3).filter(|path| path.extension().is_some_and(|ext| ext == "app")).ok_or("not_an_app_bundle")?;
+    // 격리된 채로 실행하면 macOS가 앱을 읽기 전용 임시 위치(App Translocation)에서 연다. 거기서는 교체할 수 없다.
+    if bundle.to_string_lossy().contains("/AppTranslocation/") || bundle.starts_with("/Volumes") {
+        return Err("Cloudroom을 응용 프로그램 폴더로 옮긴 뒤 다시 실행해 주세요.".into());
+    }
+    Ok(bundle.to_path_buf())
+}
+
+#[cfg(target_os = "macos")]
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
 pub fn startup_housekeeping() {
@@ -176,11 +261,30 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn staging_name_comes_from_url() {
         let path = staging_path("https://example.com/downloads/Cloudroom_0.0.4_x64-setup.exe").unwrap();
         assert_eq!(path.file_name().unwrap(), "Cloudroom_0.0.4_x64-setup.exe");
         let fallback = staging_path("https://example.com/downloads/payload").unwrap();
         assert_eq!(fallback.file_name().unwrap(), "Cloudroom-setup.exe");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn staging_name_comes_from_url() {
+        let path = staging_path("https://example.com/downloads/Cloudroom.app.tar.gz").unwrap();
+        assert_eq!(path.file_name().unwrap(), "Cloudroom.app.tar.gz");
+        let fallback = staging_path("https://example.com/downloads/Cloudroom64Setup.exe").unwrap();
+        assert_eq!(fallback.file_name().unwrap(), "Cloudroom-update.tar.gz");
+    }
+
+    #[test]
+    fn picks_platform_entry() {
+        let both: RemoteVersion = serde_json::from_str(r#"{"version":"0.2.0","sha256":"a","url":"downloads/Cloudroom64Setup.exe","macos":{"version":"0.2.1","sha256":"b","url":"downloads/Cloudroom.app.tar.gz"}}"#).unwrap();
+        let picked = both.for_this_platform().unwrap();
+        assert_eq!(picked.version, if cfg!(target_os = "macos") { "0.2.1" } else { "0.2.0" });
+        let windows_only: RemoteVersion = serde_json::from_str(r#"{"version":"0.2.0","sha256":"a","url":"downloads/Cloudroom64Setup.exe"}"#).unwrap();
+        assert_eq!(windows_only.for_this_platform().is_none(), cfg!(target_os = "macos"));
     }
 
     #[tokio::test]
@@ -198,7 +302,7 @@ mod tests {
                 let n = stream.read(&mut buffer).unwrap();
                 let request = String::from_utf8_lossy(&buffer[..n]).to_string();
                 if request.starts_with("GET /api/version") {
-                    let json = format!("{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/setup.exe\"}}");
+                    let json = format!("{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/setup.exe\",\"macos\":{{\"version\":\"9.0.0\",\"sha256\":\"{expected}\",\"url\":\"downloads/Cloudroom.app.tar.gz\"}}}}");
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
                 } else {
                     let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len());
