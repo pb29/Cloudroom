@@ -9,6 +9,11 @@ use tauri::{AppHandle, Emitter};
 use std::sync::mpsc;
 #[cfg(windows)]
 use std::sync::OnceLock;
+// rdev's macOS listener calls main-thread-only keyboard layout APIs off the main thread and aborts.
+#[cfg(target_os = "macos")]
+use crate::macos_input::listen;
+#[cfg(all(not(windows), not(target_os = "macos")))]
+use rdev::listen;
 
 #[cfg(windows)]
 struct PenDeviceState {
@@ -411,7 +416,7 @@ pub fn start(app: AppHandle) {
             let mut callback_started = false;
             let mut last_logged = HashMap::<String, Instant>::new();
             let mut mouse_presses = HashSet::<String>::new();
-            let result = rdev::listen(move |event| {
+            let result = listen(move |event: rdev::Event| {
                 let interesting_event = matches!(&event.event_type,
                     EventType::KeyPress(_) | EventType::KeyRelease(_) |
                     EventType::ButtonPress(_) | EventType::ButtonRelease(_) | EventType::Wheel { .. });

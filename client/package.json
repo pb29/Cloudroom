@@ -11,7 +11,8 @@
     "build:watch": "vite build --watch --emptyOutDir false",
     "tauri": "tauri",
     "dev:live": "tauri dev --config src-tauri/tauri.live.conf.json",
-    "release": "tauri build && node scripts/make-version.mjs"
+    "release": "tauri build && node scripts/make-version.mjs",
+    "release:mac": "tauri build --bundles app,dmg && node scripts/make-mac-release.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2"

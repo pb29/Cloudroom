@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "../assets/cloudroom-macos.icns",
+      "../assets/cloudroom-icon-macos.png"
+    ],
+    "macOS": {
+      "signingIdentity": "-"
+    }
+  }
+}
