@@ -148,6 +148,14 @@ struct Preferences {
     log_enabled: bool,
     input_log_enabled: bool,
     muted_users: Vec<String>,
+    room_ticket: Option<RoomTicket>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomTicket {
+    code: String,
+    token: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -172,7 +180,7 @@ impl Default for Preferences {
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
             listen_self: false, minimize_to_tray: true, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             seat_returns: Vec::new(), channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
-            muted_users: Vec::new(),
+            muted_users: Vec::new(), room_ticket: None,
         }
     }
 }
@@ -468,6 +476,7 @@ async fn connect_session(
     random: Option<bool>,
     emoji: Option<String>,
     resume_key: Option<String>,
+    ticket: Option<String>,
     connection_id: u64,
 ) -> Result<Vec<String>, String> {
     let generation = {
@@ -506,7 +515,7 @@ async fn connect_session(
     let (mut writer, mut reader) = stream.split();
     let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string();
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random"}) } else if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
+    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random"}) } else if create { serde_json::json!({"t":"create"}) } else { serde_json::json!({"t":"join", "code":code}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     // Return the joined response and its new return key together. The UI must not
     // allow leaving before the key that owns the newly occupied seat is known.

@@ -101,7 +101,7 @@ const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
   minimizeToTray: true, lastSeenVersion: null, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
-  seatReturns: [], windowWidth: 951, windowHeight: 692,
+  seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
@@ -181,7 +181,10 @@ let noticeAnchor = null; // 홈 화면에서 알림을 띄울 버튼: "find" | "
 let noticeTimer;
 let lastLocalInput = Date.now();
 let sleeping = false;
-let offlineRemaining = 30;
+// 서버 연결이 끊기면 현재 화면 위에 닫을 수 없는 팝업을 띄운다. 구름 안에서 끊겼다면 reconnecting도 켜진다.
+let offline = false;
+let reconnecting = false;
+let offlineRemaining = 0;
 let offlineBusy = false;
 const IDLE_CHOICES = [[15, "15분"], [30, "30분"], [60, "1시간"]];
 const sleepAfterMs = () => (IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30) * 60 * 1000;
@@ -300,12 +303,13 @@ function render() {
   const app = document.querySelector("#app");
   app.innerHTML = `<div id="stage" style="--scale:1">
     <div class="sky-holder"></div>
-    ${view === "prompt" ? promptMarkup() : view === "home" ? homeMarkup() : view === "offline" ? offlineMarkup() : sessionMarkup()}
+    ${view === "prompt" ? promptMarkup() : view === "home" ? homeMarkup() : sessionMarkup()}
     ${settingsOpen ? settingsMarkup() : ""}
   </div>
   ${updatePopupMarkup()}
   ${view === "session" && !settingsOpen ? sessionControlsMarkup() : ""}
-  ${view === "prompt" || view === "offline" ? "" : `<button class="droplet" id="options" aria-label="${settingsOpen ? "닫기" : "설정"}"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : '<span class="tip">설정</span>'}</button>`}
+  ${offline && !settingsOpen ? offlineMarkup() : ""}
+  ${view === "prompt" ? "" : `<button class="droplet" id="options" aria-label="${settingsOpen ? "닫기" : "설정"}"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : '<span class="tip">설정</span>'}</button>`}
   ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">소리에서 변경한 값을 초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
@@ -347,12 +351,10 @@ function homeMarkup() {
     <button class="search-button${latestReturnSeat(settings) ? " returning" : ""}" id="find-room" aria-label="공개된 구름 찾기"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="19" cy="19" r="11"/><path d="M27.5 27.5 37 37"/></svg><span class="tip">공개된 구름 찾기</span></button>`;
 }
 
+// 설정 물방울만 이 팝업 위에 놓여 누를 수 있다. (style.css의 .offline-backdrop ~ .droplet)
 function offlineMarkup() {
-  return `<svg class="offline-cloud" viewBox="0 0 951 692" aria-hidden="true"><defs><linearGradient id="offline-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--cloud-top)"/><stop offset="1" style="stop-color:var(--cloud-bottom)"/></linearGradient><filter id="offline-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#4f7b99" flood-opacity=".12"/></filter></defs><rect class="sky-rect" width="951" height="692"/><path d="${cloudPath}" transform="translate(120.8 117.8) scale(1.4)" fill="url(#offline-fill)" filter="url(#offline-shadow)"/></svg>
-    <div class="offline-message" role="status" id="offline-text">${offlineText()}</div>`;
+  return `<div class="modal-backdrop offline-backdrop"><section class="modal-card" role="alertdialog" aria-modal="true" aria-live="polite"><p>서버와 연결이 끊겼습니다.\n재연결 시도 중</p></section></div>`;
 }
-
-function offlineText() { return `서버에 연결할 수 없습니다.\n연결 재시도 중 (${offlineRemaining}초)`; }
 
 function returnDialogMarkup() {
   return `<div class="modal-backdrop" id="return-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="return-title"><p id="return-title">이전에 참가했던 구름으로 돌아갈까요?</p><div><button class="modal-confirm" id="return-confirm">돌아가기</button><button class="modal-cancel" id="return-random">무작위 참가</button></div></section></div>`;
@@ -444,7 +446,7 @@ async function callApi(method, path, body = null, token = settings.token) {
   try { return await invoke("api_request", { serverUrl: settings.serverUrl, method, path, token, body }); }
   catch (error) {
     if (isNetworkError(error)) diagnosticLog(`api: network error on ${method} ${path}: ${String(error?.message || error)}`);
-    if (isNetworkError(error) && view !== "offline") setTimeout(() => { if (view !== "offline" && view !== "session") showOffline(); }, 60);
+    if (isNetworkError(error) && !offline) setTimeout(() => { if (!offline && view !== "session") showOffline(); }, 60);
     throw error;
   }
 }
@@ -1580,6 +1582,8 @@ async function connectSession() {
       keySound: settings.keyboardSound, mouseSound: settings.mouseSound, penSound: settings.tabletSound,
       create: sessionIntent === "create", code: isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
       resumeKey: isResumeIntent() ? settings.resumeKey : null,
+      // 서버가 다시 켜져 방이 사라졌으면 서버가 이 입장권을 검증해 방과 자리를 다시 만든다.
+      ticket: sessionIntent === "resume" && settings.roomTicket?.code === settings.resumeCode ? settings.roomTicket.token : null,
     });
     if (attemptId === sessionAttemptId) {
       sessionAttempting = false; sessionConnected = true;
@@ -1608,6 +1612,8 @@ async function connectSession() {
     console.error("Cloudroom WebSocket 연결 오류", error);
     const reason = String(error?.message || error);
     diagnosticLog(`session: connect failed (intent=${sessionIntent}): ${reason}`);
+    if (reconnecting && !reason.includes("websocket_http_401")) { showOffline(); return; }
+    if (reconnecting) { reconnectFailed("로그인 인증이 만료되어 구름에 다시 연결할 수 없습니다."); return; }
     if (!reason.includes("websocket_http_") && !(await serverReachable())) { showOffline(); return; }
     notify(reason.includes("websocket_http_401") ? "로그인 인증이 만료되어 구름에 연결할 수 없습니다." : `서버에 연결하지 못했습니다. (${reason})`);
   }
@@ -1620,7 +1626,10 @@ function handleSessionMessage(raw) {
     clearTimeout(roomAckTimer);
     sessionMuted.clear();
     diagnosticLog(`session: joined room=${message.code} slot=${message.me} host=${message.host} members=${(message.members || []).length} intent=${sessionIntent}`);
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; restoreChat(roomCode); chatDialogOpen = false; chatDraft = ""; roomHost = message.host ?? -1; optionsOpen = false;
+    const draft = reconnecting && roomCode === message.code ? chatDraft : "";
+    if (reconnecting) diagnosticLog("session: reconnected after connection loss");
+    clearOffline();
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; restoreChat(roomCode); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
     lastLocalInput = Date.now(); sleeping = false;
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
@@ -1633,6 +1642,9 @@ function handleSessionMessage(raw) {
     sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
     syncSeats();
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
+  }
+  else if (message.t === "ticket") {
+    if (sessionJoined && message.code === roomCode && typeof message.ticket === "string") { settings.roomTicket = { code: message.code, token: message.ticket }; schedulePersist(); }
   }
   else if (message.t === "chat") receiveChat(message);
   else if (message.t === "chat_blocked") {
@@ -1653,6 +1665,7 @@ function handleSessionMessage(raw) {
     }
     const resuming = sessionIntent === "resume";
     if (resuming && message.error === "not_found") { forgetSeat(settings, settings.resumeCode); clearResume(); }
+    if (reconnecting) { reconnectFailed("구름이 닫혀 다시 연결하지 못했어요."); return; }
     const messageText = ({ not_found: "구름을 찾지 못했습니다.", room_full: "구름이 가득 찼습니다.", already_in_room: "이미 구름에 참가 중입니다.", server_full: "서버가 가득 찼습니다.", no_public_rooms: "공개된 구름을 찾을 수 없어요." })[message.error] || "참가하지 못했습니다.";
     leaveSession();
     if (!resuming) notify(messageText);
@@ -1660,9 +1673,24 @@ function handleSessionMessage(raw) {
 }
 
 function clearResume() {
-  if (!settings.resumeCode && !settings.resumeKey && !settings.leftAt) return;
-  settings.resumeCode = null; settings.resumeKey = null; settings.leftAt = null;
+  if (!settings.resumeCode && !settings.resumeKey && !settings.leftAt && !settings.roomTicket) return;
+  settings.resumeCode = null; settings.resumeKey = null; settings.leftAt = null; settings.roomTicket = null;
   void persist();
+}
+
+// 입장권은 1분마다, 멤버가 바뀔 때마다 오므로 저장을 조금 모아서 한다.
+let persistTimer;
+function schedulePersist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => void persist(), 1000);
+}
+
+// 구름에 다시 연결하지 못하면 연결 끊김 팝업을 닫고 홈으로 돌아간다.
+function reconnectFailed(message) {
+  diagnosticLog(`session: reconnect failed: ${message}`);
+  clearOffline();
+  leaveSession();
+  showToast(message);
 }
 
 // "나가기"로 나간 뒤에도 서버가 자리를 오프라인으로 유지하는 시간(서버 LEAVE_GRACE와 같게 맞춘다).
@@ -1768,9 +1796,16 @@ function handleSessionClosed(reason) {
   const wasJoined = sessionJoined;
   if (wasJoined && settings.resumeKey) { rememberSeat(settings, roomCode, settings.resumeKey, roomPublic, false); void persist(); }
   if (wasJoined) stashChat();
+  if (reconnecting && !wasJoined) { sessionAttempting = false; sessionAttemptId++; sessionConnected = false; showOffline(); return; }
+  if (wasJoined && settings.resumeKey) {
+    // 화면은 그대로 두고(멤버·채팅 유지) 연결 끊김 팝업을 띄운 채 같은 자리로 다시 연결한다.
+    clearSpeaking(); closeMemberMenu();
+    sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false;
+    profileData = null; leaveDialogOpen = false; chatDialogOpen = false; optionsOpen = false;
+    reconnecting = true; showOffline(); return;
+  }
   sessionMuted.clear();
   sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
-  if (wasJoined && settings.resumeKey) { view = "home"; showOffline(); return; }
   if (view === "session") { view = "home"; render(); }
   if (wasJoined) showToast("서버 연결이 종료되었습니다.");
   else notify(`구름 서버 연결 실패: ${String(reason || "연결이 종료되었습니다.")}`);
@@ -1784,8 +1819,9 @@ function leaveSession(keepSeat = false) {
     void persist();
   }
   // 정상적으로 나가면 서버가 3분 동안 자리를 오프라인으로 남겨 두므로, 그 안에 같은 코드로 들어오면 같은 자리로 돌아온다.
-  if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); void persist(); }
+  if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); settings.roomTicket = null; void persist(); }
   else clearResume();
+  if (reconnecting) clearOffline();
   profileData = null; sleeping = false; sessionMuted.clear();
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
@@ -2359,46 +2395,60 @@ async function serverReachable() {
   catch (error) { return false; }
 }
 
-function offlineRetrySeconds() { return settings.resumeKey ? 5 : 30; }
+// 구름 안에서 끊겼다면 더 자주 다시 시도한다.
+function offlineRetrySeconds() { return reconnecting ? 3 : 5; }
 
 let pingFailures = 0;
 setInterval(async () => {
-  if (view === "offline" || view === "session" || sessionAttempting || offlineBusy) { pingFailures = 0; return; }
+  if (offline || view === "session" || sessionAttempting || offlineBusy) { pingFailures = 0; return; }
   if (!settings.serverUrl) return;
   if (await serverReachable()) { pingFailures = 0; return; }
   pingFailures += 1;
   diagnosticLog(`offline: server health check failed (${pingFailures})`);
-  if (pingFailures >= 2 && view !== "offline" && view !== "session") { pingFailures = 0; showOffline(); }
+  if (pingFailures >= 2 && !offline && view !== "session") { pingFailures = 0; showOffline(); }
 }, 10000);
 
+function clearOffline() {
+  const wasShown = offline;
+  offline = false; reconnecting = false;
+  clearInterval(offlineTimer); offlineTimer = null;
+  if (wasShown) document.querySelector(".offline-backdrop")?.remove();
+}
+
+// 현재 화면 위에 닫을 수 없는 연결 끊김 팝업을 띄우고, 서버에 다시 연결될 때까지 재시도한다.
+// 구름 안에서 끊겼다면 같은 구름(서버가 다시 켜졌다면 입장권으로 다시 만든 구름)에 들어간 뒤에야 팝업이 닫힌다.
 function showOffline() {
-  diagnosticLog(`offline: showing connection lost screen (previous view=${view})`);
-  settingsOpen = false;
-  view = "offline";
+  const wasShown = offline;
+  offline = true;
   offlineRemaining = offlineRetrySeconds();
-  render();
-  clearInterval(offlineTimer);
+  if (!wasShown) {
+    diagnosticLog(`offline: showing connection lost popup (view=${view}, reconnecting=${reconnecting})`);
+    closeMemberMenu();
+    render();
+  }
+  if (offlineTimer) return;
   offlineTimer = setInterval(async () => {
-    if (view !== "offline") { clearInterval(offlineTimer); offlineTimer = null; return; }
-    if (offlineBusy) return;
+    if (!offline) { clearInterval(offlineTimer); offlineTimer = null; return; }
+    if (offlineBusy || sessionAttempting) return;
     offlineRemaining = Math.max(0, offlineRemaining - 1);
-    const text = document.querySelector("#offline-text");
-    if (text) text.textContent = offlineText();
     if (offlineRemaining > 0) return;
     offlineBusy = true;
-    let reachable = false;
-    try { reachable = await serverReachable(); } catch { reachable = false; }
-    offlineBusy = false;
-    if (reachable) {
-      diagnosticLog("offline: server reachable again; restarting flow");
-      clearInterval(offlineTimer);
-      offlineTimer = null;
-      await startFlow();
-    } else {
+    try {
+      const reachable = await serverReachable().catch(() => false);
+      if (!offline) return;
       offlineRemaining = offlineRetrySeconds();
-      const label = document.querySelector("#offline-text");
-      if (label) label.textContent = offlineText();
-    }
+      if (!reachable) return;
+      if (reconnecting) {
+        diagnosticLog("offline: server reachable again; resuming the cloud");
+        sessionIntent = "resume";
+        await connectSession();
+      } else {
+        diagnosticLog("offline: server reachable again; restarting flow");
+        clearOffline();
+        render();
+        await startFlow();
+      }
+    } finally { offlineBusy = false; }
   }, 1000);
 }
 

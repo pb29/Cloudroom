@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+hmac = "0.12"
 futures-util = "0.3"
 pbkdf2 = "0.12"
 rand = "0.8"

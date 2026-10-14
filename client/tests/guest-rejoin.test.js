@@ -39,7 +39,9 @@ function client(serverUrl, saved) {
     stashChat: noop, restoreChat: noop, playNotification: noop, clearSpeaking: noop, closeMemberMenu: noop,
     logMemberChanges: noop, announceEntries: noop, updateSessionView: () => true, receiveSoundEvents: noop,
     showOffline: noop, showToast: noop,
+    offline: false, reconnecting: false, persistTimer: null,
   });
+  context.clearOffline = () => { context.offline = false; context.reconnecting = false; };
   let active;
   const peers = [];
   const calls = [];
@@ -66,7 +68,7 @@ function client(serverUrl, saved) {
     socket.addEventListener("close", () => context.dispatchSessionEvent("closed", { connectionId: args.connectionId, reason: "closed" }));
     await until(() => socket.readyState === WebSocket.OPEN, "WebSocket did not open");
     socket.send(JSON.stringify({ t: "sounds", key: "plastic", mouse: "plastic", pen: "paper", emoji: "1f4a7" }));
-    socket.send(JSON.stringify(args.resumeKey ? { t: "resume", code: args.code, key: args.resumeKey } :
+    socket.send(JSON.stringify(args.resumeKey ? { t: "resume", code: args.code, key: args.resumeKey, ticket: args.ticket } :
       args.random ? { t: "join_random" } : args.create ? { t: "create" } : { t: "join", code: args.code }));
     await until(() => queue.some(text => ["resume", "error"].includes(JSON.parse(text).t)), "No joined/resume response");
     peer.initial = false;
@@ -87,23 +89,31 @@ function client(serverUrl, saved) {
   };
 }
 
+async function startServer(port, data) {
+  const server = spawn(executable, [], { windowsHide: true, env: { ...process.env, PORT: String(port), CLOUDROOM_DATA: data, CLOUDROOM_TRUST_PROXY: "0" }, stdio: ["ignore", "ignore", "pipe"] });
+  let ready = false;
+  server.stderr.on("data", chunk => { if (chunk.toString().includes("listening")) ready = true; });
+  await until(() => ready);
+  return server;
+}
+async function stopServer(server) {
+  server.kill();
+  await until(() => server.exitCode !== null || server.signalCode !== null);
+}
+
 test("guest seat recovery against the unmodified local server", { skip: !existsSync(executable), timeout: 30000 }, async t => {
   const reservation = net.createServer();
   await new Promise(resolve => reservation.listen(0, "127.0.0.1", resolve));
   const port = reservation.address().port;
   await new Promise(resolve => reservation.close(resolve));
   const data = mkdtempSync(join(tmpdir(), "cloudroom-guest-test-"));
-  const server = spawn(executable, [], { windowsHide: true, env: { ...process.env, PORT: String(port), CLOUDROOM_DATA: data, CLOUDROOM_TRUST_PROXY: "0" }, stdio: ["ignore", "ignore", "pipe"] });
-  let ready = false;
-  server.stderr.on("data", chunk => { if (chunk.toString().includes("listening")) ready = true; });
+  let server = await startServer(port, data);
   const clients = [];
   t.after(async () => {
     for (const c of clients) c.close();
-    server.kill();
-    await until(() => server.exitCode !== null || server.signalCode !== null);
+    await stopServer(server);
     rmSync(data, { recursive: true, force: true });
   });
-  await until(() => ready);
   const url = `http://127.0.0.1:${port}/`;
   const guest = client(url); clients.push(guest);
 
@@ -191,5 +201,42 @@ test("guest seat recovery against the unmodified local server", { skip: !existsS
     guest.context.invoke = transport;
     await guest.enter("join", code);
     assert.equal(guest.context.sessionMembers.length, 1);
+  });
+
+  await t.test("after a server restart, client tickets recreate the room with its settings and host", async () => {
+    await guest.leave();
+    const host = client(url); clients.push(host);
+    const other = client(url); clients.push(other);
+    await host.enter("create");
+    await host.publish();
+    const code = host.context.roomCode;
+    await other.enter("join", code);
+    await until(() => host.context.settings.roomTicket && other.context.settings.roomTicket && host.context.sessionMembers.length === 2, "tickets were not issued");
+    assert.ok(JSON.stringify({ t: "resume", code, key: other.context.settings.resumeKey, ticket: other.context.settings.roomTicket.token }).length < 1024);
+    const hostSlot = host.context.mySlot;
+    const usedTicket = other.context.settings.roomTicket.token;
+
+    await stopServer(server);
+    await until(() => host.context.reconnecting && other.context.reconnecting, "clients did not enter reconnect mode");
+    assert.equal(host.context.view, "session");
+    assert.equal(host.context.sessionMembers.length, 2, "members stay on screen while reconnecting");
+    server = await startServer(port, data);
+
+    // The non-host comes back first and holds the room until the original host returns.
+    other.context.sessionIntent = "resume"; await other.context.connectSession();
+    await until(() => other.context.sessionJoined, "non-host did not restore");
+    assert.equal(other.context.reconnecting, false);
+    assert.equal(other.context.roomCode, code);
+    assert.equal(other.context.roomPublic, true);
+    host.context.sessionIntent = "resume"; await host.context.connectSession();
+    await until(() => host.context.sessionJoined && host.context.sessionMembers.length === 2, "host did not restore");
+    assert.equal(host.context.mySlot, hostSlot);
+    assert.equal(host.context.roomHost, hostSlot);
+    await until(() => other.context.roomHost === hostSlot);
+
+    const thief = client(url); clients.push(thief);
+    thief.context.settings.resumeCode = code; thief.context.settings.resumeKey = "stale"; thief.context.settings.roomTicket = { code, token: usedTicket };
+    thief.context.sessionIntent = "resume"; await thief.context.connectSession();
+    assert.equal(thief.context.sessionJoined, false, "a ticket cannot restore a seat twice");
   });
 });

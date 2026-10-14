@@ -198,7 +198,9 @@ button { border: 0; cursor: pointer; }
 .version:hover { color: var(--hl-text); }
 .version .tip { left: auto; right: 0; transform: translate(0, 4px); font-size: 15px; }
 .version:hover > .tip { transform: translate(0, 0); }
-.offline-message { position: absolute; left: 175px; top: 346px; width: 600px; transform: translateY(-50%); text-align: center; color: var(--hl-text); font-size: 32px; line-height: 1.45; white-space: pre-line; }
+.offline-backdrop { z-index: 23; }
+.offline-backdrop .modal-card p { margin: 0; }
+.offline-backdrop ~ .droplet { z-index: 24; }
 .open-logs { position: absolute; top: 223px; left: 381px; width: 140px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 16px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
 
@@ -239,7 +241,6 @@ button { border: 0; cursor: pointer; }
 .option-row.locked:hover > .tip { transform: translate(0, -50%); }
 .member > .tip { left: 6px; bottom: calc(100% - 2px); transform: translate(0, 4px); font-size: 15px; }
 .member:hover > .tip { transform: translate(0, 0); }
-.offline-cloud { position: absolute; inset: 0; width: 951px; height: 692px; pointer-events: none; }
 .emoji-picker { position: relative; height: 306px; max-height: none; padding: 14px; overflow: hidden; }
 .emoji-scroll { height: 100%; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; }
 .emoji-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
