@@ -106,6 +106,8 @@ const initialSettings = {
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
+// "최소화 시 절전 모드"는 WebView2(Windows) 메모리 모드 전환이라 macOS에서는 의미가 없어 숨긴다.
+const IS_MAC = /Macintosh|Mac OS X/.test(navigator.userAgent);
 // 설정 화면 스크롤 영역 아래쪽 여백(위쪽 첫 제목 여백과 동일)
 const SETTINGS_BOTTOM_PAD = 25;
 const ROW_TOP = 76;
@@ -1205,20 +1207,22 @@ function settingsContent() {
     return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${ROW_TOP + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
+    // 맥은 절전 모드 줄이 빠지므로 그 아래 항목을 한 줄만큼 당긴다.
+    const shift = IS_MAC ? ROW_STEP : 0;
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
     return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
-    <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
-    <h2 class="heading" style="top:254px">시간</h2>
-    <div class="toggle-row" style="top:${254 + 51}px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
-    <div class="volume-label" style="top:${254 + 51 + ROW_STEP + 5}px">자리비움 타이머</div>
-    <div class="dropdown" data-dd="idleMinutes" style="top:${254 + 51 + ROW_STEP - 1}px">
+    ${IS_MAC ? "" : `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>`}
+    <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2 - shift}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
+    <h2 class="heading" style="top:${254 - shift}px">시간</h2>
+    <div class="toggle-row" style="top:${254 - shift + 51}px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
+    <div class="volume-label" style="top:${254 - shift + 51 + ROW_STEP + 5}px">자리비움 타이머</div>
+    <div class="dropdown" data-dd="idleMinutes" style="top:${254 - shift + 51 + ROW_STEP - 1}px">
       <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="자리비움 타이머 선택"><span>${IDLE_CHOICES.find(([minutes]) => minutes === idle)[1]}</span></button>
       <ul class="dd-list" role="listbox">${IDLE_CHOICES.map(([minutes, name]) => `<li role="option" data-value="${minutes}" class="${minutes === idle ? "selected" : ""}">${name}</li>`).join("")}</ul>
     </div>
-    <h2 class="heading" style="top:420px">고급</h2>
-    <div class="toggle-row" style="top:471px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
-    ${settings.logEnabled ? `<div class="toggle-row" style="top:515px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:567px">로그 폴더 열기</button>` : ""}`;
+    <h2 class="heading" style="top:${420 - shift}px">고급</h2>
+    <div class="toggle-row" style="top:${471 - shift}px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
+    ${settings.logEnabled ? `<div class="toggle-row" style="top:${515 - shift}px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:${567 - shift}px">로그 폴더 열기</button>` : ""}`;
   }
   if (settingsTab === "account") return accountMarkup();
   const labels = [["스피커 음량", "volume", 81, 109, 94], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
