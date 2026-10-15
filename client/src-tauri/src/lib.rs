@@ -775,13 +775,6 @@ fn restart_app(app: tauri::AppHandle) {
 #[tauri::command]
 fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
-}
-
-#[tauri::command]
-fn set_sleep_on_minimize(app: tauri::AppHandle, enabled: bool) {
-    SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
-    if !enabled {
-        // 옵션을 끄는 순간 Low 상태로 남아 있지 않도록 되돌린다.
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || set_tray_visible(&handle, enabled));
 }
@@ -832,6 +825,13 @@ fn build_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Box<dy
         })
         .build(app)?;
     Ok(())
+}
+
+#[tauri::command]
+fn set_sleep_on_minimize(app: tauri::AppHandle, enabled: bool) {
+    SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        // 옵션을 끄는 순간 Low 상태로 남아 있지 않도록 되돌린다.
         apply_webview_memory(&app, false);
     }
 }
@@ -898,6 +898,8 @@ pub fn run() {
     LOGGING_ENABLED.store(startup_settings.log_enabled, Ordering::Relaxed);
     INPUT_LOGGING_ENABLED.store(startup_settings.input_log_enabled, Ordering::Relaxed);
     SLEEP_ON_MINIMIZE.store(startup_settings.sleep_on_minimize, Ordering::Relaxed);
+    let startup_tray = startup_settings.minimize_to_tray;
+    MINIMIZE_TO_TRAY.store(startup_tray, Ordering::Relaxed);
     RANDOM_ALPHA_ROWS.store(startup_settings.random_alpha_rows, Ordering::Relaxed);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -905,8 +907,6 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-    let startup_tray = startup_settings.minimize_to_tray;
-    MINIMIZE_TO_TRAY.store(startup_tray, Ordering::Relaxed);
         .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
