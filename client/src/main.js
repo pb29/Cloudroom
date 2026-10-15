@@ -1202,9 +1202,30 @@ function profileDialogMarkup() {
       : `<b class="profile-nick big">${escapeHtml(nick)}</b>`;
   const rows = [];
   if (data.created) rows.push(["가입 시기:", formatDate(data.created)]);
-  rows.push(["이 구름에서 머무른 시간:", formatStay(Number(data.stayed) || 0)]);
-  rows.push(["이 구름에서 입력한 횟수:", `${Number(data.events || 0).toLocaleString("ko-KR")}회`]);
-  return `<div class="modal-backdrop" id="profile-dialog"><section class="modal-card profile-card" role="dialog" aria-modal="true"><header class="profile-head"><span class="profile-emoji static">${emojiImg(data.emoji || DEFAULT_EMOJI)}</span><span class="profile-names">${names}</span></header><ul class="profile-stats">${rows.map(([label, value]) => `<li><span>${label}</span> ${escapeHtml(value)}</li>`).join("")}</ul></section></div>`;
+  rows.push(["이 구름에서 머무른 시간:", formatStay(Number(data.stayed) || 0), "stayed"]);
+  rows.push(["이 구름에서 입력한 횟수:", `${Number(data.events || 0).toLocaleString("ko-KR")}회`, "events"]);
+  return `<div class="modal-backdrop" id="profile-dialog"><section class="modal-card profile-card" role="dialog" aria-modal="true"><header class="profile-head"><span class="profile-emoji static">${emojiImg(data.emoji || DEFAULT_EMOJI)}</span><span class="profile-names">${names}</span></header><ul class="profile-stats">${rows.map(([label, value, key]) => `<li${key ? ` data-stat="${key}"` : ""}><span>${label}</span> ${escapeHtml(value)}</li>`).join("")}</ul></section></div>`;
+}
+
+let profileRefreshTimer = null;
+
+function startProfileRefresh() {
+  clearInterval(profileRefreshTimer);
+  profileRefreshTimer = setInterval(() => {
+    if (!profileData || view !== "session") { clearInterval(profileRefreshTimer); profileRefreshTimer = null; return; }
+    if (document.hidden) return;
+    void invoke("send_session_text", { text: JSON.stringify({ t: "profile", slot: profileData.slot }) }).catch(() => {});
+  }, 1500);
+}
+
+function updateProfileStats() {
+  const data = profileData;
+  const set = (key, value) => {
+    const node = document.querySelector(`#profile-dialog [data-stat="${key}"]`)?.lastChild;
+    if (node && node.nodeValue !== ` ${value}`) node.nodeValue = ` ${value}`;
+  };
+  set("stayed", formatStay(Number(data.stayed) || 0));
+  set("events", `${Number(data.events || 0).toLocaleString("ko-KR")}회`);
 }
 
 function bindProfileDialog() {
@@ -1883,7 +1904,12 @@ function handleSessionMessage(raw) {
     if (chatLocalBlocks > 0) chatLocalBlocks--;
     else { shakeChatSend(); restoreBlockedChat(); }
   }
-  else if (message.t === "profile") { clearTimeout(profileTimer); profileData = message; if (view === "session") render(); }
+  else if (message.t === "profile") {
+    clearTimeout(profileTimer);
+    if (profileData && profileData.slot === message.slot && document.querySelector("#profile-dialog")) { profileData = message; updateProfileStats(); return; }
+    profileData = message;
+    if (view === "session") { render(); startProfileRefresh(); }
+  }
   else if (message.t === "left") { diagnosticLog("session: left (confirmed by server)"); leaveSession(true); }
   else if (message.t === "error") {
     clearTimeout(roomAckTimer);
