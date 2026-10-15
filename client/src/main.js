@@ -197,7 +197,7 @@ const IDLE_CHOICES = [[15, "15분"], [30, "30분"], [60, "1시간"]];
 const sleepAfterMs = () => (IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30) * 60 * 1000;
 const SLEEP_EMOJI = "1f634";
 let settingsScrollReset = false;
-let copyTipTimer;
+let copyTipTimer, copyHintTimer;
 let lastInputSent = 0;
 let globalInputUnlisten = null;
 let audioContext = null;
@@ -308,6 +308,8 @@ function render() {
   settingsScrollReset = false;
   const refocusChat = document.activeElement?.id === "chat-input" && !chatDialogOpen && !leaveDialogOpen && !profileData && !settingsOpen;
   const app = document.querySelector("#app");
+  // 더보기 옵션 팝업은 다시 그리지 않고 그대로 둔다. (채팅을 켜고 끌 때 화면 전체를 다시 그려도 토글 애니메이션이 보이도록)
+  const keptOptions = view === "session" && !settingsOpen ? document.querySelector("#session-options") : null;
   app.innerHTML = `<div id="stage" style="--scale:1">
     <div class="sky-holder"></div>
     ${view === "prompt" ? promptMarkup() : view === "home" ? homeMarkup() : sessionMarkup()}
@@ -352,6 +354,12 @@ function render() {
   }
   if (settingsOpen) { bindSettings(); if (keepScroll) document.querySelector(".settings-content").scrollTop = keepScroll; }
   if (view === "home") void checkInputAccess();
+  const freshOptions = keptOptions && document.querySelector("#session-options");
+  if (freshOptions) {
+    freshOptions.replaceWith(keptOptions);
+    void keptOptions.offsetWidth; // 이전 상태로 한 번 그린 뒤 다음 프레임에 바뀐 상태로 맞춰 전환이 보이게 한다.
+    requestAnimationFrame(syncSessionOptions);
+  }
 }
 
 function homeMarkup() {
@@ -1074,17 +1082,41 @@ function setRoomPublic(on) {
 }
 
 const PIN_KEYS = { public: "pinPublic", chat: "pinChat" };
-const pinTipText = pinned => pinned ? "우클릭해 기본값 고정을 해제합니다." : "우클릭해 활성화 상태를\n기본값으로 고정합니다.";
+const PIN_TIP_BLOCKED = "우클릭하여 기본값 고정 해제 후\n조작할 수 있습니다.";
+const CHAT_TIP_LOCKED = "이 구름에서는 이제 채팅을\n비활성화 할 수 없습니다.";
+function switchTipText(kind) {
+  if (kind === "chat" && roomHost === mySlot && chatLocked()) return CHAT_TIP_LOCKED;
+  return settings[PIN_KEYS[kind]] ? "우클릭해 기본값 고정을 해제합니다." : "우클릭해 활성화 상태를\n기본값으로 고정합니다.";
+}
+
+function refreshSwitchTips() {
+  for (const kind of Object.keys(PIN_KEYS)) {
+    const tip = document.querySelector(`#${kind}-row .pin-tip`);
+    if (tip && !tip.dataset.blocked) tip.textContent = switchTipText(kind);
+  }
+}
+
+// 조작할 수 없는 상태(기본값 고정, 채팅 비활성화 불가)에서 토글을 누르면 안내를 보여 주고, 계속 누르면 안내가 흔들린다.
+function blockSwitch(kind, message) {
+  const tip = document.querySelector(`#${kind}-row .pin-tip`);
+  if (!tip) return;
+  tip.dataset.blocked = "1";
+  tip.textContent = message;
+  tip.classList.remove("shake");
+  void tip.offsetWidth;
+  tip.classList.add("shake");
+}
 
 // 우클릭으로 고정하면 구름을 새로 띄울 때 이 설정이 켜진 채로 만들어진다. 호스트가 아니어도 고정할 수 있다.
 function togglePin(kind) {
   const key = PIN_KEYS[kind];
+  // 꺼진 상태가 기본값이라서 꺼져 있을 때는 고정할 수 없다. (이미 고정된 것을 해제하는 것은 가능)
+  if (!settings[key] && !(kind === "public" ? roomPublic : roomChat)) return;
   settings[key] = !settings[key];
   void persist();
   const row = document.querySelector(`#${kind}-row`);
   row?.querySelector(".switch")?.classList.toggle("pinned", settings[key]);
-  const tip = row?.querySelector(".pin-tip");
-  if (tip) tip.textContent = pinTipText(settings[key]);
+  refreshSwitchTips();
 }
 
 function chatLocked() { return roomChat && Date.now() >= chatLockAt; }
@@ -1101,8 +1133,8 @@ function sessionControlsMarkup() {
     <div class="session-options${optionsOpen ? " open" : ""}" id="session-options">
       <div class="option-row"><span>구름 코드</span><span class="code-wrap"><button class="code-copy" id="copy-code">${escapeHtml(roomCode)}</button><span class="tip hint">클릭해 복사</span></span></div>
       <div class="option-divider" role="separator"></div>
-      <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}${settings.pinPublic ? " pinned" : ""}" data-pin="public"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}><span class="tip pin-tip">${pinTipText(settings.pinPublic)}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
-      <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !chatLocked() ? "" : " disabled"}${settings.pinChat ? " pinned" : ""}" data-pin="chat"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost && !chatLocked() ? "" : "disabled"}><span class="tip pin-tip">${pinTipText(settings.pinChat)}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}${settings.pinPublic ? " pinned" : ""}" data-pin="public"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}><span class="tip pin-tip">${switchTipText("public")}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
+      <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !chatLocked() ? "" : " disabled"}${settings.pinChat ? " pinned" : ""}" data-pin="chat"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost ? "" : "disabled"}><span class="tip pin-tip">${switchTipText("chat")}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
     </div>
     <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>
 `;
@@ -1116,8 +1148,20 @@ function updateSessionView() {
   const chatToggle = document.querySelector("#chat-toggle");
   if (!membersEl || !toggle || !chatToggle) return false;
   if (!!document.querySelector("#chat-panel") !== roomChat) return false; // 레이아웃이 바뀌면 전체를 다시 그린다.
-  const isHost = roomHost === mySlot;
   membersEl.innerHTML = membersMarkup();
+  syncSessionOptions();
+  updateEdgeFades(document.querySelector("#members-area"));
+  return true;
+}
+
+// 더보기 옵션 팝업을 지금 상태에 맞춘다.
+function syncSessionOptions() {
+  const toggle = document.querySelector("#public-toggle");
+  const chatToggle = document.querySelector("#chat-toggle");
+  if (!toggle || !chatToggle) return;
+  const isHost = roomHost === mySlot;
+  const code = document.querySelector("#copy-code");
+  if (code && code.textContent !== roomCode) code.textContent = roomCode;
   toggle.checked = roomPublic;
   toggle.disabled = !isHost;
   toggle.closest(".switch")?.classList.toggle("disabled", !isHost);
@@ -1125,10 +1169,10 @@ function updateSessionView() {
   document.querySelector("#chat-row")?.classList.toggle("locked", !isHost);
   const chatDisabled = !isHost || chatLocked();
   chatToggle.checked = roomChat;
-  chatToggle.disabled = chatDisabled;
+  chatToggle.disabled = !isHost;
   chatToggle.closest(".switch")?.classList.toggle("disabled", chatDisabled);
-  updateEdgeFades(document.querySelector("#members-area"));
-  return true;
+  for (const [kind, pinKey] of Object.entries(PIN_KEYS)) document.querySelector(`#${kind}-row .switch`)?.classList.toggle("pinned", !!settings[pinKey]);
+  refreshSwitchTips();
 }
 
 function formatDate(seconds) {
@@ -1473,7 +1517,11 @@ function showCopyTip(message) {
   tip.classList.add("visible");
   wrap.classList.add("copied");
   clearTimeout(copyTipTimer);
-  copyTipTimer = setTimeout(() => { tip.classList.remove("visible"); wrap.classList.remove("copied"); }, 1400);
+  copyTipTimer = setTimeout(() => { tip.classList.remove("visible"); wrap.classList.remove("copied"); }, 1000);
+  // 복사한 직후에는 커서가 코드 위에 있어도 "클릭해 복사" 안내를 5초 동안 보여 주지 않는다.
+  wrap.classList.add("hint-muted");
+  clearTimeout(copyHintTimer);
+  copyHintTimer = setTimeout(() => wrap.classList.remove("hint-muted"), 5000);
 }
 
 function setOptionsOpen(open) {
@@ -1590,7 +1638,9 @@ function bindSession() {
   document.querySelector("#chat-toggle")?.addEventListener("click", event => {
     // 처음 켤 때만 확인 팝업을 거친다. 켠 뒤 5분이 지나면 이 토글은 잠긴다.
     event.preventDefault();
-    if (roomHost !== mySlot || chatLocked()) return;
+    if (roomHost !== mySlot) return;
+    if (chatLocked()) { blockSwitch("chat", CHAT_TIP_LOCKED); return; }
+    if (settings.pinChat && roomChat) { blockSwitch("chat", PIN_TIP_BLOCKED); return; }
     if (roomChat) { sendChatEnabled(false); return; }
     if (!settings.chatNoticeSeen) { chatDialogOpen = true; render(); return; }
     sendChatEnabled(true);
@@ -1598,6 +1648,12 @@ function bindSession() {
   document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("contextmenu", event => {
     event.preventDefault();
     togglePin(sw.dataset.pin);
+  }));
+  document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("pointerleave", () => {
+    const tip = sw.querySelector(".pin-tip");
+    if (!tip?.dataset.blocked) return;
+    delete tip.dataset.blocked; tip.classList.remove("shake");
+    setTimeout(refreshSwitchTips, 160); // 안내가 사라진 뒤에 글을 바꾼다.
   }));
   const membersEl = document.querySelector(".members");
   membersEl?.addEventListener("click", event => {
@@ -1617,6 +1673,7 @@ function bindSession() {
   document.querySelector("#public-toggle")?.addEventListener("click", event => {
     event.preventDefault();
     if (roomHost !== mySlot) return;
+    if (settings.pinPublic && roomPublic) { blockSwitch("public", PIN_TIP_BLOCKED); return; }
     if (!roomPublic && !settings.publicNoticeSeen) { publicDialogOpen = true; render(); return; }
     setRoomPublic(!roomPublic);
   });

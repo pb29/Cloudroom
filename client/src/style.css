@@ -116,15 +116,15 @@ button { border: 0; cursor: pointer; }
 .code-wrap { position: relative; display: inline-flex; }
 .code-copy { padding: 0; background: transparent; color: var(--hl-text); font-size: 20px; font-weight: 700; letter-spacing: .02em; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
 .code-copy::selection { background: transparent; }
-.copy-tip { position: absolute; left: 50%; bottom: calc(100% + 8px); padding: 5px 15px; border-radius: 11px; background: var(--hl); color: var(--on-accent); font-size: 16px; font-weight: 700; line-height: 22px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 4px); transition: opacity .15s ease, transform .15s ease; }
-.copy-tip.visible { opacity: 1; transform: translate(-50%, 0); }
+.copy-tip { position: absolute; left: 50%; bottom: calc(100% + 8px); padding: 5px 15px; border-radius: 11px; background: var(--hl); color: var(--on-accent); font-size: 16px; font-weight: 700; line-height: 22px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 4px); transition: opacity .35s ease, transform .35s ease; }
+.copy-tip.visible { opacity: 1; transform: translate(-50%, 0); transition-duration: .15s; }
 .code-copy:hover { color: var(--hl-text-dark); }
 .switch { position: relative; display: block; width: 51px; height: 27px; margin-right: 6px; }
 .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; appearance: none; -webkit-appearance: none; border-radius: 14px; background: #cfe3ef; cursor: pointer; transition: background .16s ease; }
 .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 21px; height: 21px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 3px rgba(47,121,166,.35); transition: left .16s ease; }
 .switch input:checked { background: var(--hl); }
 .switch input:checked::after { left: 27px; }
-.switch.disabled { opacity: .5; }
+.switch.disabled input { opacity: .5; }
 .switch.disabled input { cursor: default; }
 /* 기본값으로 고정한 토글: 손잡이 가운데에 둥근 막대를 표시한다. 점으로 나타난 뒤 좌우로 늘어나고, 해제할 때는 반대로 사라진다. */
 .switch input::before { content: ""; position: absolute; z-index: 1; top: 13.5px; left: 13.5px; width: 3px; height: 3px; border-radius: 2px; background: var(--hl-mid); transform: translate(-50%, -50%) scale(0); transition: left .16s ease, width .14s ease, transform .12s ease .14s; }
@@ -236,7 +236,7 @@ button { border: 0; cursor: pointer; }
 .more-button:hover > .tip { transform: translate(0, 0); }
 .more-button[aria-expanded="true"] .tip { display: none; }
 .code-wrap:hover > .tip.hint { opacity: 1; }
-.code-wrap.copied > .tip.hint, .code-wrap.copied:hover > .tip.hint { opacity: 0; }
+.code-wrap.copied > .tip.hint, .code-wrap.copied:hover > .tip.hint, .code-wrap.hint-muted > .tip.hint, .code-wrap.hint-muted:hover > .tip.hint { opacity: 0; }
 .option-row { position: relative; }
 .option-row > span:first-child { color: var(--hl-text); transition: opacity .15s ease; }
 .option-row.locked > span:first-child { opacity: .5; }
@@ -402,3 +402,10 @@ button { border: 0; cursor: pointer; }
 :root[data-theme="darkcloud"] .dd-button { background-image: none; }
 :root[data-theme="darkcloud"] .dd-button::after { content: ""; position: absolute; right: 15px; top: 12px; width: 9px; height: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); }
 :root[data-theme="darkcloud"] .switch input:checked::before { background: color-mix(in srgb, var(--hl) 60%, transparent); }
+/* 더보기 메뉴 안의 토글 안내는 테마 강조색, 코드 안내는 더 연한 색이다. (복사 완료 안내는 제외) */
+.session-options .tip { background: var(--hl); color: var(--on-accent); box-shadow: none; }
+.session-options .code-wrap > .tip.hint { background: #bbe1fd; }
+/* 꺼져 있는 토글(기본값)은 고정할 수 없으므로 안내도 보여 주지 않는다. */
+.switch:has(input:not(:checked)) > .pin-tip { display: none; }
+@keyframes tip-shake { 0%, 100% { translate: 0 0; } 20% { translate: -7px 0; } 40% { translate: 7px 0; } 60% { translate: -4px 0; } 80% { translate: 3px 0; } }
+.switch > .pin-tip.shake { animation: tip-shake .32s ease; }
