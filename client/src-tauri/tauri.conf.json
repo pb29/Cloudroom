@@ -25,21 +25,9 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": [
-      "nsis"
-    ],
+    "active": false,
     "icon": [
       "../assets/cloudroom.ico"
-    ],
-    "windows": {
-      "nsis": {
-        "installerIcon": "../assets/cloudroom.ico",
-        "sidebarImage": "installer/sidebar.bmp",
-        "languages": [
-          "Korean"
-        ]
-      }
-    }
+    ]
   }
 }

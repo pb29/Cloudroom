@@ -1,3 +1,7 @@
 [workspace]
-members = ["client/src-tauri", "server"]
+members = ["client/src-tauri", "server", "installer"]
 resolver = "3"
+
+# 설치 프로그램만 크기를 줄이도록 최적화한다. (앱과 서버의 빌드 설정에는 영향 없음)
+[profile.release.package.cloudroom-installer]
+opt-level = "z"

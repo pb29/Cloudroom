@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -15,26 +16,32 @@ if (!version) {
   process.exit(1);
 }
 
-const setupFiles = [
-  join(clientDir, "..", "target", "release", "bundle", "nsis"),
-  join(clientDir, "src-tauri", "target", "release", "bundle", "nsis"),
-]
-  .filter(existsSync)
-  .flatMap(directory => readdirSync(directory).filter(name => name.toLowerCase().endsWith("-setup.exe")).map(name => join(directory, name)));
-const matching = setupFiles.filter(file => basename(file).includes(`_${version}_`));
-if (matching.length === 0) {
-  console.error(`버전 ${version}에 해당하는 setup 파일을 찾지 못했습니다. (target/release/bundle/nsis)`);
-  console.error("tauri.conf.json에 version이 남아 있으면 Cargo.toml 대신 그 값이 파일 이름에 쓰입니다.");
+// 설치 프로그램은 직접 만든 실행 파일(installer 폴더)에 압축한 앱을 붙여서 만든다.
+//   [설치 프로그램 본체][압축한 앱][메타 JSON][메타 길이 u32][매직 8바이트]   (installer/src/payload.rs와 같은 구조)
+const targetDirs = [join(clientDir, "..", "target", "release"), join(clientDir, "src-tauri", "target", "release")];
+const findIn = file => targetDirs.map(directory => join(directory, file)).find(existsSync);
+const appExe = findIn("cloudroom.exe");
+const stubExe = findIn("cloudroom-installer.exe");
+if (!appExe || !stubExe) {
+  console.error(`${!appExe ? "cloudroom.exe" : "cloudroom-installer.exe"}를 찾지 못했습니다. (target/release)`);
+  console.error("npm run release가 앱(tauri build --no-bundle)과 설치 프로그램(cargo build -p cloudroom-installer --release)을 먼저 빌드합니다.");
   process.exit(1);
 }
-const setup = matching.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+
+const app = readFileSync(appExe);
+const packed = brotliCompressSync(app, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11, [zlibConstants.BROTLI_PARAM_LGWIN]: 24, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: app.length } });
+const meta = Buffer.from(JSON.stringify({ version, raw_len: app.length, sha256: createHash("sha256").update(app).digest("hex"), payload_len: packed.length }));
+const length = Buffer.alloc(4);
+length.writeUInt32LE(meta.length);
+const setupBytes = Buffer.concat([readFileSync(stubExe), packed, meta, length, Buffer.from("CRSETUP1")]);
 
 mkdirSync(outDir, { recursive: true });
 const name = "Cloudroom64Setup.exe";
 const target = join(outDir, name);
-copyFileSync(setup, target);
-const sha256 = createHash("sha256").update(readFileSync(target)).digest("hex");
-writeFileSync(join(outDir, "client-version.json"), `${JSON.stringify({ version, sha256, url: `downloads/${name}` }, null, 2)}\n`);
+writeFileSync(target, setupBytes);
+const sha256 = createHash("sha256").update(setupBytes).digest("hex");
+writeFileSync(join(outDir, "client-version.json"), `${JSON.stringify({ version, sha256, url: `downloads/${name}` }, null, 2)}
+`);
 
 console.log(`version : ${version}`);
 console.log(`setup   : ${name}`);

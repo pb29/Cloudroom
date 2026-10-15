@@ -12,7 +12,7 @@
     "tauri": "tauri",
     "dev:live": "tauri dev --config src-tauri/tauri.live.conf.json",
     "build:dev": "node scripts/dev-build.mjs",
-    "release": "tauri build && node scripts/make-version.mjs",
+    "release": "tauri build --no-bundle && cargo build -p cloudroom-installer --release && node scripts/make-version.mjs",
     "release:mac": "tauri build --bundles app,dmg && node scripts/make-mac-release.mjs"
   },
   "dependencies": {

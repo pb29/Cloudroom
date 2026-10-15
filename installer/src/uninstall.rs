@@ -1,0 +1,67 @@
+// 제거: 앱 파일, 바로 가기, 제어판 항목, 앱 내부 데이터(com.cloudroom.desktop)와 임시 캐시를 지운다.
+// "설정 파일 삭제"를 고르면 설정 폴더(설정, 로그)까지 모두 지운다.
+use crate::sys::{self, APP_EXE, UNINSTALLER};
+use std::{fs, path::Path, time::Duration};
+
+pub struct Settings {
+    pub delete_settings: bool,
+    /// 레지스트리와 바로 가기도 지운다. (시험용으로 끌 수 있다)
+    pub system: bool,
+}
+
+pub fn run(dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Result<(), String> {
+    // 설치 폴더가 아닌 곳을 지우지 않도록 한 번 더 확인한다.
+    let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    if !name.eq_ignore_ascii_case("Cloudroom") && settings.delete_settings {
+        return Err("설치 폴더가 올바르지 않아 설정 파일은 지우지 않았습니다.".into());
+    }
+    sys::log(dir, &format!("uninstall start: dir={} delete_settings={}", dir.display(), settings.delete_settings));
+    progress(5.0);
+    sys::stop_app(&dir.join(APP_EXE), Duration::ZERO);
+    progress(20.0);
+
+    let mut problems = Vec::new();
+    for file in [APP_EXE.to_string(), format!("{APP_EXE}.new"), format!("{APP_EXE}.bak"), UNINSTALLER.to_string(), format!("{UNINSTALLER}.new")] {
+        if let Err(error) = sys::remove_file_retry(&dir.join(&file)) {
+            problems.push(format!("{file}: {error}"));
+        }
+    }
+    progress(40.0);
+
+    if settings.system {
+        sys::remove_shortcut();
+        sys::unregister();
+    }
+    progress(50.0);
+
+    // 앱 내부 데이터(웹뷰 저장소, 채팅 기록 등)와 업데이트 임시 파일
+    let local = sys::local_app_data();
+    for path in [local.join("com.cloudroom.desktop"), std::env::temp_dir().join("Cloudroom-update")] {
+        if let Err(error) = sys::remove_dir_retry(&path) {
+            problems.push(format!("{}: {error}", path.display()));
+        }
+    }
+    progress(75.0);
+
+    if settings.delete_settings {
+        // 설정 폴더(설치 폴더와 같은 곳)와 예전 버전이 쓰던 설정 위치
+        let mut targets = vec![dir.to_path_buf()];
+        if let Some(roaming) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+            targets.push(roaming.join("Cloudroom"));
+            targets.push(roaming.join("com.cloudroom.desktop"));
+        }
+        for path in targets {
+            if let Err(error) = sys::remove_dir_retry(&path) {
+                problems.push(format!("{}: {error}", path.display()));
+            }
+        }
+    } else {
+        // 설정 파일을 남기므로 폴더는 비어 있을 때만 지운다.
+        let _ = fs::remove_dir(dir);
+    }
+    progress(100.0);
+    if !problems.is_empty() {
+        sys::log(&std::env::temp_dir(), &format!("uninstall leftovers: {}", problems.join(" | ")));
+    }
+    Ok(())
+}

@@ -66,7 +66,7 @@ npm run tauri build
 - `windows.h: no include path set` 또는 `Cannot open include file: 'excpt.h'`: MSVC 환경이 잡히지 않은 것입니다. Start 메뉴의 **Developer Command Prompt**(또는 Developer PowerShell)에서 빌드하거나 위의 `vcvarsall.bat`을 먼저 호출하세요. 폴더만 Visual Studio 설치 위치로 옮긴다고 환경이 잡히지는 않습니다. 로그에 `VCINSTALLDIR = None`, `VCToolsVersion = None`이 보이면 이 경우입니다.
 - `echo %INCLUDE%`에 `VC\Tools\MSVC\<버전>\include`가 없으면 Visual Studio Installer에서 **C++를 사용한 데스크톱 개발**, MSVC x64/x86 빌드 도구, Windows SDK가 설치되어 있는지 확인하고 복구하세요.
 - `'tauri'은(는) 내부 또는 외부 명령...`: `client`에서 `npm install`을 하지 않았거나 다른 폴더에서 실행한 것입니다.
-- Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 파일(NSIS)은 `client\src-tauri\target\release\bundle\nsis\`(workspace 빌드면 루트 `target\release\bundle\nsis\`)에 생성됩니다.
+- Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 프로그램도 같은 WebView2로 화면을 그립니다. (앱 단독 실행 파일은 `targetelease\cloudroom.exe`에 생성됩니다.)
 - 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 감시 빌드의 첫 출력이 완료된 뒤 Vite가 빌드 파일 서버를 열고, Tauri가 서버 준비를 확인한 다음 앱을 실행합니다. 서버 주소는 `http://127.0.0.1:1420/`입니다. 파일을 저장하면 빌드 완료 후 화면이 자동 새로고침되므로 앱 재실행이나 수동 빌드는 필요 없습니다. 감시 빌드는 기존 파일을 유지합니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
 
 ## macOS 클라이언트 빌드
@@ -87,7 +87,12 @@ npm run release:mac
 ## 배포용 빌드
 `client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다. Windows 전용입니다.
 
-macOS에서는 `npm run release:mac`을 실행하면 같은 폴더에 `Cloudroom.dmg`(새로 설치용), `Cloudroom.app.tar.gz`(자동 업데이트용), `client-version-osx.json`이 생성됩니다. Windows는 `/api/version`(`client-version.json`), macOS는 `/api/version-osx`(`client-version-osx.json`)로 업데이트를 확인하며 두 파일의 형식은 같습니다.
+- 설치 프로그램은 `installer/` 폴더의 Rust 프로그램(`cloudroom-installer`)에 압축한 앱을 붙여서 만듭니다. 실행하면 [설치] 버튼이 있는 작은 창이 나오고, 설치 중에는 버튼이 진행 막대로 바뀌며, 끝나면 [실행]이 나옵니다. [실행]을 누르면 앱을 켜고 설치 프로그램 파일은 자동으로 삭제됩니다.
+- 설치 위치는 `%LOCALAPPDATA%\Cloudroom`(이미 설치되어 있으면 그 위치)이고, 관리자 권한은 필요 없습니다. 시작 메뉴 바로 가기와 제어판(설치된 앱) 항목도 만듭니다.
+- 설치 폴더의 `uninstall.exe`는 같은 프로그램을 제거 모드로 쓰는 것입니다. 제어판에서 제거하면 같은 스타일의 창이 나오고, **설정 파일 삭제**를 체크하면 설정과 로그까지 지웁니다. 체크하지 않아도 `%LOCALAPPDATA%\com.cloudroom.desktop`(웹뷰 저장소, 채팅 기록)과 업데이트 임시 파일은 항상 지웁니다. 화면 없이 제거하려면 `uninstall.exe /silent`(설정 파일까지 지우려면 `/deletesettings` 추가)를 씁니다.
+- 앱의 자동 업데이트는 내려받은 설치 프로그램을 `/P /UPDATE /R`로 실행합니다. 이 모드에서는 질문 없이 진행 막대만 보여 주고, 실행 중인 앱이 끝나기를 기다린 뒤(최대 15초, 그래도 남으면 설치 폴더의 앱만 종료) 파일을 교체하고 앱을 다시 실행합니다. 교체 중 실패하면 이전 파일로 되돌리고 오류를 표시합니다. 진행 기록은 `%LOCALAPPDATA%\Cloudroom\logs\installer.log`에 남습니다.
+- 시험용 옵션: `/D=<절대 경로>`(설치 위치 지정), `/NOSYSTEM`(제어판 항목과 바로 가기를 만들거나 지우지 않음), `/keep`(끝난 뒤 설치 프로그램 파일을 지우지 않음).
+- 예전 NSIS 설치 프로그램으로 설치한 PC에도 덮어서 설치됩니다. 제어판 항목과 `uninstall.exe`는 새 것으로 바뀝니다.
 
 ## 소리 설정
 
