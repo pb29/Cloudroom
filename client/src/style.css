@@ -1,7 +1,7 @@
 * { box-sizing: border-box; }
 :root[data-theme="pastel"] { --hl: #b1dafd; }
 /* 테마 팔레트는 :root에서 정의하고 구성 요소는 색상 변수를 사용한다. */
-:root { --surface: #fff; --on-accent: #fff; --droplet: #fff; --cloud-top: #fff; --cloud-base: #f3f9ff; --cloud-bottom: #eff8ff; --cloud-mid: #f3f8fe; --cloud-low: #f1f8ff; --cloud-foot: #e0eefb; --cloud-glow: #9cc9f2; --cloud-glow-opacity: .5; --cloud-shadow-rgb: 79, 123, 153; --session-cloud-dy: 33px; --entry: #a9d9fd; --hl: #66ccff; --hl-text: var(--hl); --sky: var(--hl);
+:root { --surface: #fff; --on-accent: #fff; --droplet: #fff; --cloud-top: #fff; --cloud-base: #f3f9ff; --cloud-bottom: #eff8ff; --cloud-mid: #f3f8fe; --cloud-low: #f1f8ff; --cloud-foot: #e0eefb; --cloud-glow: #9cc9f2; --cloud-glow-opacity: .5; --cloud-shadow-rgb: 79, 123, 153; --session-cloud-dy: 33px; --entry: #bbe1fd; --hl: #66ccff; --hl-text: var(--hl); --sky: var(--hl);
   --hl-soft: color-mix(in srgb, var(--hl) 70%, white); --hl-dark: color-mix(in srgb, var(--hl) 88%, #3a9af0);
   --hl-text-soft: color-mix(in srgb, var(--hl-text) 65%, white); --hl-text-dark: color-mix(in srgb, var(--hl-text) 88%, #3a9af0);
   --hl-pale: color-mix(in srgb, var(--hl) 14%, white); --hl-pale-2: color-mix(in srgb, var(--hl) 28%, white);
@@ -186,15 +186,22 @@ button { border: 0; cursor: pointer; }
 .thumb-person { flex: 0 0 46px !important; position: relative !important; top: auto; left: auto; transform: none; pointer-events: none; }
 .balance-control.disabled, .balance-title.disabled { opacity: .42; }
 .balance-control.disabled { pointer-events: none; }
-.modal-backdrop { position: fixed; z-index: 40; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(54,86,105,.34); }
-.modal-card { width: min(420px, calc(100vw - 40px)); padding: 26px 28px 22px; border: 1px solid var(--hl-soft); border-radius: 18px; background: rgba(248,253,255,.98); box-shadow: 0 12px 38px rgba(54,102,129,.25); color: var(--hl-text); text-align: center; }
-.modal-card p { margin: 0 0 24px; font-size: 19px; line-height: 1.5; white-space: pre-line; word-break: keep-all; }
-.modal-card.wide { width: min(480px, calc(100vw - 40px)); }
-.modal-card > div { display: flex; justify-content: center; gap: 12px; }
-.modal-card button { min-width: 104px; height: 40px; border-radius: 9px; font-size: 16px; }
+.modal-backdrop { position: fixed; z-index: 40; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(54,86,105,.34); animation: modal-fade .14s ease both; }
+/* 더보기 팝업과 같은 모양과 나타나는 방식 */
+.modal-card { width: min(320px, calc(100vw - 40px)); padding: 24px 25px 20px; border: 0; border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px rgba(46,120,170,.22); color: var(--hl-text); text-align: center; animation: modal-pop .16s ease both; }
+.modal-card p { margin: 0 0 20px; font-size: 18px; font-weight: 700; line-height: 1.5; white-space: pre-line; word-break: keep-all; }
+.modal-card.wide { width: min(380px, calc(100vw - 40px)); }
+.modal-card > div { display: flex; justify-content: center; gap: 10px; }
+.modal-card button { min-width: 96px; height: 38px; padding: 0 14px; border-radius: 10px; font-size: 16px; font-weight: 700; transition: background .15s ease, color .15s ease, transform .14s ease; }
+.modal-card button:not(.profile-emoji):hover { transform: scale(1.04); }
 .modal-confirm { background: var(--hl); color: var(--on-accent); }
+.modal-confirm:hover { background: var(--hl-dark); }
 .modal-cancel { background: var(--hl-pale-2); color: var(--hl-text); }
-.reset-sound { position: absolute; top: 875px; right: 16px; width: 155px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 16px; }
+.modal-cancel:hover { background: var(--hl-soft); color: var(--on-accent); }
+.modal-backdrop.still, .modal-backdrop.still .modal-card { animation: none; }
+@keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modal-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.reset-settings { position: absolute; top: 875px; right: 16px; width: 155px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 16px; }
 .display-note { position: absolute; top: 72px; left: 16px; margin: 0; color: #8a94a0; font-size: 18px; }
 .account-buttons { position: absolute; top: 165px; left: 16px; display: flex; gap: 12px; }
 .account-buttons button { width: 154px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 17px; }
@@ -245,13 +252,16 @@ button { border: 0; cursor: pointer; }
 .option-row { position: relative; }
 .option-row > span:first-child { color: var(--hl-text); transition: opacity .15s ease; }
 .option-row.locked > span:first-child { opacity: .5; }
-.option-row > .tip { display: none; left: auto; right: calc(100% + 37px); bottom: auto; top: 50%; transform: translate(4px, -50%); font-size: 15px; background: var(--surface); color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); }
+.option-row > .tip { display: none; left: 0; right: auto; top: auto; bottom: calc(100% + 8px); transform: translate(0, 4px); font-size: 15px; }
 .option-row.locked > .host-tip { display: block; }
 /* 기본값 고정 안내: 구름 코드의 안내처럼 호버 중인 토글 위에 파란 배경으로 보인다. */
 .switch > .pin-tip { left: auto; right: 0; white-space: pre; text-align: center; transform: translate(0, 4px); }
 .switch:hover > .pin-tip { opacity: 1; transform: translate(0, 0); }
-.option-row.locked:has(.switch:hover) > .host-tip { opacity: 0; }
-.option-row.locked:hover > .tip { transform: translate(0, -50%); }
+/* 호스트가 아니라 조작할 수 없을 때: 토글에 커서를 올리면 토글 위에 "호스트만 조작할 수 있습니다"만 뜬다. (기본값 고정 안내는 뜨지 않는다) */
+.option-row > .host-tip { left: auto; right: 6px; }
+.option-row.locked .switch > .pin-tip { display: none; }
+.option-row.locked:hover > .host-tip { opacity: 0; transform: translate(0, 4px); }
+.option-row.locked:has(.switch:hover) > .host-tip { opacity: 1; transform: translate(0, 0); }
 .member > .tip { left: 6px; bottom: calc(100% - 2px); transform: translate(0, 4px); font-size: 15px; }
 .member:hover > .tip { transform: translate(0, 0); }
 .emoji-picker { position: relative; height: 306px; max-height: none; padding: 14px; overflow: hidden; }
@@ -313,7 +323,9 @@ button { border: 0; cursor: pointer; }
 .chat-unread { display: flex; align-items: center; gap: 10px; height: 20px; color: var(--hl-text); font-size: 14px; font-weight: 700; line-height: 20px; white-space: nowrap; user-select: none; }
 .chat-unread i { display: block; flex: 1 1 0; height: 2px; border-radius: 1px; background: var(--hl-pale-2); }
 .chat-text { margin: 2px 0 0; color: var(--hl-text); font-size: 17px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.chat-compose { position: absolute; left: 5px; bottom: calc(4px + var(--row)); width: 329px; height: var(--input-h); }
+.chat-compose { position: absolute; left: 5px; bottom: calc(4px + var(--row)); width: 329px; height: var(--input-h); transition: transform .15s ease; }
+/* 입력 중에는 다른 요소의 호버 효과보다 훨씬 작게, 아주 약간만 커진다. */
+.chat-compose:focus-within { transform: scale(1.012); }
 .chat-input { display: block; width: 100%; height: 100%; padding: 10px 36px 10px 17px; border: 0; border-radius: 8px; outline: 0; background: var(--hl-mid); color: var(--on-accent); font-family: inherit; font-size: 17px; line-height: 22px; resize: none; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; scrollbar-width: none; -ms-overflow-style: none; user-select: text; }
 .chat-input::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .chat-scrollbar { position: absolute; right: 4px; top: 8px; bottom: 8px; width: 8px; border-radius: 5px; opacity: 0; transition: opacity 500ms ease; }
@@ -411,8 +423,36 @@ button { border: 0; cursor: pointer; }
 :root[data-theme="darkcloud"] .switch input:checked::before { background: color-mix(in srgb, var(--hl) 60%, transparent); }
 /* 더보기 메뉴 안의 토글 안내는 테마 강조색, 코드 안내는 더 연한 색이다. (복사 완료 안내는 제외) */
 .session-options .tip { background: var(--hl); color: var(--on-accent); box-shadow: none; }
-.session-options .code-wrap > .tip.hint { background: #bbe1fd; }
 /* 꺼져 있는 토글(기본값)은 고정할 수 없으므로 안내도 보여 주지 않는다. */
 .switch:has(input:not(:checked)) > .pin-tip { display: none; }
 @keyframes tip-shake { 0%, 100% { translate: 0 0; } 20% { translate: -7px 0; } 40% { translate: 7px 0; } 60% { translate: -4px 0; } 80% { translate: 3px 0; } }
 .switch > .pin-tip.shake { animation: tip-shake .32s ease; }
+/* 설정 화면의 버튼, 알림 버튼, 드롭다운에 호버 피드백 */
+.account-buttons button, .logout-button, .reset-settings, .open-logs, .update-button, .toast-action { transition: background .15s ease, transform .14s ease; }
+.account-buttons button:hover, .logout-button:hover, .reset-settings:hover, .open-logs:hover, .update-button:hover, .toast-action:hover { background: var(--hl-dark); transform: scale(1.03); }
+.dd-button { font-weight: 700; transition: background-color .15s ease; }
+.dropdown:not(.open) .dd-button:hover { background-color: var(--hl-dark); }
+/* ID/비밀번호/별명/사용자명 입력 화면의 버튼에 호버 피드백 */
+.setup-eye { transition: background .15s ease; }
+.setup-extra, .setup-link { transition: background .15s ease, transform .14s ease; }
+.setup-submit.active:not(:disabled):hover { background: var(--hl-dark); color: var(--on-accent); }
+.setup-eye:hover { background: var(--hl-pale-2); }
+.setup-extra:hover, .setup-link:hover { background: var(--hl-dark); filter: none; transform: scale(1.03); }
+/* 메인 메뉴: 코드 입력칸은 입력 중에 아주 약간 커지고, 참가 버튼은 호버하면 화살표가 살짝 움직인다. */
+.code-entry { transition: transform .15s ease; }
+.code-entry:focus-within { transform: scale(1.012); }
+.enter-button { transition: background .15s ease, color .15s ease; }
+.enter-button svg { transition: transform .15s ease; }
+.enter-button:hover svg { transform: translateX(3px); }
+/* 토글 스위치: 호버하면 가운데 원이 아니라 배경(알약)의 색이 바뀐다. */
+:root { --toggle-hover: var(--hl-soft); }
+:root[data-theme="darkcloud"] { --toggle-hover: var(--hl-soft); }
+.toggle-row input { transition: background .16s ease; }
+.switch:not(.disabled) input:not(:checked):hover, .toggle-row input:not(:checked):hover { background: var(--toggle-hover); }
+.switch:not(.disabled) input:checked:hover, .toggle-row input:checked:hover { background: var(--hl-dark); }
+/* 앱 전역 팝업 스타일: "떠나기" 팝업처럼 둥근 카드, 같은 그림자, 굵은 글씨로 통일한다. */
+:root { --popup-shadow: 0 4px 16px rgba(46,120,170,.22); }
+.setup-card, .update-popup, .toast, .dd-list, .emoji-picker { border-radius: 14px; background: var(--surface); box-shadow: var(--popup-shadow); }
+.setup-card { width: min(440px, 78%); padding: 28px 30px 26px; }
+.setup-card h1 { font-weight: 700; }
+.setup-card label, .update-popup, .toast, .dd-list li { font-weight: 700; }

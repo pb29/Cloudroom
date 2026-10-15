@@ -97,10 +97,15 @@ const defaultSoundSettings = () => ({
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
   listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: false, channelBalance: 60,
 });
+// 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
+const defaultPreferences = () => ({
+  theme: "cloudroom", ...defaultSoundSettings(),
+  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
+});
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
-  nickname: "", handle: null, emoji: DEFAULT_EMOJI, theme: "cloudroom", ...defaultSoundSettings(),
-  minimizeToTray: true, lastSeenVersion: null, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, leftAt: null, logEnabled: false, inputLogEnabled: false, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  nickname: "", handle: null, emoji: DEFAULT_EMOJI, ...defaultPreferences(),
+  lastSeenVersion: null, leftAt: null, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
   publicNoticeSeen: false, chatNoticeSeen: false, pinTipSeen: false, pinPublic: false, pinChat: false,
 };
@@ -314,6 +319,9 @@ function render() {
   const app = document.querySelector("#app");
   // 더보기 옵션 팝업은 다시 그리지 않고 그대로 둔다. (채팅을 켜고 끌 때 화면 전체를 다시 그려도 토글 애니메이션이 보이도록)
   const keptOptions = view === "session" && !settingsOpen ? document.querySelector("#session-options") : null;
+  // 이미 떠 있던 팝업은 다시 그려져도 나타나는 애니메이션을 다시 재생하지 않는다.
+  const modalKey = el => el.id || el.textContent.trim().slice(0, 40);
+  const shownModals = new Set([...document.querySelectorAll(".modal-backdrop")].map(modalKey));
   app.innerHTML = `<div id="stage" style="--scale:1">
     <div class="sky-holder"></div>
     ${view === "prompt" ? promptMarkup() : view === "home" ? homeMarkup() : sessionMarkup()}
@@ -323,7 +331,7 @@ function render() {
   ${view === "session" && !settingsOpen ? sessionControlsMarkup() : ""}
   ${offline && !settingsOpen ? offlineMarkup() : ""}
   ${view === "prompt" ? "" : `<button class="droplet" id="options" aria-label="${settingsOpen ? "닫기" : "설정"}"><svg class="droplet-body" viewBox="0 0 36 49" aria-hidden="true"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>${settingsOpen ? '<svg class="droplet-x" viewBox="0 0 36 49" aria-hidden="true"><path d="M12 25 24 37M24 25 12 37"/></svg>' : '<span class="tip">설정</span>'}</button>`}
-  ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">소리에서 변경한 값을 초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
+  ${resetDialogOpen ? `<div class="modal-backdrop" id="reset-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reset-title"><p id="reset-title">설정에서 변경한 모든 값을\n초기화 할까요?</p><div><button class="modal-confirm" id="confirm-reset">초기화</button><button class="modal-cancel" id="cancel-reset">취소</button></div></section></div>` : ""}
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
@@ -360,6 +368,7 @@ function render() {
   }
   if (settingsOpen) { bindSettings(); if (keepScroll) document.querySelector(".settings-content").scrollTop = keepScroll; }
   if (view === "home") void checkInputAccess();
+  document.querySelectorAll(".modal-backdrop").forEach(el => { if (shownModals.has(modalKey(el))) el.classList.add("still"); });
   const freshOptions = keptOptions && document.querySelector("#session-options");
   if (freshOptions) {
     freshOptions.replaceWith(keptOptions);
@@ -1027,7 +1036,7 @@ document.addEventListener("visibilitychange", () => { if (isClientActive()) setT
 setInterval(() => { if (pruneChatCache()) storeChatCache(); }, 10 * 60 * 1000);
 
 function chatDialogMarkup() {
-  const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n구름 채팅은 서버에 저장되지 않으며\n사용자가 들어온 시점부터의 채팅만 볼 수 있습니다.\n채팅 기능을 활성화 하고 5분이 지나면\n다시 비활성화 할 수 없습니다.";
+  const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n서버는 채팅 기록을 기록하지 않습니다.\n채팅 기능 활성화 후 5분이 지나면\n다시 비활성화 할 수 없습니다.";
   return `<div class="modal-backdrop" id="chat-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="chat-dialog-text"><p id="chat-dialog-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="chat-confirm">활성화</button><button class="modal-cancel" id="chat-cancel">취소</button></div></section></div>`;
 }
 
@@ -1068,7 +1077,7 @@ function noticeAnswered(key) {
 }
 
 function pinTipMarkup() {
-  return `<div class="modal-backdrop" id="pin-tip"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-tip-text"><p id="pin-tip-text">공개 구름 및 채팅 토글 스위치를 우클릭하여\n구름을 띄울 때 기본값으로 고정할 수 있습니다.</p><div><button class="modal-confirm" id="pin-tip-ok">확인</button></div></section></div>`;
+  return `<div class="modal-backdrop" id="pin-tip"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-tip-text"><p id="pin-tip-text">공개 구름 및 채팅 토글 스위치를\n우클릭하여 구름을 띄울 때\n기본값으로 고정할 수 있습니다.</p><div><button class="modal-confirm" id="pin-tip-ok">확인</button></div></section></div>`;
 }
 
 function bindPinTip() {
@@ -1325,7 +1334,8 @@ function settingsContent() {
     </div>
     <h2 class="heading" style="top:${420 - shift}px">고급</h2>
     <div class="toggle-row" style="top:${471 - shift}px"><span>로그 기록</span><input data-pref="logEnabled" type="checkbox" ${settings.logEnabled ? "checked" : ""}></div>
-    ${settings.logEnabled ? `<div class="toggle-row" style="top:${515 - shift}px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:${567 - shift}px">로그 폴더 열기</button>` : ""}`;
+    ${settings.logEnabled ? `<div class="toggle-row" style="top:${515 - shift}px"><span>입력 로그 기록</span><input data-pref="inputLogEnabled" type="checkbox" ${settings.inputLogEnabled ? "checked" : ""}></div><button class="open-logs" id="open-logs" style="top:${567 - shift}px">로그 폴더 열기</button>` : ""}
+    <button class="reset-settings" id="reset-settings" style="top:${(settings.logEnabled ? 567 + 38 : 471 + 36) + 32 - shift}px">설정 초기화</button>`;
   }
   if (settingsTab === "account") return accountMarkup();
   const labels = [["스피커 음량", "volume", 81, 109, 94], ["키보드 음량", "keyboardVolume", 227, 256, 239.5], ["마우스 음량", "mouseVolume", 296, 325, 309], ["타블렛 음량", "tabletVolume", 365, 394, 379]];
@@ -1335,8 +1345,7 @@ function settingsContent() {
     <h2 class="heading" style="top:167px">장치</h2>
     <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
-    ${SHOW_EFFECTS ? effectsMarkup(tabletShift) : ""}
-    <button class="reset-sound" id="reset-sound" style="top:${(SHOW_EFFECTS ? 850 : 548) - tabletShift}px">설정 초기화</button>`;
+    ${SHOW_EFFECTS ? effectsMarkup(tabletShift) : ""}`;
 }
 
 function balanceLabel() {
@@ -1740,7 +1749,7 @@ function bindSession() {
     openMemberMenu(Number(member.dataset.slot), event.clientX, event.clientY);
   });
   document.querySelector("#copy-code")?.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(roomCode); showCopyTip("복사 완료"); }
+    try { await navigator.clipboard.writeText(roomCode); showCopyTip("복사 완료 !"); }
     catch { showCopyTip("복사 실패"); }
   });
   document.querySelector("#public-toggle")?.addEventListener("click", event => {
@@ -2399,11 +2408,8 @@ function bindSettings() {
   document.querySelector("#open-logs")?.addEventListener("click", async () => {
     try { await invoke("open_log_folder"); } catch (error) { showToast(`로그 폴더를 열지 못했습니다. (${String(error?.message || error)})`); }
   });
-  document.querySelector("#reset-sound")?.addEventListener("click", () => { resetDialogOpen = true; render(); });
-  document.querySelector("#confirm-reset")?.addEventListener("click", () => {
-    Object.assign(settings, defaultSoundSettings());
-    resetDialogOpen = false; void applyAudioOutput(""); void persist(); render();
-  });
+  document.querySelector("#reset-settings")?.addEventListener("click", () => { resetDialogOpen = true; render(); });
+  document.querySelector("#confirm-reset")?.addEventListener("click", () => { resetDialogOpen = false; void resetAllSettings(); });
   document.querySelector("#cancel-reset")?.addEventListener("click", () => { resetDialogOpen = false; render(); });
   document.querySelector("#change-nickname")?.addEventListener("click", () => {
     settingsOpen = false; showPrompt("nickname", settings.nickname || "", "", true); promptFromSettings = true;
@@ -2577,6 +2583,20 @@ async function unlockAudio() {
     console.error("오디오를 시작하지 못했습니다.", error);
     diagnosticLog(`audio unlock failed: ${String(error)}`);
   }
+}
+
+// 설정 창의 모든 값을 기본값으로 되돌리고, 앱 내부(트레이, 로그, 소리 출력 등)에도 바로 반영한다.
+async function resetAllSettings() {
+  Object.assign(settings, defaultPreferences());
+  applyTheme();
+  const effects = [["set_logging", false], ["set_input_logging", false], ["set_minimize_to_tray", true], ["set_sleep_on_minimize", true], ["set_random_alpha_rows", true]];
+  for (const [command, enabled] of effects) {
+    try { await invoke(command, { enabled }); } catch (error) { console.error(error); }
+  }
+  await applyAudioOutput("");
+  sendSounds();
+  await persist();
+  render();
 }
 
 async function applyAudioOutput(deviceId, showErrors = true) {
