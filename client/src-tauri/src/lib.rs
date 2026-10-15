@@ -706,6 +706,22 @@ fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildInfo {
+    hash: String,
+    commit_time: Option<u64>,
+    built_at: Option<u64>,
+}
+
+// 개발 빌드(npm run build:dev)에서만 있는 git 해시, 커밋 시각, 빌드 시각(초). 정식 빌드에서는 None이다.
+#[tauri::command]
+fn app_build() -> Option<BuildInfo> {
+    let hash = option_env!("CLOUDROOM_BUILD_HASH")?.to_owned();
+    let seconds = |value: Option<&str>| value.and_then(|text| text.parse().ok());
+    Some(BuildInfo { hash, commit_time: seconds(option_env!("CLOUDROOM_BUILD_COMMIT_TIME")), built_at: seconds(option_env!("CLOUDROOM_BUILD_TIME")) })
+}
+
 #[tauri::command]
 async fn check_update(server_url: String) -> Result<Option<updater::UpdateInfo>, String> {
     updater::check(&server_url, env!("CARGO_PKG_VERSION")).await
@@ -907,7 +923,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

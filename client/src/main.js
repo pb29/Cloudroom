@@ -209,6 +209,8 @@ let updateInfo = null;
 let updateStatus = "idle";
 let updateProgress = 0;
 let appVersion = "0.1.0";
+let buildHash = ""; // 개발 빌드(npm run build:dev)에서만 값이 있다.
+let buildInfo = null;
 const diagnosticLogTimes = new Map();
 const adjectives = "가냘픈,가엾은,거센,거친,게으른,고마운,고운,귀여운,기쁜,난데없는,날랜,날카로운,너그러운,늦은,더운,덜된,동그란,뒤늦은,뛰어난,뜨거운,메스꺼운,무거운,무딘,무른,무서운,미끄러운,미운,바쁜,반가운,밝은,보드라운,부드러운,빠른,뽀얀,뿌연,새로운,서툰,성가신,센,수줍은,쏜살같은,아름다운,아쉬운,아픈,엄청난,여유로운,의심스러운,점잖은,조그만,지혜로운,짓궂은,푸른,한결같은,흐린,희망찬,한가로운".split(",");
 const animals = "고양이,강아지,거북이,토끼,뱀,사자,호랑이,표범,치타,하이에나,기린,코끼리,코뿔소,하마,악어,펭귄,부엉이,올빼미,곰,돼지,소,닭,독수리,타조,고릴라,오랑우탄,침팬지,원숭이,코알라,캥거루,고래,상어,칠면조,직박구리,쥐,청설모,메추라기,앵무새,삵,스라소니,판다,오소리,오리,거위,백조,두루미,고슴도치,두더지,아홀로틀,맹꽁이,너구리,개구리,두꺼비,카멜레온,이구아나,노루,제비,까치,고라니,수달,당나귀,순록,염소,공작,바다표범,들소,박쥐,참새,물개,바다사자,살모사,구렁이,얼룩말,산양,멧돼지,카피바라,도롱뇽,북극곰,퓨마,미어캣,코요테,라마,딱따구리,기러기,비둘기,스컹크,돌고래,까마귀,매,낙타,여우,사슴,늑대,재규어,알파카,양,다람쥐,담비".split(",");
@@ -1211,6 +1213,32 @@ function bindProfileDialog() {
   });
 }
 
+const pad2 = value => String(value).padStart(2, "0");
+
+function formatDateTime(seconds) {
+  const date = new Date(seconds * 1000);
+  return `${date.getFullYear()}.${pad2(date.getMonth() + 1)}.${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+function formatElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600), minutes = Math.floor(total % 3600 / 60), rest = total % 60;
+  return [hours ? `${hours}시간` : "", hours || minutes ? `${minutes}분` : "", `${rest}초`].filter(Boolean).join(" ");
+}
+
+// 커밋 해시에 커서를 올리면 몇 분 몇 초 전에 빌드했는지와 빌드한 시각을 보여 준다. (커서를 올린 순간의 시간으로 표시하고 실시간으로 바꾸지 않는다)
+function bindBuildHashTip() {
+  const hash = document.querySelector("#build-hash");
+  const tip = hash?.querySelector(".tip");
+  if (!hash || !tip) return;
+  hash.addEventListener("pointerenter", () => {
+    const lines = [];
+    if (buildInfo?.builtAt) lines.push(`${formatElapsed(Date.now() / 1000 - buildInfo.builtAt)} 전 빌드`);
+    if (buildInfo?.builtAt) lines.push(formatDateTime(buildInfo.builtAt));
+    tip.textContent = lines.join("\n");
+  });
+}
+
 function leaveDialogMarkup() {
   const othersRemain = sessionMembers.some(member => member.slot !== mySlot);
   const delegates = roomHost === mySlot && othersRemain;
@@ -1232,7 +1260,8 @@ function settingsMarkup() {
     ${emojiPickerOpen ? emojiPickerMarkup() : ""}
     <div class="settings-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>
     <div class="settings-scrollbar" id="settings-scrollbar" aria-hidden="true"><div class="settings-scroll-thumb"></div></div>
-    <button class="version" id="version-btn" type="button">v ${escapeHtml(appVersion)}<span class="tip">변경사항 확인</span></button>
+    ${buildHash ? `<span class="build-hash" id="build-hash">${escapeHtml(buildHash)}<span class="tip"></span></span>` : ""}
+    <button class="version" id="version-btn" type="button">${escapeHtml(appVersion)}<span class="tip">변경사항 확인</span></button>
   </div>`;
 }
 
@@ -2199,6 +2228,7 @@ function dispatchSessionEvent(type, payload) {
 }
 
 function bindSettings() {
+  bindBuildHashTip();
   document.querySelector("#version-btn")?.addEventListener("click", () => {
     changelogDialog = { entries: loadChangelog(), center: 0, scrollTop: 0 };
     render();
@@ -2550,6 +2580,7 @@ async function initialize() {
   } catch (error) { console.warn("진단 로그 위치를 확인하지 못했습니다.", error); }
   await installGlobalInputListener();
   try { appVersion = await invoke("app_version"); } catch (error) { console.warn(error); }
+  try { buildInfo = await invoke("app_build"); buildHash = buildInfo?.hash || ""; } catch (error) { console.warn(error); }
   try {
     await listen("update-progress", event => {
       const { received = 0, total = 0 } = event.payload || {};

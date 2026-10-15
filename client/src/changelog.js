@@ -15,7 +15,7 @@ export function changelogArticle(entry, index) {
   const heading = [
     entry.tagline ? `<b class="cl-tagline">${escapeHtml(entry.tagline)}</b>` : "",
     entry.date ? `<span class="cl-date">${escapeHtml(entry.date)}</span>` : "",
-    entry.version ? `<span class="cl-version">${escapeHtml(entry.version)}</span>` : "",
+    entry.version ? `<span class="cl-version">${escapeHtml(String(entry.version).replace(/^v\s*/i, ""))}</span>` : "",
   ].join("");
   const sections = (Array.isArray(entry.versions) ? entry.versions : []).filter(section => section && Array.isArray(section.items) && section.items.length);
   const body = sections.map(section => `<div class="cl-section">${section.number ? `<h3>${escapeHtml(section.number)}</h3>` : ""}<ul>${section.items.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>`).join("");

@@ -44,6 +44,10 @@ location / {
 - `CLOUDROOM_TRUST_PROXY` 0 또는 1
 - `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `client-version-osx.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
 
+- 개발 빌드를 구분하려면 `client`에서 `npm run build:dev`를 실행하세요. 실행 중인 Cloudroom을 닫고 빌드한 뒤 바로 실행합니다.
+- 현재 git 해시가 설정 화면의 버전 위에 `jq2dc1k`처럼 표시됩니다. 커밋하지 않은 변경이 있으면 `-dirty` 포함. 해시에 커서를 올리면 빌드한 지 얼마나 지났는지와 빌드한 시각이 보입니다.
+- 배포 파일은 만들지 않으며, `tauri build` 옵션은 `npm run build:dev -- --bundles app,dmg`처럼 `--` 뒤에 적습니다.
+
 ## Windows 클라이언트 빌드
 
 Rust 및 MSVC 설치가 필요합니다. Command Prompt에서 실행합니다.
