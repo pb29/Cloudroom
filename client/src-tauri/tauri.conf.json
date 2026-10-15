@@ -27,7 +27,7 @@
   "bundle": {
     "active": false,
     "icon": [
-      "../assets/cloudroom.ico"
+      "../assets/icon/cloudroom-icon.ico"
     ]
   }
 }

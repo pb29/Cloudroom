@@ -79,7 +79,7 @@ npm install
 npm run release:mac
 ```
 
-- macOS 설정은 `client/src-tauri/tauri.macos.conf.json`이 `tauri.conf.json` 위에 덮어씁니다(번들 대상 `app`, `dmg`, macOS 아이콘). 앱 번들에는 `assets/cloudroom-macos.icns`, 창 아이콘에는 PNG가 쓰이므로 둘 다 있어야 합니다. 아이콘을 바꾸면 `npx tauri icon assets/cloudroom-icon-macos.png -o <임시 폴더>`로 만든 `icon.icns`를 `assets/cloudroom-macos.icns`로 복사하세요.
+- macOS 설정은 `client/src-tauri/tauri.macos.conf.json`이 `tauri.conf.json` 위에 덮어씁니다(번들 대상 `app`, `dmg`, macOS 아이콘). 앱 번들에는 `assets/icon/cloudroom-icon-macos.icns`, 창 아이콘에는 PNG가 쓰이므로 둘 다 있어야 합니다. 아이콘을 바꾸면 `npx tauri icon assets/icon/cloudroom-icon-macos.png -o <임시 폴더>`로 만든 `icon.icns`를 `assets/icon/cloudroom-icon-macos.icns`로 복사하세요. 메뉴 막대 아이콘은 `assets/cloud_menubar.png`(투명 배경의 구름 모양, 템플릿 이미지)를 씁니다. 메뉴 막대에서는 높이 18pt로 줄여 보이므로 모양에 여백 없이 **높이 36px**(@2x)로 만드는 것이 알맞습니다.
 - Apple 개발자 서명·공증 없이 ad-hoc 서명(`signingIdentity: "-"`)만 합니다. 다른 Mac에서 받은 앱은 처음 실행 시 Gatekeeper에 막히므로 **시스템 설정 > 개인정보 보호 및 보안**에서 실행을 허용하거나 `xattr -dr com.apple.quarantine /Applications/Cloudroom.app`을 실행하세요.
 - 전역 키보드·마우스 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**)에서 Cloudroom을 허용해야 합니다. ad-hoc 서명이라 다시 빌드하면 권한이 풀릴 수 있으니, 그때는 목록에서 지우고 다시 추가하세요.
 - 기본은 빌드하는 Mac의 아키텍처용입니다. Intel + Apple Silicon 유니버설 빌드는 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 후 `npx tauri build --bundles app,dmg --target universal-apple-darwin && node scripts/make-mac-release.mjs`로 만듭니다.

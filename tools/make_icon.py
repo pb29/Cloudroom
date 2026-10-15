@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw
 SKY = (0x6E, 0xC3, 0xF5, 255)
 WHITE = (255, 255, 255, 255)
 HERE = os.path.dirname(__file__)
-OUT = os.path.join(HERE, "..", "apps", "desktop", "assets")
+OUT = os.path.join(HERE, "..", "client", "assets", "icon")
 
 
 def render(size):
@@ -27,9 +27,8 @@ def render(size):
 def main():
     os.makedirs(OUT, exist_ok=True)
     big = render(256)
-    big.save(os.path.join(OUT, "cloudroom.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    big.save(os.path.join(OUT, "cloudroom-icon.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     big.save(os.path.join(OUT, "cloudroom-icon.png"))
-    big.save(os.path.join(HERE, "..", "cloudroom-icon.png"))
 
 
 main()

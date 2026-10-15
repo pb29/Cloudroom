@@ -811,10 +811,16 @@ fn set_tray_visible<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visible: bool)
     }
 }
 
+// 트레이 아이콘. macOS 메뉴 막대에는 흰색 구름 모양(투명 배경)을 템플릿 이미지로 쓴다. 높이 18pt로 줄여 보이므로 높이 36px(@2x)가 알맞다.
+#[cfg(target_os = "macos")]
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/cloud_menubar.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icon/cloudroom-icon.png");
+
 fn build_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
     let exit = tauri::menu::MenuItem::with_id(app, "exit", "Cloudroom 종료", true, None::<&str>)?;
     let menu = tauri::menu::Menu::with_items(app, &[&exit])?;
-    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../assets/cloudroom-icon.png")));
+    let decoder = png::Decoder::new(std::io::Cursor::new(TRAY_ICON_PNG));
     let mut reader = decoder.read_info()?;
     let buffer_size = reader.output_buffer_size().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "icon PNG is too large"))?;
     let mut rgba = vec![0; buffer_size];
@@ -827,6 +833,7 @@ fn build_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Box<dy
     tauri::tray::TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("Cloudroom")
+        .icon_as_template(cfg!(target_os = "macos"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {

@@ -32,8 +32,8 @@ mod app {
         dpi::{LogicalSize, PhysicalPosition},
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder},
-        platform::windows::WindowBuilderExtWindows,
-        window::WindowBuilder,
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        window::{Icon, WindowBuilder},
     };
     use wry::{WebContext, WebViewBuilder};
 
@@ -163,6 +163,9 @@ mod app {
             .with_transparent(true)
             .with_resizable(false)
             .with_undecorated_shadow(false)
+            // 실행 파일에 넣은 아이콘(리소스 1번)을 작업 표시줄 등에 쓴다.
+            .with_window_icon(Icon::from_resource(1, None).ok())
+            .with_taskbar_icon(Icon::from_resource(1, None).ok())
             .with_visible(false)
             .with_inner_size(LogicalSize::new(WIDTH, 300.0))
             .build(&event_loop)
