@@ -2561,13 +2561,39 @@ async function startUpdate() {
   updateStatus = "downloading";
   updateProgress = 0;
   refreshUpdatePopup();
+  // 팝업이 뜬 뒤 서버의 파일이 바뀌었을 수 있으므로, 받기 전에 매번 서버의 최신 정보(주소, 해시)를 다시 읽는다.
+  // 받는 도중 파일이 또 바뀌어 해시가 맞지 않으면 한 번 더 최신 정보로 다시 시도한다.
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const latest = await fetchUpdateInfo();
+    if (latest === false) {
+      updateInfo = null; updateStatus = "idle"; refreshUpdatePopup();
+      showToast("이미 최신 버전이에요.");
+      return;
+    }
+    if (latest) updateInfo = latest;
+    try {
+      await invoke("apply_update", { info: updateInfo });
+      return;
+    } catch (error) {
+      lastError = error;
+      diagnosticLog(`update failed (attempt ${attempt + 1}): ${String(error)}`);
+      if (!String(error?.message || error).includes("sha256_mismatch")) break;
+    }
+  }
+  updateStatus = "error";
+  refreshUpdatePopup();
+  showToast(`업데이트에 실패했습니다. (${String(lastError?.message || lastError)})`);
+}
+
+// 서버의 최신 업데이트 정보. 새 버전이 없으면 false, 확인하지 못했으면 null을 돌려준다.
+async function fetchUpdateInfo() {
   try {
-    await invoke("apply_update", { info: updateInfo });
+    const info = await invoke("check_update", { serverUrl: settings.serverUrl });
+    return info || false;
   } catch (error) {
-    updateStatus = "error";
-    diagnosticLog(`update failed: ${String(error)}`);
-    refreshUpdatePopup();
-    showToast(`업데이트에 실패했습니다. (${String(error?.message || error)})`);
+    diagnosticLog(`update check failed: ${String(error)}`);
+    return null;
   }
 }
 
