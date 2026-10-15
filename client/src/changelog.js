@@ -7,10 +7,6 @@ export function launchChangelogEntries(entries, version) {
   return entries.filter(entry => entry.version && versionKey(entry.version) === versionKey(version) && changelogFlag(entry));
 }
 
-export function changelogWindow(center, count) {
-  return { start: Math.max(0, center - 3), end: Math.min(count, center + 4) };
-}
-
 export function changelogArticle(entry, index) {
   const heading = [
     entry.tagline ? `<b class="cl-tagline">${escapeHtml(entry.tagline)}</b>` : "",
@@ -23,81 +19,104 @@ export function changelogArticle(entry, index) {
 }
 
 export function changelogMarkup() {
-  return `<div class="modal-backdrop" id="changelog-dialog"><section class="modal-card changelog" role="dialog" aria-modal="true" aria-label="패치노트"><button class="cl-close" id="changelog-close" aria-label="패치노트 닫기"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M12 12 24 24M24 12 12 24"/></svg></button><section class="cl-scroll-wrap"><div class="cl-scroll" id="changelog-scroll" tabindex="0" aria-label="버전별 패치노트"><div class="cl-spacer cl-before" aria-hidden="true"></div><div class="cl-releases"></div><div class="cl-spacer cl-after" aria-hidden="true"></div></div><i class="cl-fade cl-fade-top" aria-hidden="true"></i><i class="cl-fade cl-fade-bottom" aria-hidden="true"></i></section></section></div>`;
+  return `<div class="modal-backdrop" id="changelog-dialog"><section class="modal-card changelog" role="dialog" aria-modal="true" aria-label="패치노트"><button class="cl-close" id="changelog-close" aria-label="패치노트 닫기"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M12 12 24 24M24 12 12 24"/></svg></button><section class="cl-scroll-wrap"><div class="cl-scroll" id="changelog-scroll" tabindex="0" aria-label="버전별 패치노트"></div><i class="cl-fade cl-fade-top" aria-hidden="true"></i><i class="cl-fade cl-fade-bottom" aria-hidden="true"></i></section><div class="cl-hint cl-hint-up" aria-hidden="true">위로 더 올리면\n최신 변경사항을 표시합니다.</div><div class="cl-hint cl-hint-down" aria-hidden="true">아래로 더 내리면\n이전 변경사항을 표시합니다.</div></section></div>`;
 }
 
-// Only the current release and up to three neighbours in either direction live in the DOM.
-// Measured spacer heights and an article anchor keep the viewport steady as the window moves.
+// 트랙패드처럼 작은 값이 연속으로 들어오는 스크롤은 이 간격(ms) 안에 이어지면 한 번으로 센다.
+export const WHEEL_GAP = 140;
+// 이 값 이상으로 한 번에 들어오는 스크롤은 마우스 휠로 보고, 휠 한 칸(100)마다 한 번으로 센다.
+export const WHEEL_NOTCH = 100;
+const MOUSE_DELTA = 40;
+// 끝에서 더 스크롤했을 때 안내가 뜨는 횟수, 안내가 완전히 나타난 뒤 버전이 바뀌는 횟수, 안내 애니메이션 시간(ms).
+export const HINT_AT = 5;
+export const SWITCH_AFTER = 5;
+export const HINT_ANIM = 200;
+// 이 시간(ms) 동안 스크롤이 없으면 센 횟수를 지운다.
+const IDLE_RESET = 1800;
+// 버전이 바뀐 직후 남은 스크롤 이벤트가 바로 다음 버전으로 넘기지 않도록 무시하는 시간(ms).
+const SWITCH_COOLDOWN = 500;
+
+export const newOverscroll = () => ({ direction: 0, count: 0, after: 0, shownAt: null, last: -Infinity });
+
+// 끝에서의 스크롤을 세는 순수 로직. 목록 끝에서 더 넘길 수 없는 방향이면 아무 일도 하지 않는다.
+// 1단계: 스크롤을 HINT_AT번 하면 안내가 뜬다. 2단계: 안내 애니메이션이 끝난 뒤부터 다시 SWITCH_AFTER번 하면 버전을 옮긴다.
+// 반환: { hint: 안내를 띄울 방향(-1 위, 1 아래, 0 없음), go: 버전을 옮길 방향(0이면 옮기지 않음) }
+// delta: 이벤트의 스크롤 양(픽셀). 마우스 휠은 이벤트마다 칸 수만큼 세고, 트랙패드는 이어진 스크롤을 한 번으로 센다.
+export function overscrollStep(state, direction, now, canGo, atEdge, delta = WHEEL_NOTCH) {
+  if (!direction || !canGo || !atEdge) { Object.assign(state, newOverscroll()); return { hint: 0, go: 0 }; }
+  if (direction !== state.direction) Object.assign(state, newOverscroll(), { direction });
+  const size = Math.abs(delta);
+  const inputs = size >= MOUSE_DELTA ? Math.max(1, Math.round(size / WHEEL_NOTCH)) : now - state.last > WHEEL_GAP ? 1 : 0;
+  state.last = now;
+  if (state.shownAt === null) {
+    state.count += inputs;
+    if (state.count < HINT_AT) return { hint: 0, go: 0 };
+    state.shownAt = now;
+    return { hint: direction, go: 0 };
+  }
+  // 안내가 나타나는 동안의 스크롤은 세지 않는다.
+  if (now - state.shownAt < HINT_ANIM) return { hint: direction, go: 0 };
+  state.after += inputs;
+  if (state.after >= SWITCH_AFTER) { Object.assign(state, newOverscroll()); return { hint: 0, go: direction }; }
+  return { hint: direction, go: 0 };
+}
+
+// 한 번에 한 버전만 보여 준다. entries[0]이 최신이고, 아래로 넘기면 이전(index+1), 위로 넘기면 최신(index-1) 버전이다.
+// 내용이 짧으면 아래는 빈 공간으로 남는다. 끝에서 스크롤을 계속하면 안내가 뜨고, 더 하면 버전이 바뀐다.
 export function bindChangelogDialog(state, close) {
   const dialog = document.querySelector("#changelog-dialog");
   const scroll = dialog.querySelector("#changelog-scroll");
   const wrap = dialog.querySelector(".cl-scroll-wrap");
-  const releases = dialog.querySelector(".cl-releases");
-  const before = dialog.querySelector(".cl-before");
-  const after = dialog.querySelector(".cl-after");
-  const heights = state.heights ||= state.entries.map(() => 320);
-  let range;
+  const hints = { [-1]: dialog.querySelector(".cl-hint-up"), 1: dialog.querySelector(".cl-hint-down") };
+  state.index = Math.min(Math.max(0, state.index || 0), Math.max(0, state.entries.length - 1));
+  const counter = newOverscroll();
+  let idleTimer = 0;
+  let ignoreUntil = 0;
   let frame = 0;
-  const sum = (start, end) => heights.slice(start, end).reduce((total, height) => total + height, 0);
-  const articles = () => [...releases.children];
-  const measure = () => {
-    const lastIndex = state.entries.length - 1;
-    for (const article of articles()) {
-      const index = Number(article.dataset.index);
-      // Let even a short final release reach the top and fully push out the previous title.
-      if (lastIndex > 0 && index === lastIndex) article.style.minHeight = `${scroll.clientHeight}px`;
-      heights[index] = article.offsetHeight;
-    }
-    before.style.height = `${sum(0, range.start)}px`;
-    after.style.height = `${sum(range.end, heights.length)}px`;
-  };
-  const draw = center => {
-    const next = changelogWindow(center, state.entries.length);
-    if (range && next.start === range.start && next.end === range.end) return;
-    const anchor = articles().find(article => Number(article.dataset.index) === center);
-    const offset = anchor ? anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top : sum(0, center) - scroll.scrollTop;
-    range = next;
-    releases.innerHTML = state.entries.slice(range.start, range.end).map((entry, index) => changelogArticle(entry, range.start + index)).join("");
-    measure();
-    const replacement = articles().find(article => Number(article.dataset.index) === center);
-    if (replacement) scroll.scrollTop += replacement.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset;
-  };
-  const update = () => {
+
+  const showHint = direction => { for (const key of [-1, 1]) hints[key].classList.toggle("visible", Number(key) === direction); };
+  const resetCount = () => { Object.assign(counter, newOverscroll()); showHint(0); };
+  const updateFades = () => {
     frame = 0;
+    const head = scroll.querySelector(".cl-head");
     const bounds = scroll.getBoundingClientRect();
-    const current = articles().find(article => article.getBoundingClientRect().bottom > bounds.top + 1 && article.getBoundingClientRect().top <= bounds.top + 1);
-    let center = current ? Number(current.dataset.index) : 0;
-    if (!current) {
-      let bottom = heights[0] || 0;
-      while (center < heights.length - 1 && bottom <= scroll.scrollTop) bottom += heights[++center];
-    }
-    if (!state.entries.length) return;
-    state.center = center;
-    draw(state.center);
-    const article = articles().find(candidate => Number(candidate.dataset.index) === state.center);
-    const head = article.querySelector(".cl-head");
-    const headBounds = head?.getBoundingClientRect();
-    const incoming = article.nextElementSibling?.querySelector(".cl-head")?.getBoundingClientRect();
-    const headBottom = headBounds ? Math.max(0, headBounds.bottom - bounds.top) : 0;
-    const pushing = !!headBounds && headBounds.top < bounds.top - .5;
-    const titleNear = !!incoming && incoming.top < bounds.top + headBottom + 34;
-    wrap.style.setProperty("--cl-head-bottom", `${headBottom}px`);
-    wrap.classList.toggle("cl-top-overflow", scroll.scrollTop > 1 && !pushing && !titleNear);
-    wrap.classList.toggle("cl-bottom-overflow", scroll.scrollTop < scroll.scrollHeight - scroll.clientHeight - 1 && !pushing);
-    state.scrollTop = scroll.scrollTop;
+    wrap.style.setProperty("--cl-head-bottom", `${head ? Math.max(0, head.getBoundingClientRect().bottom - bounds.top) : 0}px`);
+    wrap.classList.toggle("cl-top-overflow", scroll.scrollTop > 1);
+    wrap.classList.toggle("cl-bottom-overflow", scroll.scrollTop < scroll.scrollHeight - scroll.clientHeight - 1);
   };
-  const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
-  draw(state.center || 0);
-  scroll.scrollTop = state.scrollTop || 0;
-  update();
-  scroll.addEventListener("scroll", schedule, { passive: true });
-  const observer = new ResizeObserver(() => {
-    const anchor = articles().find(article => Number(article.dataset.index) === state.center);
-    const offset = anchor?.getBoundingClientRect().top;
-    measure();
-    if (anchor && offset !== undefined) scroll.scrollTop += anchor.getBoundingClientRect().top - offset;
-    schedule();
-  });
+  const scheduleFades = () => { if (!frame) frame = requestAnimationFrame(updateFades); };
+  const show = (index, where) => {
+    state.index = index;
+    const entry = state.entries[index];
+    scroll.innerHTML = entry ? changelogArticle(entry, index) : "";
+    scroll.scrollTop = where === "bottom" ? scroll.scrollHeight : 0;
+    resetCount();
+    updateFades();
+  };
+  const atTop = () => scroll.scrollTop <= 1;
+  const atBottom = () => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
+
+  show(state.index, "top");
+  scroll.addEventListener("scroll", scheduleFades, { passive: true });
+  dialog.addEventListener("wheel", event => {
+    const direction = Math.sign(event.deltaY);
+    const now = performance.now();
+    if (!direction || now < ignoreUntil) return;
+    const canGo = direction > 0 ? state.index < state.entries.length - 1 : state.index > 0;
+    // 줄/쪽 단위로 들어오는 값은 픽셀로 바꿔서 센다.
+    const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaMode === 2 ? event.deltaY * 600 : event.deltaY;
+    const result = overscrollStep(counter, direction, now, canGo, direction > 0 ? atBottom() : atTop(), delta);
+    clearTimeout(idleTimer);
+    if (!result.hint && !result.go && !counter.count && !counter.after) { showHint(0); return; }
+    idleTimer = setTimeout(resetCount, IDLE_RESET);
+    if (result.go) {
+      ignoreUntil = now + SWITCH_COOLDOWN;
+      show(state.index + result.go, result.go > 0 ? "top" : "bottom");
+      return;
+    }
+    showHint(result.hint);
+  }, { passive: true });
+  const observer = new ResizeObserver(scheduleFades);
   observer.observe(scroll);
   dialog.querySelector("#changelog-close").addEventListener("click", close);
   dialog.addEventListener("click", event => { if (event.target === dialog) close(); });
@@ -109,7 +128,7 @@ export function bindChangelogDialog(state, close) {
     (document.activeElement === button ? scroll : button).focus({ preventScroll: true });
   };
   dialog.addEventListener("keydown", trapFocus);
-  return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  return () => { observer.disconnect(); cancelAnimationFrame(frame); clearTimeout(idleTimer); };
 }
 
 export function parseYamlLite(text) {

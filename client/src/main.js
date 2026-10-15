@@ -2312,7 +2312,7 @@ function dispatchSessionEvent(type, payload) {
 function bindSettings() {
   bindBuildHashTip();
   document.querySelector("#version-btn")?.addEventListener("click", () => {
-    changelogDialog = { entries: loadChangelog(), center: 0, scrollTop: 0 };
+    changelogDialog = { entries: loadChangelog(), index: 0 }; // 설정에서 열면 최신 버전부터 보여 준다.
     render();
   });
   const content = document.querySelector(".settings-content");
@@ -2706,8 +2706,10 @@ async function initialize() {
   const updated = seenVersion ? seenVersion !== appVersion : !!(settings.nickname?.trim() || settings.token);
   if (seenVersion !== appVersion) { settings.lastSeenVersion = appVersion; await persist(); }
   if (updated) {
-    const entries = launchChangelogEntries(loadChangelog(), appVersion);
-    if (entries.length) changelogDialog = { entries, center: 0, scrollTop: 0 };
+    // 업데이트 후 처음 켰을 때도 설정에서 여는 것과 같은 팝업을 쓰고, 지금 버전의 변경사항부터 보여 준다.
+    const all = loadChangelog();
+    const current = launchChangelogEntries(all, appVersion)[0];
+    if (current) changelogDialog = { entries: all, index: all.indexOf(current) };
   }
   if (settings.resumeCode && settings.resumeKey && leftSeatValid()) {
     const success = await resumeSession();
