@@ -99,7 +99,7 @@ const defaultSoundSettings = () => ({
 });
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
-  theme: "cloudroom", ...defaultSoundSettings(),
+  theme: "cloudroom", systemTheme: false, lightTheme: "cloudroom", darkTheme: "darkcloud", ...defaultSoundSettings(),
   minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
 });
 const initialSettings = {
@@ -287,8 +287,23 @@ cloudArtCanvas.width = 600;
 cloudArtCanvas.height = 420;
 drawCloud(cloudArtCanvas.getContext("2d"), -66.0667 - CLOUD_ART_LEFT, HOME_CLOUD_Y - CLOUD_ART_TOP, 1, 0.06, 3.742);
 
+// 테마 목록. 라이트 모드와 다크 모드에서 고를 수 있는 테마는 따로 정한다.
+const THEMES = [["cloudroom", "구름"], ["darkcloud", "먹구름"], ["pastel", "파스텔"]];
+const LIGHT_THEMES = ["cloudroom", "pastel"];
+const DARK_THEMES = ["darkcloud"];
+const themeName = id => THEMES.find(([key]) => key === id)?.[1] || "";
+const pickTheme = (id, allowed, fallback) => allowed.includes(id) ? id : fallback;
+const systemPrefersDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
+// "시스템 연동 테마"를 켜면 시스템의 라이트/다크 모드에 따라 고른 테마를 쓴다.
+function effectiveTheme() {
+  if (settings.systemTheme) {
+    return systemPrefersDark() ? pickTheme(settings.darkTheme, DARK_THEMES, "darkcloud") : pickTheme(settings.lightTheme, LIGHT_THEMES, "cloudroom");
+  }
+  return pickTheme(settings.theme, THEMES.map(([id]) => id), "cloudroom");
+}
+
 function applyTheme() {
-  document.documentElement.dataset.theme = ["cloudroom", "pastel", "darkcloud"].includes(settings.theme) ? settings.theme : "cloudroom";
+  document.documentElement.dataset.theme = effectiveTheme();
   paintSky(backgroundCanvas, 130.9);
   paintSky(homeBackgroundCanvas, null);
   const ctx = cloudArtCanvas.getContext("2d");
@@ -1306,13 +1321,21 @@ function settingsMarkup() {
 
 function settingsContent() {
   if (settingsTab === "display") {
-    const themes = [["cloudroom", "Cloudroom"], ["pastel", "파스텔"], ["darkcloud", "먹구름"]];
-    const current = themes.some(([id]) => id === settings.theme) ? settings.theme : "cloudroom";
-    return `<h2 class="heading" style="top:25px">일반</h2><div class="volume-label" style="top:${ROW_TOP + 5}px">테마</div>
-    <div class="dropdown" data-dd="theme" style="top:${ROW_TOP - 1}px">
-      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="테마 선택"><span>${escapeHtml(themes.find(([id]) => id === current)[1])}</span></button>
-      <ul class="dd-list" role="listbox">${themes.map(([id, name]) => `<li role="option" data-value="${id}" class="${id === current ? "selected" : ""}">${name}</li>`).join("")}</ul>
+    const dropdown = (key, label, top, value, ids, disabled = false) => `<div class="volume-label${disabled ? " disabled" : ""}" style="top:${top + 5}px">${label}</div>
+    <div class="dropdown${disabled ? " disabled" : ""}" data-dd="${key}" style="top:${top - 1}px">
+      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="${label} 선택"${disabled ? " disabled" : ""}><span>${escapeHtml(themeName(value))}</span></button>${disabled ? '<span class="tip">시스템 연동을 비활성화 해야\n일반 테마를 사용할 수 있습니다.</span>' : ""}
+      <ul class="dd-list" role="listbox">${ids.map(id => `<li role="option" data-value="${id}" class="${id === value ? "selected" : ""}">${themeName(id)}</li>`).join("")}</ul>
     </div>`;
+    const sync = !!settings.systemTheme;
+    const toggleTop = ROW_TOP + 56; // 시스템 연동은 일반 테마 바로 아래에 고정하고, 라이트/다크 테마는 그 아래에 나타난다.
+    const tight = 52; // 라이트 테마, 다크 테마, 시스템 연동 사이의 간격
+    // 라이트/다크 테마 옵션은 시스템 연동을 켰을 때만 보인다.
+    const modeRows = sync ? `${dropdown("lightTheme", "라이트 테마", toggleTop + tight, pickTheme(settings.lightTheme, LIGHT_THEMES, "cloudroom"), LIGHT_THEMES)}
+    ${dropdown("darkTheme", "다크 테마", toggleTop + tight * 2, pickTheme(settings.darkTheme, DARK_THEMES, "darkcloud"), DARK_THEMES)}` : "";
+    return `<h2 class="heading" style="top:25px">테마</h2>
+    ${dropdown("theme", "일반 테마", ROW_TOP, pickTheme(settings.theme, THEMES.map(([id]) => id), "cloudroom"), THEMES.map(([id]) => id), sync)}
+    <div class="toggle-row" style="top:${toggleTop}px"><span>시스템 연동</span><input data-pref="systemTheme" type="checkbox" ${sync ? "checked" : ""}></div>
+    ${modeRows}`;
   }
   if (settingsTab === "notify") {
     const states = settings.notificationSounds || {};
@@ -2379,6 +2402,7 @@ function bindSettings() {
       if (input.checked) await unlockAudio();
     }
     await persist();
+    if (input.dataset.pref === "systemTheme") { applyTheme(); render(); }
     if (input.dataset.pref === "logEnabled") {
       try { await invoke("set_logging", { enabled: settings.logEnabled }); } catch (error) { console.error(error); }
       diagnosticLog("logging enabled");
@@ -2458,6 +2482,7 @@ function bindDropdowns(content) {
     const key = dropdown.dataset.dd;
     button.addEventListener("click", async event => {
       event.stopPropagation();
+      if (dropdown.classList.contains("disabled")) return;
       if (dropdown.classList.contains("open")) { closeDropdowns(); return; }
       closeDropdowns(dropdown);
       if (key === "speakerDevice") {
@@ -2487,7 +2512,7 @@ function bindDropdowns(content) {
       closeDropdowns();
       await persist();
       if (key === "speakerDevice") await applyAudioOutput(settings.speakerDevice || "");
-      if (key === "theme") applyTheme();
+      if (key === "theme" || key === "lightTheme" || key === "darkTheme") applyTheme();
     });
   });
   document.querySelector("#settings-overlay").addEventListener("pointerdown", event => { if (!event.target.closest(".dropdown")) closeDropdowns(); });
@@ -2659,6 +2684,8 @@ async function initialize() {
   loadChatCache();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   applyTheme();
+  // 시스템의 라이트/다크 모드가 바뀌면 "시스템 연동 테마"를 켠 경우에 바로 따라간다.
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (settings.systemTheme) applyTheme(); });
   document.addEventListener("pointerdown", () => {
     if (settings.listenSelf) void unlockAudio();
   }, { once: true, capture: true });

@@ -11,14 +11,16 @@
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 :root[data-theme="darkcloud"] {
   color-scheme: dark;
-  --hl: #8ab7de; --hl-dark: #a5c9e8; --hl-soft: #405773;
+  --hl: #4d7fab; --hl-dark: #6393be; --hl-soft: #3b5878;
   --hl-text: #d0dfed; --hl-text-soft: #a0b4c9; --hl-text-dark: #ecf3fa;
   --hl-pale: #293a50; --hl-pale-2: #344a63; --hl-mid: #3c536e;
-  --hl-tint: #8ab7de24; --hl-fade: #8ab7de30;
-  --sky: #101925; --surface: #233145; --on-accent: #142234; --droplet: #8ab7de; --error-text: #f39b9b;
-  --cloud-top: #2c3c52; --cloud-base: #26364b; --cloud-bottom: #203045;
-  --cloud-mid: #29394f; --cloud-low: #26364b; --cloud-foot: #1d2c40;
-  --cloud-glow: #7799bb; --cloud-glow-opacity: .12; --cloud-shadow-rgb: 0, 0, 0;
+  --hl-tint: #4d7fab30; --hl-fade: #0f1722cc;
+  --sky: #101925; --surface: #233145; --on-accent: #eef5fb; --droplet: #27374c; --error-text: #f39b9b;
+  /* 먹구름의 구름은 그라데이션 없이 단색으로 그린다. */
+  --cloud-top: #27374c; --cloud-base: #27374c; --cloud-bottom: #27374c;
+  --cloud-mid: #27374c; --cloud-low: #27374c; --cloud-foot: #27374c;
+  --cloud-glow: #27374c; --cloud-glow-opacity: 0; --cloud-shadow-rgb: 0, 0, 0;
+  --entry: #344a63;
 }
 body { background: var(--sky); user-select: none; }
 .sky-rect { fill: var(--sky); }
@@ -76,12 +78,15 @@ button { border: 0; cursor: pointer; }
 :hover > .tip { opacity: 1; transform: translate(-50%, 0); }
 .droplet { position: fixed; z-index: 20; top: 16px; right: 18px; width: 35px; height: 49px; padding: 0; background: transparent; transition: transform .14s ease; }
 .droplet:hover { transform: scale(1.08); }
-.droplet .tip { left: auto; right: 0; bottom: auto; top: calc(100% + 8px); background: #fff; color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); transform: translate(0, -4px); }
+.droplet .tip { left: auto; right: 0; bottom: auto; top: calc(100% + 8px); background: var(--surface); color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); transform: translate(0, -4px); }
 .droplet:hover > .tip { transform: translate(0, 0); }
 .droplet svg { width: 35px; height: 49px; overflow: visible; filter: drop-shadow(0 2px 4px rgba(110,164,195,.18)); }
 .droplet svg path { fill: var(--droplet); }
 .droplet .droplet-x { position: absolute; left: 0; top: 0; width: 35px; height: 49px; filter: none; }
-.droplet .droplet-x path { fill: none; stroke: var(--hl-text-soft); stroke-width: 4.4; stroke-linecap: butt; }
+.droplet .droplet-x path { fill: none; stroke: var(--hl-text); stroke-width: 4.4; stroke-linecap: butt; }
+/* 떠나기/더보기 버튼처럼 바탕은 테마의 표면색이고, 호버하면 안쪽 모양 색이 한 단계 진해진다. */
+.droplet svg path { transition: fill .15s ease, stroke .15s ease; }
+.droplet:hover .droplet-x path { stroke: var(--hl-text-dark); }
 .toast { position: fixed; z-index: 30; top: 8px; left: 50%; display: flex; align-items: center; gap: 16px; max-width: calc(100vw - 32px); padding: 11px 18px; border-radius: 12px; background: rgba(255,255,255,.97); box-shadow: 0 8px 26px rgba(88,137,165,.2); font-size: 15px; opacity: 0; pointer-events: none; transform: translate(-50%, -150%); transition: transform .18s ease, opacity .18s ease; }
 .toast.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
 .toast-action { padding: 6px 13px; border-radius: 8px; background: var(--hl); color: var(--on-accent); }
@@ -201,7 +206,7 @@ button { border: 0; cursor: pointer; }
 .modal-backdrop.still, .modal-backdrop.still .modal-card { animation: none; }
 @keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modal-pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.reset-settings { position: absolute; top: 875px; right: 16px; width: 155px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 16px; }
+.reset-settings { position: absolute; top: 875px; left: 381px; width: 140px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 16px; }
 .display-note { position: absolute; top: 72px; left: 16px; margin: 0; color: #8a94a0; font-size: 18px; }
 .account-buttons { position: absolute; top: 165px; left: 16px; display: flex; gap: 12px; }
 .account-buttons button { width: 154px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 17px; }
@@ -405,8 +410,12 @@ button { border: 0; cursor: pointer; }
 :root[data-theme="darkcloud"] .greeting { color: var(--hl-text-dark); text-shadow: none; }
 :root[data-theme="darkcloud"] :is(.setup-card, .update-popup, .toast, .modal-card, .dd-list, .pill) { background: var(--surface); box-shadow: 0 12px 38px #0005; }
 :root[data-theme="darkcloud"] .settings-cloud path { fill: var(--surface); }
-:root[data-theme="darkcloud"] .code-entry input::placeholder,
-:root[data-theme="darkcloud"] :is(.enter-button, .search-button) { color: var(--on-accent); }
+/* 먹구름: 메인 화면의 코드 입력칸과 찾기 버튼은 어두운 바탕에 밝은 글씨로 보인다. */
+:root[data-theme="darkcloud"] .code-entry input { color: var(--hl-text); }
+:root[data-theme="darkcloud"] .code-entry input::placeholder { color: var(--hl-text-soft); }
+:root[data-theme="darkcloud"] :is(.enter-button, .search-button) { color: var(--hl-text-soft); }
+:root[data-theme="darkcloud"] .enter-button:hover { background: var(--hl-soft); color: var(--hl-text-dark); }
+:root[data-theme="darkcloud"] .search-button:hover, :root[data-theme="darkcloud"] .search-button.returning, :root[data-theme="darkcloud"] .search-button.returning:hover { color: var(--on-accent); }
 :root[data-theme="darkcloud"] .chat-input,
 :root[data-theme="darkcloud"] .chat-input::placeholder { color: var(--hl-text); }
 :root[data-theme="darkcloud"] .setup-hint { color: var(--hl-text-soft); }
@@ -456,3 +465,11 @@ button { border: 0; cursor: pointer; }
 .setup-card { width: min(440px, 78%); padding: 28px 30px 26px; }
 .setup-card h1 { font-weight: 700; }
 .setup-card label, .update-popup, .toast, .dd-list li { font-weight: 700; }
+/* 먹구름: 설정, 떠나기, 더보기 버튼은 구름과 같은 색이다. */
+:root[data-theme="darkcloud"] .session-fab { background: var(--cloud-base); }
+/* 테마 설정: 시스템 연동 중에는 일반 테마 선택을 막고, 막힌 드롭다운에 커서를 올리면 위에 이유를 안내한다. (안내가 흐려지지 않게 버튼과 이름만 흐리게 한다) */
+.volume-label.disabled, .dropdown.disabled .dd-button { opacity: .5; }
+.dropdown.disabled .dd-button { cursor: default; }
+.dropdown.disabled .dd-button:hover { background-color: var(--hl); }
+.dropdown > .tip { left: auto; right: 0; font-size: 15px; white-space: pre; text-align: center; transform: translate(0, 4px); }
+.dropdown:hover > .tip { transform: translate(0, 0); }

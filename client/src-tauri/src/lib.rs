@@ -117,6 +117,9 @@ struct Preferences {
     handle: Option<String>,
     emoji: String,
     theme: String,
+    system_theme: bool,
+    light_theme: String,
+    dark_theme: String,
     volume: u8,
     speaker_device: Option<String>,
     speaker_device_name: Option<String>,
@@ -179,7 +182,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             server_url: "https://cr.nanliburusu.com/".into(), username: None, token: None,
-            is_guest: false, nickname: String::new(), handle: None, emoji: "1f4a7".into(), theme: "cloudroom".into(), volume: 50,
+            is_guest: false, nickname: String::new(), handle: None, emoji: "1f4a7".into(), theme: "cloudroom".into(), system_theme: false, light_theme: "cloudroom".into(), dark_theme: "darkcloud".into(), volume: 50,
             speaker_device: None, speaker_device_name: None,
             keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "prototype".into(), tablet_sound: "paper".into(),
