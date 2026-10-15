@@ -41,12 +41,31 @@ fn start_menu_shortcut() -> Option<PathBuf> {
     env_path("APPDATA").map(|dir| dir.join(r"Microsoft\Windows\Start Menu\Programs\Cloudroom.lnk"))
 }
 
-pub fn log(dir: &Path, message: &str) {
+// 진행 기록은 메모리에만 쌓아 두고, 문제가 생겼을 때만 파일(logs/installer.log)에 쓴다.
+// 성공하면 파일을 만들지도 지우지도 않는다. (로그 파일을 지우는 동작은 악성 코드가 흔적을 지우는 방식과 비슷해 보안 프로그램이 의심할 수 있다)
+static BUFFER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// 진행 기록을 메모리에 남긴다.
+pub fn log(_dir: &Path, message: &str) {
+    if let Ok(mut buffer) = BUFFER.lock() {
+        buffer.push(format!("[{}] {message}", timestamp()));
+    }
+}
+
+/// 문제가 생겼을 때: 지금까지 쌓인 기록과 함께 파일에 쓴다.
+pub fn fail(dir: &Path, message: &str) {
+    log(dir, message);
+    let lines = BUFFER.lock().map(|mut buffer| std::mem::take(&mut *buffer)).unwrap_or_default();
     let logs = dir.join("logs");
     let _ = fs::create_dir_all(&logs);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(logs.join("installer.log")) {
-        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(file, "[{seconds}] {message}");
+        for line in lines {
+            let _ = writeln!(file, "{line}");
+        }
     }
 }
 

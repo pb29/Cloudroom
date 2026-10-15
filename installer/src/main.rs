@@ -247,7 +247,7 @@ mod app {
                     if let Some(app) = shared.installed_app.lock().unwrap().clone() {
                         if let Err(error) = sys::launch(&app) {
                             if let Some(dir) = &shared.dir {
-                                sys::log(dir, &format!("launch failed: {error}"));
+                                sys::fail(dir, &format!("launch failed: {error}"));
                             }
                         }
                     }
@@ -311,7 +311,7 @@ mod app {
                         // 업데이트는 질문 없이 끝낸다. 앱을 다시 실행하고 잠깐 완료 화면을 보여 준 뒤 닫는다.
                         if shared.args.relaunch {
                             if let Err(error) = sys::launch(&app) {
-                                sys::log(dir, &format!("relaunch failed: {error}"));
+                                sys::fail(dir, &format!("relaunch failed: {error}"));
                             }
                         }
                         thread::sleep(Duration::from_millis(1200));
@@ -319,7 +319,7 @@ mod app {
                     }
                 }
                 Err(message) => {
-                    sys::log(dir, &format!("install error: {message}"));
+                    sys::fail(dir, &format!("install error: {message}"));
                     let _ = proxy.send_event(UserEvent::Js(format!("window.__fail({})", js_string(&message))));
                 }
             }

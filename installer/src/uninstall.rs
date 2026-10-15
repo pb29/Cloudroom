@@ -61,7 +61,9 @@ pub fn run(dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Re
     }
     progress(100.0);
     if !problems.is_empty() {
-        sys::log(&std::env::temp_dir(), &format!("uninstall leftovers: {}", problems.join(" | ")));
+        // 지우지 못한 것이 있으면 원인을 볼 수 있게 기록을 남긴다.
+        let target = if dir.exists() { dir.to_path_buf() } else { std::env::temp_dir() };
+        sys::fail(&target, &format!("uninstall leftovers: {}", problems.join(" | ")));
     }
     Ok(())
 }

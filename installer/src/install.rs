@@ -55,7 +55,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
     });
     if let Err(error) = extracted {
         let _ = fs::remove_file(&new_app);
-        log(format!("extract failed: {error}"));
+        sys::fail(dir, &format!("extract failed: {error}"));
         return Err("설치 파일이 손상되었습니다. 다시 받아 주세요.".into());
     }
     progress(91.0);
@@ -68,7 +68,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         if had_old && !app.exists() {
             let _ = fs::rename(&old_app, &app);
         }
-        sys::log(dir, &format!("install failed, rolled back: {reason}"));
+        sys::fail(dir, &format!("install failed, rolled back: {reason}"));
         "설치하지 못했습니다. 이전 버전은 그대로 유지됩니다.\n실행 중인 Cloudroom을 닫고 다시 시도해 주세요.".to_string()
     };
     if had_old {
@@ -91,10 +91,10 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
     if settings.system {
         let size_kb = ((payload.meta.raw_len + stub.len() as u64) / 1024).min(u32::MAX as u64) as u32;
         if let Err(error) = sys::register_uninstall(dir, &payload.meta.version, size_kb) {
-            log(format!("register failed: {error}"));
+            sys::fail(dir, &format!("register failed: {error}"));
         }
         if let Err(error) = sys::create_shortcut(&app) {
-            log(format!("shortcut failed: {error}"));
+            sys::fail(dir, &format!("shortcut failed: {error}"));
         }
     }
     let _ = sys::remove_file_retry(&old_app);
