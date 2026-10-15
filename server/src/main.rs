@@ -186,7 +186,7 @@ impl AppState {
         };
         if needs_migration {
             match write_accounts(&data_dir, &accounts) {
-                Ok(()) => eprintln!("accounts.json migrated to multi-line format"),
+                Ok(()) => eprintln!("accounts.json rewritten (join order, lowercase handles)"),
                 Err(e) => eprintln!("accounts.json migration failed: {e}"),
             }
         }
@@ -968,7 +968,7 @@ fn send_error(member: &Arc<Member>, error: &str) { send(member, ServerMessage { 
 fn valid_username(s: &str) -> bool { (3..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') }
 fn valid_password(s: &str) -> bool { (8..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()) }
 fn strong_password(s: &str) -> bool { s.bytes().any(|b| b.is_ascii_alphabetic()) && s.bytes().any(|b| b.is_ascii_digit()) }
-fn valid_handle(s: &str) -> bool { (3..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.') }
+fn valid_handle(s: &str) -> bool { (3..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') }
 fn handle_taken(data: &AccountData, handle: &str, except: Option<&str>) -> bool {
     data.accounts.iter().any(|(user, account)| Some(user.as_str()) != except && account.handle.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(handle)))
 }
