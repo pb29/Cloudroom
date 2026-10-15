@@ -18,13 +18,15 @@ if (!version) {
 
 // 설치 프로그램은 직접 만든 실행 파일(installer 폴더)에 압축한 앱을 붙여서 만든다.
 //   [설치 프로그램 본체][압축한 앱][메타 JSON][메타 길이 u32][매직 8바이트]   (installer/src/payload.rs와 같은 구조)
-const targetDirs = [join(clientDir, "..", "target", "release"), join(clientDir, "src-tauri", "target", "release")];
-const findIn = file => targetDirs.map(directory => join(directory, file)).find(existsSync);
-const appExe = findIn("cloudroom.exe");
-const stubExe = findIn("cloudroom-installer.exe");
+const releaseDirs = [join(clientDir, "..", "target", "release"), join(clientDir, "src-tauri", "target", "release")];
+// 설치 프로그램은 앱과 별도의 workspace(installer 폴더)라서 결과물도 installer/target에 있다.
+const installerDirs = [join(clientDir, "..", "installer", "target", "release")];
+const findIn = (directories, file) => directories.map(directory => join(directory, file)).find(existsSync);
+const appExe = findIn(releaseDirs, "cloudroom.exe");
+const stubExe = findIn(installerDirs, "cloudroom-installer.exe");
 if (!appExe || !stubExe) {
-  console.error(`${!appExe ? "cloudroom.exe" : "cloudroom-installer.exe"}를 찾지 못했습니다. (target/release)`);
-  console.error("npm run release가 앱(tauri build --no-bundle)과 설치 프로그램(cargo build -p cloudroom-installer --release)을 먼저 빌드합니다.");
+  console.error(`${!appExe ? "cloudroom.exe" : "cloudroom-installer.exe"}를 찾지 못했습니다. (target/release, installer/target/release)`);
+  console.error("npm run release가 앱(tauri build --no-bundle)과 설치 프로그램(cargo build --release --manifest-path ../installer/Cargo.toml)을 먼저 빌드합니다.");
   process.exit(1);
 }
 

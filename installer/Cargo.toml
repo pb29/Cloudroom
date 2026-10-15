@@ -4,6 +4,17 @@ version = "0.1.5"
 edition = "2024"
 description = "Cloudroom installer and uninstaller (one executable, two modes)"
 
+# 앱, 서버와 별도의 workspace다. 제거 프로그램(uninstall.exe)은 이 프로그램을 복사한 것이라 작을수록 좋아서,
+# 아래 release 설정(크기 우선)을 이 프로그램에만 적용한다. 앱과 서버의 빌드 설정에는 영향이 없다.
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [[bin]]
 name = "cloudroom-installer"
 path = "src/main.rs"
