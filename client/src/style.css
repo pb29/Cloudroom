@@ -155,9 +155,9 @@ button { border: 0; cursor: pointer; }
 .settings-fades .fade-bottom { left: 0; bottom: 0; width: 100%; height: 34px; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to top, #000 0%, transparent 100%); mask-composite: intersect; }
 .settings-fades.has-top-overflow .fade-top, .settings-fades.has-bottom-overflow .fade-bottom { opacity: 1; }
 .settings-inner { position: relative; width: 550px; min-height: 1px; }
-.heading { position: absolute; left: 9px; margin: 0; color: var(--hl-text); font-size: 26px; line-height: 32px; font-weight: 400; }
+.heading { position: absolute; left: 9px; margin: 0; color: var(--hl-text); font-size: 26px; line-height: 32px; font-weight: 700; }
 .volume-label { position: absolute; left: 16px; width: 300px; height: 26px; color: var(--hl-text); font-size: 18px; line-height: 26px; }
-.volume-tooltip { position: absolute; z-index: 3; display: block; padding: 3px 9px; border-radius: 13px; background: var(--surface); color: var(--hl-text); font-size: 15px; line-height: 20px; white-space: nowrap; opacity: 0; pointer-events: none; transform: translateX(-50%); transition: opacity .12s ease; }
+.volume-tooltip { position: absolute; z-index: 3; display: block; padding: 3px 9px; border-radius: 13px; background: #75ccff; color: #fff; box-shadow: 0 2px 8px rgba(46,100,140,.2); font-size: 15px; line-height: 20px; white-space: nowrap; opacity: 0; pointer-events: none; transform: translateX(-50%); transition: opacity .12s ease; }
 .volume-slider:hover + .volume-tooltip, .volume-slider:focus-visible + .volume-tooltip { opacity: 1; }
 .volume-slider { position: absolute; left: 16px; width: 244px; height: 14px; margin: 0; appearance: none; background: transparent; }
 .volume-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--hl) var(--percent), var(--hl-pale-2) var(--percent)); }
@@ -447,24 +447,20 @@ button { border: 0; cursor: pointer; }
 .setup-submit.active:not(:disabled):hover { background: var(--hl-dark); color: var(--on-accent); }
 .setup-eye:hover { background: var(--hl-pale-2); }
 .setup-extra:hover, .setup-link:hover { background: var(--hl-dark); filter: none; transform: scale(1.03); }
-/* 메인 메뉴: 코드 입력칸은 입력 중에 아주 약간 커지고, 참가 버튼은 호버하면 화살표가 살짝 움직인다. */
+/* 메인 메뉴: 코드 입력칸은 입력 중에 아주 약간 커진다. */
 .code-entry { transition: transform .15s ease; }
 .code-entry:focus-within { transform: scale(1.012); }
 .enter-button { transition: background .15s ease, color .15s ease; }
-.enter-button svg { transition: transform .15s ease; }
-.enter-button:hover svg { transform: translateX(3px); }
-/* 토글 스위치: 호버하면 가운데 원이 아니라 배경(알약)의 색이 바뀐다. */
-:root { --toggle-hover: var(--hl-soft); }
-:root[data-theme="darkcloud"] { --toggle-hover: var(--hl-soft); }
-.toggle-row input { transition: background .16s ease; }
-.switch:not(.disabled) input:not(:checked):hover, .toggle-row input:not(:checked):hover { background: var(--toggle-hover); }
-.switch:not(.disabled) input:checked:hover, .toggle-row input:checked:hover { background: var(--hl-dark); }
+/* 토글 스위치: 호버하면 배경(알약)은 5%, 가운데 원은 2%만 어두워진다. */
+.switch input, .toggle-row input { transition: background .16s ease, box-shadow .15s ease; }
+.switch:not(.disabled) input:hover, .toggle-row input:hover { box-shadow: inset 0 0 0 40px rgba(0, 0, 0, .05); }
+.switch:not(.disabled) input:hover::after, .toggle-row input:hover::after { filter: brightness(.98); }
 /* 앱 전역 팝업 스타일: "떠나기" 팝업처럼 둥근 카드, 같은 그림자, 굵은 글씨로 통일한다. */
 :root { --popup-shadow: 0 4px 16px rgba(46,120,170,.22); }
 .setup-card, .update-popup, .toast, .dd-list, .emoji-picker { border-radius: 14px; background: var(--surface); box-shadow: var(--popup-shadow); }
 .setup-card { width: min(440px, 78%); padding: 28px 30px 26px; }
 .setup-card h1 { font-weight: 700; }
-.setup-card label, .update-popup, .toast, .dd-list li { font-weight: 700; }
+.setup-card label, .update-popup, .toast { font-weight: 700; }
 /* 먹구름: 설정, 떠나기, 더보기 버튼은 구름과 같은 색이다. */
 :root[data-theme="darkcloud"] .session-fab { background: var(--cloud-base); }
 /* 테마 설정: 시스템 연동 중에는 일반 테마 선택을 막고, 막힌 드롭다운에 커서를 올리면 위에 이유를 안내한다. (안내가 흐려지지 않게 버튼과 이름만 흐리게 한다) */
@@ -473,3 +469,17 @@ button { border: 0; cursor: pointer; }
 .dropdown.disabled .dd-button:hover { background-color: var(--hl); }
 .dropdown > .tip { left: auto; right: 0; font-size: 15px; white-space: pre; text-align: center; transform: translate(0, 4px); }
 .dropdown:hover > .tip { transform: translate(0, 0); }
+/* 공개된 구름 찾기 버튼과 설정의 왼쪽 메뉴: 호버하면 살짝 커진다. */
+.search-button { transition: color .15s ease, background .15s ease, transform .14s ease; }
+.search-button:hover { transform: scale(1.05); }
+.settings-tabs button { transition: background .15s ease, color .15s ease, transform .14s ease; }
+.settings-tabs button:hover { transform: scale(1.04); }
+/* 음량 조절 바: 노브에 커서를 올리면 아주 살짝 커진다. */
+.volume-slider::-webkit-slider-thumb, .menu-volume input::-webkit-slider-thumb { transition: transform .12s ease; }
+.volume-slider::-webkit-slider-thumb:hover, .menu-volume input::-webkit-slider-thumb:hover { transform: scale(1.1); }
+/* 설정 왼쪽 메뉴는 선택한 메뉴만, 드롭다운 목록은 선택된 항목만 굵게 보인다. */
+.settings-tabs button.active { font-weight: 700; }
+.dd-list li.selected { font-weight: 700; }
+/* 드롭다운 항목 사이에 간격을 두어 선택된 항목과 호버한 항목의 배경이 붙어 보이지 않게 한다. */
+.dd-list li { padding: 9px 12px; }
+.dd-list li + li { margin-top: 4px; }

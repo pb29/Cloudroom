@@ -1539,7 +1539,7 @@ function positionVolumeTooltip(slider, tooltip) {
   const progress = (Number(slider.value) - min) / Math.max(1, max - min);
   const thumbSize = 21;
   tooltip.style.left = `${slider.offsetLeft + thumbSize / 2 + progress * (slider.clientWidth - thumbSize)}px`;
-  tooltip.style.top = `${slider.offsetTop - tooltip.offsetHeight - 7}px`;
+  tooltip.style.top = `${slider.offsetTop - tooltip.offsetHeight - 11}px`;
 }
 
 function bindHome() {
