@@ -481,7 +481,7 @@ function showPrompt(step, value = "", error = "", cancelable = false) {
 function promptValid(step, value) {
   if (step === "username") return /^[a-z0-9_.]{3,32}$/.test(value);
   if (step === "password") return value.length >= 8 && value.length <= 32;
-  if (step === "handle") return /^[A-Za-z0-9_.]{3,16}$/.test(value);
+  if (step === "handle") return /^[a-z0-9_.]{3,16}$/.test(value);
   if (step === "passwordConfirm" || step === "login") return value.length > 0 && value.length <= 128;
   if (step === "nickname") return value.trim().length > 0 && Array.from(value.trim()).length <= 128 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
   return false;
@@ -506,7 +506,7 @@ function updatePrompt() {
   if (!input) return;
   const p = promptState;
   if (p.step === "username") input.value = input.value.toLowerCase();
-  if (p.step === "handle") input.value = input.value.replace(/[^A-Za-z0-9_.]/g, "");
+  if (p.step === "handle") input.value = input.value.toLowerCase().replace(/[^a-z0-9_.]/g, "");
   p.value = input.value;
   p.valid = promptValid(p.step, p.value);
   p.error = "";
