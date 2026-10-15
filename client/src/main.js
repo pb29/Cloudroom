@@ -609,7 +609,7 @@ async function submitPrompt() {
       promptState.error = ""; promptState.value = "";
       render(); startLockTimer(); return;
     }
-    const messages = { username_taken: "이미 사용 중인 ID입니다.", invalid_username: "ID 형식이 올바르지 않습니다.", invalid_password: "비밀번호는 8~32자의 영문, 숫자, 특수문자만 사용할 수 있어요.", weak_password: "영문과 숫자를 포함해주세요.", handle_taken: "이미 사용 중인 사용자명입니다.", invalid_handle: "사용자명 형식이 올바르지 않습니다.", invalid_credentials: "ID 또는 비밀번호가 올바르지 않습니다.", rate_limited: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.", unauthorized: "로그인이 만료되었어요. 다시 로그인해주세요." };
+    const messages = { username_taken: "이미 사용 중인 ID입니다.", invalid_username: "ID 형식이 올바르지 않습니다.", invalid_password: "비밀번호는 8~32자의 영문, 숫자, 특수문자만 사용할 수 있어요.", weak_password: "영문과 숫자를 포함해주세요.", handle_taken: "사용할 수 없는 사용자명입니다.", invalid_handle: "사용자명 형식이 올바르지 않습니다.", invalid_credentials: "ID 또는 비밀번호가 올바르지 않습니다.", rate_limited: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요.", unauthorized: "로그인이 만료되었어요. 다시 로그인해주세요." };
     promptState.error = step === "login" && code === "invalid_credentials" && extra.attempts ? `비밀번호가 올바르지 않습니다. (${extra.attempts}/${extra.max || 5})` : (messages[code] || code || "요청을 처리하지 못했습니다.");
     promptState.value = value; render(); document.querySelector("#setup-input")?.focus();
   } finally {
@@ -1094,7 +1094,7 @@ function scheduleChatLock() {
   if (roomChat && chatLockAt > Date.now()) chatLockTimer = setTimeout(() => { if (view === "session") updateSessionView(); }, chatLockAt - Date.now() + 50);
 }
 
-// 나가기/더보기 버튼과 옵션 팝업은 설정 물방울처럼 창 크기에 맞춰 화면 모서리에 고정한다. (stage 밖에 그린다)
+// 떠나기/더보기 버튼과 옵션 팝업은 설정 물방울처럼 창 크기에 맞춰 화면 모서리에 고정한다. (stage 밖에 그린다)
 function sessionControlsMarkup() {
   const isHost = roomHost === mySlot;
   return `<button class="session-fab leave-cloud" id="leave-room" aria-label="구름에서 떠나기">${leaveArrowSvg}<span class="tip">구름에서 떠나기</span></button>
@@ -1171,7 +1171,7 @@ function leaveDialogMarkup() {
   const othersRemain = sessionMembers.some(member => member.slot !== mySlot);
   const delegates = roomHost === mySlot && othersRemain;
   const message = delegates ? "이 구름에서 떠날까요?\n호스트를 무작위로 다른 사람에게 위임합니다." : "이 구름에서 떠날까요?";
-  return `<div class="modal-backdrop" id="leave-dialog"><section class="modal-card${delegates ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="leave-title"><p id="leave-title">${escapeHtml(message)}</p><div><button class="modal-confirm" id="leave-confirm">나가기</button><button class="modal-cancel" id="leave-cancel">취소</button></div></section></div>`;
+  return `<div class="modal-backdrop" id="leave-dialog"><section class="modal-card${delegates ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="leave-title"><p id="leave-title">${escapeHtml(message)}</p><div><button class="modal-confirm" id="leave-confirm">떠나기</button><button class="modal-cancel" id="leave-cancel">취소</button></div></section></div>`;
 }
 
 function bindLeaveDialog() {
@@ -1536,7 +1536,7 @@ function restoreBlockedChat() {
 }
 
 function bindSession() {
-  // 설정 창이 열려 있으면 나가기/더보기 버튼이 그려지지 않으므로 없는 경우를 허용한다.
+  // 설정 창이 열려 있으면 떠나기/더보기 버튼이 그려지지 않으므로 없는 경우를 허용한다.
   document.querySelector("#leave-room")?.addEventListener("click", () => { setOptionsOpen(false); leaveDialogOpen = true; render(); });
   document.querySelector("#more-options")?.addEventListener("click", () => setOptionsOpen(!optionsOpen));
   bindEdgeFades(document.querySelector("#members-area"));
@@ -1826,7 +1826,7 @@ function reconnectFailed(message) {
   showToast(message);
 }
 
-// "나가기"로 나간 뒤에도 서버가 자리를 오프라인으로 유지하는 시간(서버 LEAVE_GRACE와 같게 맞춘다).
+// "떠나기"로 나간 뒤에도 서버가 자리를 오프라인으로 유지하는 시간(서버 LEAVE_GRACE와 같게 맞춘다).
 const isResumeIntent = () => sessionIntent === "resume" || sessionIntent === "rejoin";
 // 방금 나간 구름의 자리가 아직 남아 있는지. 시간이 지났으면 기록을 지운다.
 function leftSeatValid() {
