@@ -1210,7 +1210,7 @@ function settingsContent() {
     // 맥은 절전 모드 줄이 빠지므로 그 아래 항목을 한 줄만큼 당긴다.
     const shift = IS_MAC ? ROW_STEP : 0;
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
-    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템 트레이에 최소화</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
+    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
     ${IS_MAC ? "" : `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>`}
     <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2 - shift}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
     <h2 class="heading" style="top:${254 - shift}px">시간</h2>

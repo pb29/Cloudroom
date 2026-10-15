@@ -766,7 +766,7 @@ fn restart_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn set_minimize_to_tray(enabled: bool) {
+fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
     MINIMIZE_TO_TRAY.store(enabled, Ordering::Relaxed);
 }
 
@@ -775,6 +775,56 @@ fn set_sleep_on_minimize(app: tauri::AppHandle, enabled: bool) {
     SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
     if !enabled {
         // 옵션을 끄는 순간 Low 상태로 남아 있지 않도록 되돌린다.
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || set_tray_visible(&handle, enabled));
+}
+
+const TRAY_ID: &str = "main";
+
+// "시스템 트레이에 최소화"(macOS는 "메뉴 막대에서 보기")를 켠 동안에만 트레이 아이콘을 둔다.
+fn set_tray_visible<R: tauri::Runtime>(app: &tauri::AppHandle<R>, visible: bool) {
+    if !visible {
+        let _ = app.remove_tray_by_id(TRAY_ID);
+        return;
+    }
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return;
+    }
+    if let Err(error) = build_tray(app) {
+        diagnostic_log(format!("tray icon failed: {error}"));
+    }
+}
+
+fn build_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
+    let exit = tauri::menu::MenuItem::with_id(app, "exit", "Cloudroom 종료", true, None::<&str>)?;
+    let menu = tauri::menu::Menu::with_items(app, &[&exit])?;
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../assets/cloudroom-icon.png")));
+    let mut reader = decoder.read_info()?;
+    let buffer_size = reader.output_buffer_size().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "icon PNG is too large"))?;
+    let mut rgba = vec![0; buffer_size];
+    let frame = reader.next_frame(&mut rgba)?;
+    if frame.color_type != png::ColorType::Rgba {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "tray icon must be RGBA PNG").into());
+    }
+    rgba.truncate(frame.buffer_size());
+    let icon = tauri::image::Image::new_owned(rgba, frame.width, frame.height);
+    tauri::tray::TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip("Cloudroom")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "exit" {
+                app.exit(0);
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
         apply_webview_memory(&app, false);
     }
 }
@@ -848,8 +898,10 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
+    let startup_tray = startup_settings.minimize_to_tray;
+    MINIMIZE_TO_TRAY.store(startup_tray, Ordering::Relaxed);
         .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
-        .setup(|app| {
+        .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
             #[cfg(windows)]
@@ -872,35 +924,7 @@ pub fn run() {
                     }
                 }
             }
-            let open = tauri::menu::MenuItem::with_id(app, "open", "열기", true, None::<&str>)?;
-            let exit = tauri::menu::MenuItem::with_id(app, "exit", "종료", true, None::<&str>)?;
-            let menu = tauri::menu::Menu::with_items(app, &[&open, &exit])?;
-            let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("../../assets/cloudroom-icon.png")));
-            let mut reader = decoder.read_info()?;
-            let buffer_size = reader.output_buffer_size().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "icon PNG is too large"))?;
-            let mut rgba = vec![0; buffer_size];
-            let frame = reader.next_frame(&mut rgba)?;
-            if frame.color_type != png::ColorType::Rgba {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "tray icon must be RGBA PNG").into());
-            }
-            rgba.truncate(frame.buffer_size());
-            let icon = tauri::image::Image::new_owned(rgba, frame.width, frame.height);
-            tauri::tray::TrayIconBuilder::new()
-                .icon(icon)
-                .tooltip("Cloudroom")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "open" => show_main_window(app),
-                    "exit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .build(app)?;
+            set_tray_visible(app.handle(), startup_tray);
             Ok(())
         })
         .on_window_event(|window, event| match event {
