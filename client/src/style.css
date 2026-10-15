@@ -213,7 +213,7 @@ button { border: 0; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
 
 .profile { position: absolute; top: 76px; left: 16px; right: 16px; display: flex; align-items: center; gap: 18px; height: 72px; }
-.profile-emoji { flex: 0 0 auto; display: grid; place-items: center; width: 72px; height: 72px; padding: 0; border-radius: 50%; background: var(--hl-pale); transition: background .15s ease, transform .14s ease; }
+.profile-emoji { position: relative; flex: 0 0 auto; display: grid; place-items: center; width: 72px; height: 72px; padding: 0; border-radius: 50%; background: var(--hl-pale); transition: background .15s ease, transform .14s ease; }
 .profile-emoji:hover { background: var(--hl-pale-2); transform: scale(1.05); }
 .profile-emoji .emoji { width: 46px; height: 46px; }
 .profile-names { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }
@@ -222,6 +222,7 @@ button { border: 0; cursor: pointer; }
 .profile-handle { overflow: hidden; color: var(--hl-text-soft); font-size: 16px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .logout-button { position: absolute; top: 440px; right: 16px; width: 154px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 17px; }
 .emoji-backdrop { position: absolute; z-index: 5; inset: 0; display: grid; place-items: center; background: rgba(54,86,105,.28); }
+.emoji-backdrop.fixed { position: fixed; z-index: 46; }
 .emoji-picker { width: 400px; border-radius: 18px; background: #f8fdff; box-shadow: 0 12px 38px rgba(54,102,129,.25); }
 .emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
 .emoji-grid button { display: grid; place-items: center; aspect-ratio: 1; padding: 0; border-radius: 10px; background: transparent; }
@@ -263,6 +264,8 @@ button { border: 0; cursor: pointer; }
 .emoji-scrollbar:hover .emoji-thumb, .emoji-thumb:hover, .emoji-thumb:active { background: var(--hl-soft); }
 .profile-card { width: min(380px, calc(100vw - 40px)); text-align: left; }
 .profile-head { display: flex; align-items: center; gap: 18px; margin-bottom: 20px; }
+/* .modal-card button의 크기·모서리가 덮어쓰지 않도록 설정 화면과 같은 둥근 72px로 맞춘다. */
+.modal-card button.profile-emoji { min-width: 0; width: 72px; height: 72px; border-radius: 50%; }
 .profile-emoji.static { cursor: default; }
 .profile-emoji.static:hover { background: var(--hl-pale); transform: none; }
 .profile-names { display: flex; flex-direction: column; min-width: 0; gap: 2px; }

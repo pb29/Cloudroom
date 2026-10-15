@@ -178,6 +178,7 @@ const SEAT_X = [-1, -1 / 3, 1 / 3, 1];
 let optionsOpen = false;
 let leaveDialogOpen = false;
 let emojiPickerOpen = false;
+let profileEmojiPicker = false; // 구름에서 내 프로필을 보다가 아이콘을 바꾸는 중
 let promptFromSettings = false;
 let lockTimer = null;
 let profileData = null;
@@ -306,6 +307,7 @@ function render() {
   changelogCleanup?.();
   changelogCleanup = null;
   if (!settingsOpen) emojiPickerOpen = false;
+  if (!profileData || view !== "session") profileEmojiPicker = false;
   const keepScroll = settingsOpen && !settingsScrollReset ? (document.querySelector(".settings-content")?.scrollTop || 0) : 0;
   settingsScrollReset = false;
   const refocusChat = document.activeElement?.id === "chat-input" && !chatDialogOpen && !leaveDialogOpen && !profileData && !settingsOpen;
@@ -331,6 +333,7 @@ function render() {
   ${view === "home" && returnDialogOpen ? returnDialogMarkup() : ""}
   ${view === "home" && inputAccessDialog ? inputAccessMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
+  ${view === "session" && profileData && profileEmojiPicker ? emojiPickerMarkup(true) : ""}
   ${changelogDialog ? changelogMarkup() : ""}
   <div id="toast" class="toast" role="status"></div>`;
   if (view !== "session") { leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; }
@@ -348,6 +351,7 @@ function render() {
   bindReturnDialog();
   bindInputAccessDialog();
   bindProfileDialog();
+  bindEmojiPicker();
   bindChangelogDialog();
   if (view === "prompt") bindPrompt(); else if (view === "home") bindHome(); else if (view === "session") bindSession();
   if (refocusChat) {
@@ -1204,7 +1208,11 @@ function profileDialogMarkup() {
   if (data.created) rows.push(["가입 시기:", formatDate(data.created)]);
   rows.push(["이 구름에서 머무른 시간:", formatStay(Number(data.stayed) || 0), "stayed"]);
   rows.push(["이 구름에서 입력한 횟수:", `${Number(data.events || 0).toLocaleString("ko-KR")}회`, "events"]);
-  return `<div class="modal-backdrop" id="profile-dialog"><section class="modal-card profile-card" role="dialog" aria-modal="true"><header class="profile-head"><span class="profile-emoji static">${emojiImg(data.emoji || DEFAULT_EMOJI)}</span><span class="profile-names">${names}</span></header><ul class="profile-stats">${rows.map(([label, value, key]) => `<li${key ? ` data-stat="${key}"` : ""}><span>${label}</span> ${escapeHtml(value)}</li>`).join("")}</ul></section></div>`;
+  const mine = data.slot === mySlot;
+  const icon = mine
+    ? `<button class="profile-emoji" id="profile-pick-emoji" type="button" aria-label="아이콘 변경">${emojiImg(data.emoji || DEFAULT_EMOJI)}<span class="tip">아이콘 변경</span></button>`
+    : `<span class="profile-emoji static">${emojiImg(data.emoji || DEFAULT_EMOJI)}</span>`;
+  return `<div class="modal-backdrop" id="profile-dialog"><section class="modal-card profile-card" role="dialog" aria-modal="true"><header class="profile-head">${icon}<span class="profile-names">${names}</span></header><ul class="profile-stats">${rows.map(([label, value, key]) => `<li${key ? ` data-stat="${key}"` : ""}><span>${label}</span> ${escapeHtml(value)}</li>`).join("")}</ul></section></div>`;
 }
 
 let profileRefreshTimer = null;
@@ -1215,7 +1223,7 @@ function startProfileRefresh() {
     if (!profileData || view !== "session") { clearInterval(profileRefreshTimer); profileRefreshTimer = null; return; }
     if (document.hidden) return;
     void invoke("send_session_text", { text: JSON.stringify({ t: "profile", slot: profileData.slot }) }).catch(() => {});
-  }, 1500);
+  }, 1000);
 }
 
 function updateProfileStats() {
@@ -1229,6 +1237,7 @@ function updateProfileStats() {
 }
 
 function bindProfileDialog() {
+  document.querySelector("#profile-pick-emoji")?.addEventListener("click", () => { profileEmojiPicker = true; render(); });
   document.querySelector("#profile-dialog")?.addEventListener("click", event => {
     if (event.target.id === "profile-dialog") { profileData = null; render(); }
   });
@@ -1351,13 +1360,13 @@ function accountMarkup() {
     ? `<b class="profile-nick">${escapeHtml(nickname)}</b><span class="profile-handle">@${escapeHtml(handle)}</span>`
     : `<b class="profile-nick big">${escapeHtml(displayName())}</b>`;
   return `<h2 class="heading" style="top:25px">계정</h2>
-    <div class="profile"><button class="profile-emoji" id="pick-emoji" aria-label="프로필 이모지 변경">${emojiImg(settings.emoji)}</button><div class="profile-names">${names}</div></div>
+    <div class="profile"><button class="profile-emoji" id="pick-emoji" aria-label="아이콘 변경">${emojiImg(settings.emoji)}<span class="tip">아이콘 변경</span></button><div class="profile-names">${names}</div></div>
     <div class="account-buttons"><button id="change-nickname">별명 변경</button>${hasAccount ? '<button id="change-handle">사용자명 변경</button>' : ""}</div>
     <button class="logout-button" id="logout">로그아웃</button>`;
 }
 
-function emojiPickerMarkup() {
-  return `<div class="emoji-backdrop" id="emoji-backdrop"><section class="emoji-picker" role="dialog" aria-label="프로필 이모지 선택"><div class="emoji-scroll" id="emoji-scroll"><div class="emoji-grid">${emojiIds.map(id => `<button type="button" data-emoji="${id}" class="${id === settings.emoji ? "selected" : ""}">${emojiImg(id)}</button>`).join("")}</div></div><div class="emoji-scrollbar" id="emoji-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section></div>`;
+function emojiPickerMarkup(fixed = false) {
+  return `<div class="emoji-backdrop${fixed ? " fixed" : ""}" id="emoji-backdrop"><section class="emoji-picker" role="dialog" aria-label="아이콘 변경"><div class="emoji-scroll" id="emoji-scroll"><div class="emoji-grid">${emojiIds.map(id => `<button type="button" data-emoji="${id}" class="${id === settings.emoji ? "selected" : ""}">${emojiImg(id)}</button>`).join("")}</div></div><div class="emoji-scrollbar" id="emoji-scrollbar" aria-hidden="true"><div class="emoji-thumb"></div></div></section></div>`;
 }
 
 function bindFadingScrollbar(content, scrollbar) {
@@ -1403,6 +1412,20 @@ function bindFadingScrollbar(content, scrollbar) {
   thumb.addEventListener("pointerup", () => { dragStart = null; hideAfterPause(); });
   update();
   return update;
+}
+
+// 아이콘 선택 창은 설정 - 계정과 구름의 내 프로필에서 같이 쓴다.
+function bindEmojiPicker() {
+  bindEmojiScroll();
+  document.querySelector("#emoji-backdrop")?.addEventListener("click", event => {
+    const choice = event.target.closest?.("[data-emoji]");
+    if (choice) {
+      settings.emoji = choice.dataset.emoji; void persist(); sendSounds();
+      if (profileData && profileData.slot === mySlot) profileData.emoji = settings.emoji;
+      refreshMembers();
+    }
+    emojiPickerOpen = false; profileEmojiPicker = false; render();
+  });
 }
 
 function bindEmojiScroll() {
@@ -1783,6 +1806,7 @@ document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   closeMemberMenu();
   if (changelogDialog) { changelogDialog = null; render(); return; }
+  if (profileEmojiPicker) { profileEmojiPicker = false; render(); return; }
   if (!settingsOpen) return;
   if (document.querySelector(".dropdown.open")) { closeDropdowns(); return; }
   if (emojiPickerOpen) { emojiPickerOpen = false; render(); return; }
@@ -2385,15 +2409,6 @@ function bindSettings() {
     settingsOpen = false; showPrompt("nickname", settings.nickname || "", "", true); promptFromSettings = true;
   });
   document.querySelector("#pick-emoji")?.addEventListener("click", () => { emojiPickerOpen = true; render(); });
-  bindEmojiScroll();
-  document.querySelector("#emoji-backdrop")?.addEventListener("click", event => {
-    const choice = event.target.closest?.("[data-emoji]");
-    if (choice) {
-      settings.emoji = choice.dataset.emoji; void persist(); sendSounds();
-      refreshMembers();
-    }
-    emojiPickerOpen = false; render();
-  });
   document.querySelector("#change-handle")?.addEventListener("click", () => {
     settingsOpen = false; showPrompt("handle", settings.handle || "", "", true); promptFromSettings = true;
   });
