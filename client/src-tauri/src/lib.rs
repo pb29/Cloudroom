@@ -742,18 +742,25 @@ fn input_access() -> bool {
     true
 }
 
+// 처음 요청할 때는 macOS 권한 프롬프트(허용하면 목록에 앱이 자동으로 추가됨)만 띄운다.
+// 한 번 답한 뒤에는 macOS가 프롬프트를 다시 띄우지 않으므로 그때만 시스템 설정을 연다.
 #[tauri::command]
 fn request_input_access() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        let marker = settings_path()?.with_file_name("input-access-asked");
+        let asked = marker.exists();
         let granted = macos_input::request_input_access();
-        diagnostic_log(format!("macOS Input Monitoring requested; granted={granted}"));
-        // After the first answer macOS stops prompting, so always open the pane as well.
-        std::process::Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())?;
+        diagnostic_log(format!("macOS Input Monitoring requested; asked_before={asked} granted={granted}"));
+        if !asked {
+            let _ = fs::write(&marker, b"1");
+        } else if !granted {
+            std::process::Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

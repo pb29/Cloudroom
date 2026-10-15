@@ -405,9 +405,9 @@ async function checkInputAccess() {
 
 function inputAccessMarkup() {
   const message = inputAccessDialog === "ask"
-    ? "키보드 입력 소리를 내려면\n입력 모니터링 권한이 필요합니다.\n시스템 설정에서 Cloudroom을 허용해 주세요."
-    : "Cloudroom을 허용한 뒤 앱을 다시 시작해야 적용됩니다.\n이미 켜져 있다면 목록에서 Cloudroom을\n지우고(−) 다시 추가해 주세요.";
-  const confirm = inputAccessDialog === "ask" ? "설정 열기" : "다시 시작";
+    ? "장치 입력 인식을 위해\n입력 모니터링 권한이 필요합니다.\n시스템 설정에서 Cloudroom을 허용해 주세요."
+    : "Cloudroom을 허용한 뒤 앱을 다시 시작해야 적용됩니다.\n이미 허용되어 있다면 목록에서 Cloudroom을\n지우고(−) 다시 추가해 주세요.";
+  const confirm = inputAccessDialog === "ask" ? "권한 허용" : "다시 시작";
   return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="input-access-confirm">${confirm}</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
 }
 
@@ -415,7 +415,7 @@ function bindInputAccessDialog() {
   document.querySelector("#input-access-confirm")?.addEventListener("click", () => {
     if (inputAccessDialog === "ask") {
       inputAccessDialog = "restart"; render();
-      void invoke("request_input_access").catch(error => { diagnosticLog(`input access: failed to open settings: ${error}`); showToast("시스템 설정을 열지 못했어요."); });
+      void invoke("request_input_access").catch(error => { diagnosticLog(`input access: request failed: ${error}`); showToast("권한을 요청하지 못했어요."); });
       return;
     }
     void invoke("restart_app").catch(error => console.error(error));
@@ -1687,8 +1687,25 @@ document.addEventListener("keydown", event => {
 window.addEventListener("blur", closeMemberMenu);
 window.addEventListener("resize", closeMemberMenu);
 
+// 입력 모니터링 권한 확인은 가볍기 때문에 구름에 들어가기 직전마다 한다. 연결이 끊겼다가 다시 붙는 경우는 제외한다.
+async function inputAccessGranted() {
+  if (!IS_MAC) return true;
+  try { return await invoke("input_access"); } catch (error) { console.warn(error); return true; }
+}
+
 async function connectSession() {
   if (sessionAttempting) return;
+  if (IS_MAC && !reconnecting) {
+    sessionAttempting = true;
+    const granted = await inputAccessGranted();
+    sessionAttempting = false;
+    if (!granted) {
+      diagnosticLog(`session: blocked (intent=${sessionIntent}); macOS Input Monitoring not granted`);
+      // 시작할 때 이어서 들어가려던 경우에는 메인 화면의 권한 확인이 안내한다.
+      if (sessionIntent !== "resume") { inputAccessChecked = true; inputAccessDialog = "ask"; if (view === "home") render(); }
+      return;
+    }
+  }
   const attemptId = ++sessionAttemptId;
   pendingSessionEvents = [];
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
