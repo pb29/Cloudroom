@@ -1798,6 +1798,12 @@ function bindSession() {
     event.preventDefault();
     togglePin(sw.dataset.pin);
   }));
+  // macOS 트랙패드 우클릭은 click 없이 체크박스에 change만 일으켜 스위치가 저절로 넘어간다. 실제 상태로 되돌린다.
+  // (일반 클릭은 preventDefault로 취소되므로 change가 오지 않는다)
+  for (const [id, current] of [["#public-toggle", () => roomPublic], ["#chat-toggle", () => roomChat]]) {
+    const input = document.querySelector(id);
+    input?.addEventListener("change", () => { input.checked = !!current(); });
+  }
   document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("pointerleave", () => {
     const tip = sw.querySelector(".pin-tip");
     if (!tip?.dataset.blocked) return;
