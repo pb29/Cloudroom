@@ -52,8 +52,7 @@ button { border: 0; cursor: pointer; }
 .setup-submit:disabled { opacity: .6; }
 .setup-hint { min-height: 24px; margin: 11px 4px 0; color: #94b8ca; font-size: 14px; white-space: pre-line; }
 .setup-hint.error { color: var(--error-text, #df7373); }
-.setup-extra, .setup-link { display: block; margin: 14px auto 0; padding: 8px 16px; border-radius: 10px; background: var(--hl); color: var(--on-accent); font-size: 15px; transition: filter .15s ease; }
-.setup-extra:hover, .setup-link:hover { filter: brightness(1.05); }
+.setup-extra, .setup-link { display: block; margin: 14px auto 0; padding: 8px 16px; border-radius: 10px; background: var(--hl); color: var(--on-accent); font-size: 15px; transition: background .15s ease; }
 .create-cloud { position: absolute; left: 0; top: 318px; width: 458px; height: 110px; padding: 0; background: transparent; font-size: 44px; color: var(--hl-text); transform-origin: 182px -58px; transition: transform .16s ease; }
 .create-cloud:hover { transform: scale(1.03); }
 /* 클릭 영역은 구름 모양 전체(구름 이미지와 같은 좌표). 버튼 사각형 자체는 클릭을 받지 않는다. */
@@ -80,7 +79,7 @@ button { border: 0; cursor: pointer; }
 .droplet:hover { transform: scale(1.08); }
 .droplet .tip { left: auto; right: 0; bottom: auto; top: calc(100% + 8px); background: var(--surface); color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); transform: translate(0, -4px); }
 .droplet:hover > .tip { transform: translate(0, 0); }
-.droplet svg { width: 35px; height: 49px; overflow: visible; filter: drop-shadow(0 2px 4px rgba(110,164,195,.18)); }
+.droplet svg { width: 35px; height: 49px; overflow: visible; }
 .droplet svg path { fill: var(--droplet); }
 .droplet .droplet-x { position: absolute; left: 0; top: 0; width: 35px; height: 49px; filter: none; }
 .droplet .droplet-x path { fill: none; stroke: var(--hl-text); stroke-width: 4.4; stroke-linecap: butt; }
@@ -93,6 +92,10 @@ button { border: 0; cursor: pointer; }
 .person { position: relative; display: inline-block; width: 42px; height: 49px; }
 .person i { position: absolute; left: 13px; top: 1px; width: 17px; height: 17px; border-radius: 50%; background: var(--hl); }
 .person b { position: absolute; left: 5px; bottom: 0; width: 33px; height: 27px; border-radius: 18px 18px 3px 3px; background: var(--hl); }
+.session-cloud-layer, .session-cloud-sky { position: absolute; inset: 0; width: 951px; height: 692px; pointer-events: none; }
+.session-cloud-sky { background: var(--sky); }
+.session-cloud-shadow { position: absolute; background: var(--cloud-mid); box-shadow: 0 6px 18px rgba(47,111,153,.14); }
+.session-cloud-shadow.round { border-radius: 50%; }
 .session-cloud { position: absolute; inset: 0; width: 951px; height: 692px; pointer-events: none; }
 .members { display: grid; grid-template-columns: repeat(2, 274px); column-gap: 24px; grid-auto-rows: 49px; padding: 39px 0; }
 .member { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 47px; margin: 1px 0; padding: 0 12px 0 6px; border-radius: 14px; cursor: pointer; transition: background .12s ease; }
@@ -136,7 +139,7 @@ button { border: 0; cursor: pointer; }
 .switch input:checked::before { left: 37.5px; }
 .switch.pinned input::before { width: 11px; transform: translate(-50%, -50%) scale(1); transition: left .16s ease, transform .12s ease, width .16s ease .1s; }
 .settings-overlay { position: absolute; z-index: 4; inset: 0; width: 951px; height: 692px; background: rgba(0,0,0,.255); }
-.settings-cloud { position: absolute; left: 15px; top: -35px; width: 1091px; height: 733px; overflow: visible; filter: drop-shadow(0 9px 18px rgba(70,116,143,.12)); }
+.settings-cloud { position: absolute; left: 15px; top: -35px; width: 1091px; height: 733px; overflow: visible; }
 .settings-cloud path { fill: rgba(247,252,255,.98); }
 .settings-tabs { position: absolute; z-index: 1; left: 103px; top: 0; width: 172px; height: 100%; }
 .settings-tabs button { position: absolute; left: 0; width: 172px; height: 37px; padding: 0 10px; border-radius: 9px; background: transparent; color: var(--hl-text-soft); text-align: left; font-size: 20px; }
@@ -379,7 +382,7 @@ button { border: 0; cursor: pointer; }
 @keyframes chat-shake { 0%, 100% { translate: 0; } 15% { translate: -7px; } 30% { translate: 7px; } 45% { translate: -5px; } 60% { translate: 5px; } 75% { translate: -3px; } 90% { translate: 3px; } }
 .chat-send-anchor.shake { animation: chat-shake .42s ease; }
 
-.calm-bubble { position: absolute; right: 0; bottom: 54px; width: max-content; padding: 12px 28px; border-radius: 28px; background: var(--hl); color: var(--on-accent); font-size: 34px; font-weight: 800; line-height: 1.35; white-space: nowrap; text-align: center; pointer-events: none; opacity: 0; transform: scale(.05); transform-origin: calc(100% - 15px) calc(100% + 39px); filter: drop-shadow(0 6px 9px rgba(46,100,140,.28)); transition: transform .14s cubic-bezier(.5,0,.9,.6), opacity .12s ease .02s; }
+.calm-bubble { position: absolute; right: 0; bottom: 54px; width: max-content; padding: 12px 28px; border-radius: 28px; background: var(--hl); color: var(--on-accent); font-size: 34px; font-weight: 800; line-height: 1.35; white-space: nowrap; text-align: center; pointer-events: none; opacity: 0; transform: scale(.05); transform-origin: calc(100% - 15px) calc(100% + 39px); box-shadow: 0 6px 18px rgba(46,100,140,.28); transition: transform .14s cubic-bezier(.5,0,.9,.6), opacity .12s ease .02s; }
 .calm-tail { position: absolute; right: 10px; bottom: -20px; width: 36px; height: 36px; fill: var(--hl); }
 .calm-bubble.on { opacity: 1; transform: scale(1); transition: transform .42s cubic-bezier(.3,1.7,.5,1), opacity .1s ease; }
 
@@ -448,7 +451,7 @@ button { border: 0; cursor: pointer; }
 .setup-extra, .setup-link { transition: background .15s ease, transform .14s ease; }
 .setup-submit.active:not(:disabled):hover { background: var(--hl-dark); color: var(--on-accent); }
 .setup-eye:hover { background: var(--hl-pale-2); }
-.setup-extra:hover, .setup-link:hover { background: var(--hl-dark); filter: none; transform: scale(1.03); }
+.setup-extra:hover, .setup-link:hover { background: var(--hl-dark); transform: scale(1.03); }
 /* 메인 메뉴: 코드 입력칸은 입력 중에 아주 약간 커진다. */
 .code-entry { transition: transform .15s ease; }
 .code-entry:focus-within { transform: scale(1.012); }
@@ -456,7 +459,6 @@ button { border: 0; cursor: pointer; }
 /* 토글 스위치: 호버하면 배경(알약)은 5%, 가운데 원은 2%만 어두워진다. */
 .switch input, .toggle-row input { transition: background .16s ease, box-shadow .15s ease; }
 .switch:not(.disabled) input:hover, .toggle-row input:hover { box-shadow: inset 0 0 0 40px rgba(0, 0, 0, .05); }
-.switch:not(.disabled) input:hover::after, .toggle-row input:hover::after { filter: brightness(.98); }
 /* 앱 전역 팝업 스타일: "떠나기" 팝업처럼 둥근 카드, 같은 그림자, 굵은 글씨로 통일한다. */
 :root { --popup-shadow: 0 4px 16px rgba(46,120,170,.22); }
 .setup-card, .update-popup, .toast, .dd-list, .emoji-picker { border-radius: 14px; background: var(--surface); box-shadow: var(--popup-shadow); }
