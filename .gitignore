@@ -17,3 +17,4 @@ client/release/
 **/.tmp-*/
 __pycache__/
 *.py[cod]
+/*.app
