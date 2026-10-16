@@ -8,6 +8,8 @@ pub mod protocol;
 mod input;
 #[cfg(target_os = "macos")]
 mod macos_input;
+#[cfg(target_os = "macos")]
+mod macos_window;
 mod updater;
 mod mixer;
 mod audio;
@@ -950,6 +952,12 @@ pub fn run() {
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(ns_window) = window.ns_window() {
+                    macos_window::restrict(ns_window);
+                }
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(hwnd) = window.hwnd() {
