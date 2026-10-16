@@ -21,6 +21,11 @@ unsafe extern "C" {
     fn CGRequestListenEventAccess() -> bool;
 }
 
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOHIDCheckAccess(request_type: u32) -> u32;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopCommonModes: CFTypeRef;
@@ -72,8 +77,15 @@ pub fn has_input_access() -> bool {
     unsafe { CGPreflightListenEventAccess() }
 }
 
-// Shows the system prompt the first time and adds the app to the Input Monitoring list.
-// Once the user has answered, macOS no longer prompts and this only reports the state.
+// True while macOS has not recorded an answer yet, which is the only time it still shows its own prompt.
+// After the user answered once (granted or denied) requesting again does nothing.
+pub fn can_prompt_input_access() -> bool {
+    const LISTEN_EVENT: u32 = 1;
+    const ACCESS_UNKNOWN: u32 = 2;
+    unsafe { IOHIDCheckAccess(LISTEN_EVENT) == ACCESS_UNKNOWN }
+}
+
+// Shows the system "Allow" prompt and adds the app to the Input Monitoring list.
 pub fn request_input_access() -> bool {
     unsafe { CGRequestListenEventAccess() }
 }
@@ -87,6 +99,10 @@ pub fn listen<T>(callback: T) -> Result<(), ListenError>
 where
     T: FnMut(Event) + 'static,
 {
+    // A tap created before the grant keeps missing key events even afterwards, so wait for it.
+    while !has_input_access() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let mask = [
         LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP, KEY_DOWN, KEY_UP,
         FLAGS_CHANGED, SCROLL_WHEEL, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP,

@@ -761,34 +761,38 @@ fn input_access() -> bool {
     true
 }
 
-// 처음 요청할 때는 macOS 권한 프롬프트(허용하면 목록에 앱이 자동으로 추가됨)만 띄운다.
-// 한 번 답한 뒤에는 macOS가 프롬프트를 다시 띄우지 않으므로 그때만 시스템 설정을 연다.
+// macOS가 입력 모니터링 답을 아직 기록하지 않았을 때만 시스템 프롬프트를 띄울 수 있다.
+// 한 번 답한 뒤에는 요청해도 아무 일도 없으므로, 그때는 시스템 설정의 입력 모니터링 화면을 직접 연다.
+// 허용 직후에는 입력 감지 스레드가 알아서 이어받는다. 반환값은 요청 뒤 권한 상태다.
 #[tauri::command]
-fn request_input_access() -> Result<(), String> {
+async fn request_input_access(app: tauri::AppHandle, open_settings: bool) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        let marker = settings_path()?.with_file_name("input-access-asked");
-        let asked = marker.exists();
-        let granted = macos_input::request_input_access();
-        diagnostic_log(format!("macOS Input Monitoring requested; asked_before={asked} granted={granted}"));
-        if !asked {
-            let _ = fs::write(&marker, b"1");
-        } else if !granted {
+        if macos_input::has_input_access() {
+            return Ok(true);
+        }
+        if macos_input::can_prompt_input_access() {
+            // The system prompt is only shown when requested from the main thread.
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.run_on_main_thread(move || { let _ = tx.send(macos_input::request_input_access()); }).map_err(|e| e.to_string())?;
+            let granted = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false)).await.unwrap_or(false);
+            diagnostic_log(format!("macOS Input Monitoring prompt requested; granted={granted}"));
+            return Ok(granted);
+        }
+        if open_settings {
+            diagnostic_log("macOS Input Monitoring already answered; opening System Settings");
             std::process::Command::new("open")
                 .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
                 .spawn()
-                .map(|_| ())
                 .map_err(|e| e.to_string())?;
         }
+        Ok(false)
     }
-    Ok(())
-}
-
-// The event tap only picks up a new Input Monitoring grant after the process restarts.
-#[tauri::command]
-fn restart_app(app: tauri::AppHandle) {
-    diagnostic_log("restarting application");
-    app.restart();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, open_settings);
+        Ok(true)
+    }
 }
 
 #[tauri::command]
@@ -933,7 +937,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, restart_app])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

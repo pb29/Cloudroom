@@ -66,7 +66,8 @@ npm run tauri build
 - `windows.h: no include path set` 또는 `Cannot open include file: 'excpt.h'`: MSVC 환경이 잡히지 않은 것입니다. Start 메뉴의 **Developer Command Prompt**(또는 Developer PowerShell)에서 빌드하거나 위의 `vcvarsall.bat`을 먼저 호출하세요. 폴더만 Visual Studio 설치 위치로 옮긴다고 환경이 잡히지는 않습니다. 로그에 `VCINSTALLDIR = None`, `VCToolsVersion = None`이 보이면 이 경우입니다.
 - `echo %INCLUDE%`에 `VC\Tools\MSVC\<버전>\include`가 없으면 Visual Studio Installer에서 **C++를 사용한 데스크톱 개발**, MSVC x64/x86 빌드 도구, Windows SDK가 설치되어 있는지 확인하고 복구하세요.
 - `'tauri'은(는) 내부 또는 외부 명령...`: `client`에서 `npm install`을 하지 않았거나 다른 폴더에서 실행한 것입니다.
-- Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 프로그램도 같은 WebView2로 화면을 그립니다. (앱 단독 실행 파일은 `targetelease\cloudroom.exe`에 생성됩니다.)
+- Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 프로그램도 같은 WebView2로 화면을 그립니다. (앱 단독 실행 파일은 `target
+elease\cloudroom.exe`에 생성됩니다.)
 - 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 감시 빌드의 첫 출력이 완료된 뒤 Vite가 빌드 파일 서버를 열고, Tauri가 서버 준비를 확인한 다음 앱을 실행합니다. 서버 주소는 `http://127.0.0.1:1420/`입니다. 파일을 저장하면 빌드 완료 후 화면이 자동 새로고침되므로 앱 재실행이나 수동 빌드는 필요 없습니다. 감시 빌드는 기존 파일을 유지합니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
 
 ## macOS 클라이언트 빌드
@@ -133,7 +134,7 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
   - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
   - macOS: `client-version-osx.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/downloads/Cloudroom.dmg`로 받을 수 있음)
 - macOS 자동 업데이트는 실행 중인 `Cloudroom.app`을 새 앱으로 바꾸고 다시 실행합니다. 앱 폴더에 쓸 권한이 없으면 관리자 암호를 묻고, dmg 안에서 실행 중이면 응용 프로그램 폴더로 옮기라고 안내합니다. 0.1.4 이하 macOS 클라이언트는 이 기능이 없어 한 번은 dmg로 직접 설치해야 합니다.
-- ad-hoc 서명이라 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 앱이 권한을 다시 요청합니다.
+- ad-hoc 서명이라 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 앱을 켜거나 구름에 참가할 때 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 macOS 프롬프트 또는 시스템 설정에서 Cloudroom을 켜면 됩니다.
 
 ### 패치노트
 

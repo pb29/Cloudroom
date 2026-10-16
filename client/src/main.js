@@ -350,11 +350,11 @@ function render() {
   ${guestConfirmOpen ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>계정 없이도 사용할 수 있지만 일부 기능 사용에 제약이 있을 수 있습니다.</p><div><button class="modal-confirm" id="guest-confirm">확인</button><button class="modal-cancel" id="guest-cancel">취소</button></div></section></div>` : ""}
   ${accountDialog ? `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true"><p>${accountDialog === "logout" ? "정말 로그아웃 할까요?" : (accountDialog === "changeHandle" ? "사용자명을 변경하려면 구름에서 떠나야 해요." : "별명을 수정하려면 구름에서 떠나야 해요.")}</p><div><button class="modal-confirm" id="account-confirm">${accountDialog === "logout" ? "로그아웃" : "나가기"}</button><button class="modal-cancel" id="account-cancel">취소</button></div></section></div>` : ""}
   ${view === "session" && leaveDialogOpen ? leaveDialogMarkup() : ""}
+  ${inputAccessDialog ? inputAccessMarkup() : ""}
   ${view === "session" && chatDialogOpen ? chatDialogMarkup() : ""}
   ${view === "session" && publicDialogOpen ? publicDialogMarkup() : ""}
   ${pinTipOpen ? pinTipMarkup() : ""}
   ${view === "home" && returnDialogOpen ? returnDialogMarkup() : ""}
-  ${view === "home" && inputAccessDialog ? inputAccessMarkup() : ""}
   ${view === "session" && profileData ? profileDialogMarkup() : ""}
   ${view === "session" && profileData && profileEmojiPicker ? emojiPickerMarkup(true) : ""}
   ${changelogDialog ? changelogMarkup() : ""}
@@ -368,11 +368,11 @@ function render() {
   document.querySelector("#options")?.addEventListener("click", () => { settingsOpen = !settingsOpen; render(); });
   bindUpdatePopup();
   bindLeaveDialog();
+  bindInputAccessDialog();
   bindChatDialog();
   bindPublicDialog();
   bindPinTip();
   bindReturnDialog();
-  bindInputAccessDialog();
   bindProfileDialog();
   bindEmojiPicker();
   bindChangelogDialog();
@@ -426,39 +426,58 @@ function bindReturnDialog() {
 }
 
 // macOS 입력 모니터링 권한이 없으면 전역 입력 감지가 마우스와 보조 키만 받는다.
-// 실행할 때마다 메인 화면에서 다른 팝업이 없을 때 한 번 확인한다. ("ask" -> "restart")
+// 계정 설정을 마치고 메인 화면이 처음 보일 때, 그리고 구름에 들어갈 때마다 확인하고 없으면 팝업을 띄운다. 입장은 막지 않는다.
+// 권한 상태는 1초마다 확인하므로 시스템 설정에서 허용하면 팝업이 알아서 닫힌다.
 let inputAccessChecked = false;
-let inputAccessDialog = null;
+let inputAccessDialog = false;
+let inputAccessTimer = null;
 
-async function checkInputAccess() {
-  if (inputAccessChecked || changelogDialog || returnDialogOpen || settingsOpen) return;
-  inputAccessChecked = true;
-  let granted = true;
-  try { granted = await invoke("input_access"); } catch (error) { console.warn(error); }
-  if (granted) return;
+async function promptInputAccess() {
+  if (!IS_MAC || inputAccessDialog) return;
+  try { if (await invoke("input_access")) return; } catch (error) { console.warn(error); return; }
   diagnosticLog("input access: macOS Input Monitoring not granted; showing popup");
-  inputAccessDialog = "ask";
-  if (view === "home") render();
+  inputAccessDialog = true;
+  render();
+  // macOS가 아직 답을 기록하지 않았다면 시스템 프롬프트가 함께 뜬다. 이미 답했다면 [허용]을 눌러 시스템 설정으로 간다.
+  void invoke("request_input_access", { openSettings: false }).catch(error => diagnosticLog(`input access: request failed: ${error}`));
+  clearInterval(inputAccessTimer);
+  inputAccessTimer = setInterval(() => { void closeInputAccessIfGranted(); }, 1000);
 }
 
+async function closeInputAccessIfGranted() {
+  let granted = false;
+  try { granted = await invoke("input_access"); } catch (error) { console.warn(error); }
+  if (!granted) return false;
+  closeInputAccessDialog();
+  return true;
+}
+
+function closeInputAccessDialog() {
+  clearInterval(inputAccessTimer); inputAccessTimer = null;
+  if (!inputAccessDialog) return;
+  inputAccessDialog = false;
+  render();
+}
+
+async function checkInputAccess() {
+  if (!IS_MAC || inputAccessChecked || changelogDialog || returnDialogOpen || settingsOpen) return;
+  inputAccessChecked = true;
+  await promptInputAccess();
+}
+
+// 배경을 눌러도, 키보드로도 닫히지 않고 아래 버튼으로만 닫힌다.
 function inputAccessMarkup() {
-  const message = inputAccessDialog === "ask"
-    ? "장치 입력 인식을 위해\n입력 모니터링 권한이 필요합니다.\n시스템 설정에서 Cloudroom을 허용해 주세요."
-    : "Cloudroom을 허용한 뒤 앱을 다시 시작해야 적용됩니다.\n이미 허용되어 있다면 목록에서 Cloudroom을\n지우고(−) 다시 추가해 주세요.";
-  const confirm = inputAccessDialog === "ask" ? "권한 허용" : "다시 시작";
-  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">${escapeHtml(message)}</p><div><button class="modal-confirm" id="input-access-confirm">${confirm}</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
+  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">입력 모니터링 권한 허용이 필요합니다.</p><div><button class="modal-confirm" id="input-access-confirm">허용</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
 }
 
 function bindInputAccessDialog() {
-  document.querySelector("#input-access-confirm")?.addEventListener("click", () => {
-    if (inputAccessDialog === "ask") {
-      inputAccessDialog = "restart"; render();
-      void invoke("request_input_access").catch(error => { diagnosticLog(`input access: request failed: ${error}`); showToast("권한을 요청하지 못했어요."); });
-      return;
-    }
-    void invoke("restart_app").catch(error => console.error(error));
+  document.querySelector("#input-access-confirm")?.addEventListener("click", async () => {
+    if (await closeInputAccessIfGranted()) return;
+    try {
+      if (await invoke("request_input_access", { openSettings: true })) closeInputAccessDialog();
+    } catch (error) { diagnosticLog(`input access: request failed: ${error}`); showToast("권한을 요청하지 못했어요."); }
   });
-  document.querySelector("#input-access-later")?.addEventListener("click", () => { inputAccessDialog = null; render(); });
+  document.querySelector("#input-access-later")?.addEventListener("click", closeInputAccessDialog);
 }
 
 function promptMarkup() {
@@ -1835,7 +1854,7 @@ document.addEventListener("pointerdown", event => {
   if (!event.target.closest?.("#member-menu")) closeMemberMenu();
 });
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || inputAccessDialog) return;
   closeMemberMenu();
   if (changelogDialog) { changelogDialog = null; render(); return; }
   if (profileEmojiPicker) { profileEmojiPicker = false; render(); return; }
@@ -1850,25 +1869,10 @@ document.addEventListener("keydown", event => {
 window.addEventListener("blur", closeMemberMenu);
 window.addEventListener("resize", closeMemberMenu);
 
-// 입력 모니터링 권한 확인은 가볍기 때문에 구름에 들어가기 직전마다 한다. 연결이 끊겼다가 다시 붙는 경우는 제외한다.
-async function inputAccessGranted() {
-  if (!IS_MAC) return true;
-  try { return await invoke("input_access"); } catch (error) { console.warn(error); return true; }
-}
-
 async function connectSession() {
   if (sessionAttempting) return;
-  if (IS_MAC && !reconnecting) {
-    sessionAttempting = true;
-    const granted = await inputAccessGranted();
-    sessionAttempting = false;
-    if (!granted) {
-      diagnosticLog(`session: blocked (intent=${sessionIntent}); macOS Input Monitoring not granted`);
-      // 시작할 때 이어서 들어가려던 경우에는 메인 화면의 권한 확인이 안내한다.
-      if (sessionIntent !== "resume") { inputAccessChecked = true; inputAccessDialog = "ask"; if (view === "home") render(); }
-      return;
-    }
-  }
+  // 입력 모니터링 권한 확인은 가볍기 때문에 구름에 들어갈 때마다 한다. 연결이 끊겼다가 다시 붙는 경우는 제외한다.
+  if (IS_MAC && !reconnecting) void promptInputAccess();
   const attemptId = ++sessionAttemptId;
   pendingSessionEvents = [];
   sessionConnected = false; sessionJoined = false; sessionAttempting = true;
