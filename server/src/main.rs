@@ -25,7 +25,7 @@ use tower_http::services::ServeDir;
 use unicode_segmentation::UnicodeSegmentation;
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const KNOWN_KINDS: &[u8] = &[0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,22,23,32,33,40,41,42,43,44,45,46,47,48,49];
+const KNOWN_KINDS: &[u8] = &[0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,32,33,40,41,42,43,44,45,46,47,48,49];
 const TEXT_LIMIT: usize = 1024;
 const CLIENT_EVENT_SIZE: usize = 2;
 const MAX_FRAME_EVENTS: usize = 32;

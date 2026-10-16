@@ -823,6 +823,11 @@ fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
 }
 
 #[tauri::command]
+fn set_split_clicks(kinds: Vec<u8>) {
+    input::set_split_clicks(kinds);
+}
+
+#[tauri::command]
 fn set_menu_bar_only_on_close(app: tauri::AppHandle, enabled: bool) {
     MENU_BAR_ONLY_ON_CLOSE.store(enabled, Ordering::Relaxed);
     // 이미 Dock에서 숨겨진 상태라면(창이 숨겨진 동안은 설정 창을 열 수 없으므로 드문 경우) 보이는 창과 맞춘다.
@@ -982,7 +987,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

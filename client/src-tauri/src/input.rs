@@ -25,7 +25,24 @@ fn clicks() -> &'static Mutex<HashMap<u8, (u64, bool)>> {
     CLICKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn click_press(button: u8, hold_kind: u8, emit: ClickEmit) {
+// 일반·hold·release 소리가 모두 있는 입력의 일반 소리 번호. 프런트엔드가 선택한 사운드팩에 맞춰 알려 준다.
+// 여기에 없는 입력은 기다리지 않고 누르는 즉시 일반 소리를 내고, 뗄 때는 소리를 내지 않는다.
+fn split_clicks() -> &'static Mutex<HashSet<u8>> {
+    static SPLIT: std::sync::OnceLock<Mutex<HashSet<u8>>> = std::sync::OnceLock::new();
+    SPLIT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn set_split_clicks(kinds: Vec<u8>) {
+    if let Ok(mut set) = split_clicks().lock() {
+        *set = kinds.into_iter().collect();
+    }
+}
+
+fn click_press(button: u8, click_kind: u8, hold_kind: u8, emit: ClickEmit) {
+    if !split_clicks().lock().map(|set| set.contains(&click_kind)).unwrap_or(false) {
+        emit(click_kind);
+        return;
+    }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Ok(mut map) = clicks().lock() else { return };
@@ -173,9 +190,21 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
                 }
             } else if released {
                 if !state.pressed_keys.remove(&key_identity) { return; }
-                raw_key_release_kind(key.VKey)
+                if let Some((click_kind, release_kind)) = modifier_kinds(key.VKey) {
+                    // Shift/Ctrl/Alt: 짧게 눌렀다 뗐으면 일반 소리 하나, 오래 눌렀으면 release 소리를 낸다.
+                    click_release((key.VKey as u8) ^ 0x80, click_kind, release_kind, key_click_emit(&state.app));
+                    None
+                } else {
+                    raw_key_release_kind(key.VKey)
+                }
             } else if state.pressed_keys.insert(key_identity) {
-                raw_key_down_kind(key.VKey)
+                if let Some((click_kind, _)) = modifier_kinds(key.VKey) {
+                    let hold_kind = raw_key_down_kind(key.VKey).unwrap_or(49);
+                    click_press((key.VKey as u8) ^ 0x80, click_kind, hold_kind, key_click_emit(&state.app));
+                    None
+                } else {
+                    raw_key_down_kind(key.VKey)
+                }
             } else {
                 None
             };
@@ -208,7 +237,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
             (3, 0x0004, 0x0008, 3, 13, 10), // right
         ] {
             if flags & down_flag != 0 && state.pressed_mouse.insert(button) {
-                click_press(button as u8, hold_kind, click_emit.clone());
+                click_press(button as u8, click_kind, hold_kind, click_emit.clone());
             }
             if flags & up_flag != 0 && state.pressed_mouse.remove(&button) {
                 click_release(button as u8, click_kind, release_kind, click_emit.clone());
@@ -394,6 +423,23 @@ fn raw_key_down_kind(vk: u16) -> Option<u8> {
     })
 }
 
+// Shift/Ctrl/Alt의 (일반 소리, release 소리). 이 키가 아니면 None.
+#[cfg(windows)]
+fn modifier_kinds(vk: u16) -> Option<(u8, u8)> {
+    match vk {
+        0x10 | 0xA0 | 0xA1 => Some((24, 46)),
+        0x11 | 0xA2 | 0xA3 => Some((25, 47)),
+        0x12 | 0xA4 | 0xA5 => Some((26, 48)),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn key_click_emit(app: &AppHandle) -> ClickEmit {
+    let app = app.clone();
+    std::sync::Arc::new(move |kind| { let _ = app.emit("global-input", InputEvent { kind, velocity: 255 }); })
+}
+
 #[cfg(windows)]
 fn raw_key_release_kind(vk: u16) -> Option<u8> {
     match vk {
@@ -472,7 +518,7 @@ pub fn start(app: AppHandle) {
                         {
                             // 반복되는 눌림은 무시하고, 처음 눌렀을 때만 짧은 클릭인지 길게 누르는 건지 가린다.
                             if mouse_presses.insert(format!("button:{button:?}")) {
-                                click_press(mouse_hold_index(*button), hold_kind, click_emit(&output_tx));
+                                click_press(mouse_hold_index(*button), mouse_down(*button).unwrap_or(0), hold_kind, click_emit(&output_tx));
                             }
                         }
                     }
@@ -498,7 +544,14 @@ pub fn start(app: AppHandle) {
                         } else { false }
                     } else { true };
                     if should_emit {
-                        if let Some(kind) = kind.filter(|_| !(defer_mouse_down && down)) {
+                        if let Some((id, click_kind, hold_kind, release_kind)) = modifier_event(&event.event_type) {
+                            // Shift/Ctrl/Alt: 짧게 누르면 일반 소리 하나, 오래 누르면 hold·release를 각각 낸다.
+                            if down {
+                                click_press(id, click_kind, hold_kind, click_emit(&output_tx));
+                            } else {
+                                click_release(id, click_kind, release_kind, click_emit(&output_tx));
+                            }
+                        } else if let Some(kind) = kind.filter(|_| !(defer_mouse_down && down)) {
                             let label = format!("kind:{kind}");
                             let now = Instant::now();
                             if last_logged.get(&label).map_or(true, |last| now.duration_since(*last) >= Duration::from_millis(100)) {
@@ -617,6 +670,30 @@ fn mouse_down(button: Button) -> Option<u8> {
         Button::Right => Some(3),
         Button::Unknown(4) => Some(4),
         Button::Unknown(5) => Some(5),
+        _ => None,
+    }
+}
+
+// Shift/Ctrl/Alt(와 macOS Command)의 (누름 식별 번호, 일반 소리, hold 소리, release 소리). 번호는 마우스 버튼(0~5)과 겹치지 않게 100부터 쓴다.
+#[cfg(not(windows))]
+fn modifier_sounds(key: Key) -> Option<(u8, u8, u8, u8)> {
+    Some(match key {
+        Key::ShiftLeft => (100, 24, 19, 46),
+        Key::ShiftRight => (101, 24, 19, 46),
+        Key::ControlLeft => (102, 25, 20, 47),
+        Key::ControlRight => (103, 25, 20, 47),
+        Key::MetaLeft => (104, 25, 20, 47), // macOS Command는 Ctrl 소리를 쓴다
+        Key::MetaRight => (105, 25, 20, 47),
+        Key::Alt => (106, 26, 21, 48),
+        Key::AltGr => (107, 26, 21, 48),
+        _ => return None,
+    })
+}
+
+#[cfg(not(windows))]
+fn modifier_event(event: &EventType) -> Option<(u8, u8, u8, u8)> {
+    match event {
+        EventType::KeyPress(key) | EventType::KeyRelease(key) => modifier_sounds(*key),
         _ => None,
     }
 }

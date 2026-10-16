@@ -2197,7 +2197,7 @@ function receiveSoundEvents(data) {
 }
 
 function soundKindName(kind) {
-  return kind === 49 ? "alpha_fallback" : ({ 0:"left",1:"middle",2:"wheel",3:"right",4:"side_back",5:"side_forward",8:"left_release",9:"middle_release",10:"right_release",11:"left_hold",12:"middle_hold",13:"right_hold",16:"key_normal",17:"mod_tab",18:"mod_caps",19:"mod_shift_hold",20:"mod_ctrl_hold",21:"mod_alt_hold",22:"mod_enter",23:"mod_escape",32:"pen_tap",33:"pen_stroke",40:"alpha_R1",41:"alpha_R2",42:"alpha_R3",43:"alpha_R4",44:"mod_space",45:"mod_backspace",46:"mod_shift_release",47:"mod_ctrl_release",48:"mod_alt_release" })[kind];
+  return kind === 49 ? "alpha_fallback" : ({ 0:"left",1:"middle",2:"wheel",3:"right",4:"side_back",5:"side_forward",8:"left_release",9:"middle_release",10:"right_release",11:"left_hold",12:"middle_hold",13:"right_hold",16:"key_normal",17:"mod_tab",18:"mod_caps",19:"mod_shift_hold",20:"mod_ctrl_hold",21:"mod_alt_hold",22:"mod_enter",23:"mod_escape",24:"mod_shift",25:"mod_ctrl",26:"mod_alt",32:"pen_tap",33:"pen_stroke",40:"alpha_R1",41:"alpha_R2",42:"alpha_R3",43:"alpha_R4",44:"mod_space",45:"mod_backspace",46:"mod_shift_release",47:"mod_ctrl_release",48:"mod_alt_release" })[kind];
 }
 
 function playSound(slot, kind, velocity) {
@@ -2650,8 +2650,39 @@ async function checkForUpdate() {
 //업데이트 확인 주기
 const UPDATE_CHECK_INTERVAL_MS = 1 * 60 * 60 * 1000;
 
+// 일반·hold·release 소리가 사운드팩에 모두 있는 입력은 짧게 누르면 일반 소리, 오래 누르면 hold/release 소리를 낸다.
+// 어떤 입력이 그런지는 선택한 사운드팩에 따라 달라지므로 바뀔 때마다 네이티브 쪽에 알려 준다.
+// 새 입력(예: 휠)은 여기에 한 줄 추가하고, 네이티브 쪽에서 같은 소리 번호로 click_press/click_release를 부르면 된다.
+const SPLIT_INPUTS = [
+  { kind: 0, category: "Mouse", stem: "left" }, { kind: 1, category: "Mouse", stem: "middle" }, { kind: 3, category: "Mouse", stem: "right" },
+  { kind: 24, category: "Key", stem: "mod_shift" }, { kind: 25, category: "Key", stem: "mod_ctrl" }, { kind: 26, category: "Key", stem: "mod_alt" },
+];
+let splitClicksKey = null;
+function packHasSound(category, packId, stem) {
+  const info = (soundPacks[category] || []).find(candidate => candidate.id === packId);
+  if (!info) return false;
+  const directory = `/sounds/${DEVICE_FOLDERS[category]}/${info.folder}/`.toLowerCase();
+  const stemPattern = new RegExp(`^${packId.toLowerCase()}_${stem}(_\\d+)?\\.wav$`);
+  return Object.keys(soundAssetUrls).some(path => {
+    const normalized = path.replaceAll("\\", "/").toLowerCase();
+    return normalized.includes(directory) && stemPattern.test(normalized.split("/").pop());
+  });
+}
+async function syncSplitClicks() {
+  const packFor = category => category === "Mouse" ? settings.mouseSound : settings.keyboardSound;
+  const kinds = SPLIT_INPUTS.filter(({ category, stem }) => {
+    const pack = packFor(category);
+    return packHasSound(category, pack, stem) && packHasSound(category, pack, `${stem}_hold`) && packHasSound(category, pack, `${stem}_release`);
+  }).map(({ kind }) => kind);
+  const key = kinds.join(",");
+  if (key === splitClicksKey) return;
+  splitClicksKey = key;
+  try { await invoke("set_split_clicks", { kinds }); } catch (error) { splitClicksKey = null; console.error(error); }
+}
+
 async function persist() {
   try { await invoke("save_settings", { settings }); } catch (error) { console.error(error); }
+  void syncSplitClicks();
 }
 
 async function loadAudioDevices() {
@@ -2777,6 +2808,7 @@ async function initialize() {
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
   try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
   try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
+  void syncSplitClicks();
   const seenVersion = settings.lastSeenVersion;
   const updated = seenVersion ? seenVersion !== appVersion : !!(settings.nickname?.trim() || settings.token);
   if (seenVersion !== appVersion) { settings.lastSeenVersion = appVersion; await persist(); }
