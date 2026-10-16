@@ -100,7 +100,7 @@ const defaultSoundSettings = () => ({
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
   theme: "cloudroom", systemTheme: false, lightTheme: "cloudroom", darkTheme: "darkcloud", ...defaultSoundSettings(),
-  minimizeToTray: true, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
+  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
 });
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
@@ -482,7 +482,7 @@ async function checkInputAccess() {
 
 // 배경을 눌러도, 키보드로도 닫히지 않고 아래 버튼으로만 닫힌다.
 function inputAccessMarkup() {
-  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">입력 모니터링 권한 허용이 필요합니다.</p><div><button class="modal-confirm" id="input-access-confirm">허용</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
+  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">입력 모니터링 권한 허용이 필요합니다.</p><div><button class="modal-confirm" id="input-access-confirm">시스템 설정</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
 }
 
 function bindInputAccessDialog() {
@@ -1386,11 +1386,11 @@ function settingsContent() {
     return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${ROW_TOP + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
-    // 맥은 절전 모드 줄이 빠지므로 그 아래 항목을 한 줄만큼 당긴다.
-    const shift = IS_MAC ? ROW_STEP : 0;
+    // 맥은 절전 모드 줄이 빠지므로 그 아래 항목을 한 줄만큼 당긴다. 단, "앱을 닫으면 메뉴 막대에서만 표시" 줄이 보일 때는 그 자리를 쓴다.
+    const shift = IS_MAC && !settings.minimizeToTray ? ROW_STEP : 0;
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
     return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    ${IS_MAC ? "" : `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>`}
+    ${IS_MAC ? (settings.minimizeToTray ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : "") : `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>`}
     <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2 - shift}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
     <h2 class="heading" style="top:${254 - shift}px">시간</h2>
     <div class="toggle-row" style="top:${254 - shift + 51}px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
@@ -2450,6 +2450,10 @@ function bindSettings() {
     }
     if (input.dataset.pref === "minimizeToTray") {
       try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
+      if (IS_MAC) render(); // "앱을 닫으면 메뉴 막대에서만 표시" 줄은 메뉴 막대 표시가 켜져 있을 때만 보인다.
+    }
+    if (input.dataset.pref === "menuBarOnlyOnClose") {
+      try { await invoke("set_menu_bar_only_on_close", { enabled: settings.menuBarOnlyOnClose }); } catch (error) { console.error(error); }
     }
     if (input.dataset.pref === "sleepOnMinimize") {
       try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize }); } catch (error) { console.error(error); }
@@ -2676,7 +2680,7 @@ async function unlockAudio() {
 async function resetAllSettings() {
   Object.assign(settings, defaultPreferences());
   applyTheme();
-  const effects = [["set_logging", false], ["set_input_logging", false], ["set_minimize_to_tray", true], ["set_sleep_on_minimize", true], ["set_random_alpha_rows", true]];
+  const effects = [["set_logging", false], ["set_input_logging", false], ["set_minimize_to_tray", true], ["set_menu_bar_only_on_close", false], ["set_sleep_on_minimize", true], ["set_random_alpha_rows", true]];
   for (const [command, enabled] of effects) {
     try { await invoke(command, { enabled }); } catch (error) { console.error(error); }
   }
