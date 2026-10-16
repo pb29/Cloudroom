@@ -15,6 +15,42 @@ use crate::macos_input::listen;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 use rdev::listen;
 
+// 마우스 클릭 소리: 짧게 누르면 일반 클릭 소리 하나만, 이 시간 넘게 누르고 있으면 누름(hold)·뗌(release) 소리를 각각 낸다.
+const HOLD_AFTER_MS: u64 = 150;
+type ClickEmit = std::sync::Arc<dyn Fn(u8) + Send + Sync>;
+
+// 버튼 번호 -> (누른 순번, hold 소리를 이미 냈는지)
+fn clicks() -> &'static Mutex<HashMap<u8, (u64, bool)>> {
+    static CLICKS: std::sync::OnceLock<Mutex<HashMap<u8, (u64, bool)>>> = std::sync::OnceLock::new();
+    CLICKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn click_press(button: u8, hold_kind: u8, emit: ClickEmit) {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Ok(mut map) = clicks().lock() else { return };
+    map.insert(button, (seq, false));
+    drop(map);
+    let _ = std::thread::Builder::new().name("cloudroom-mouse-hold".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(HOLD_AFTER_MS));
+        let Ok(mut map) = clicks().lock() else { return };
+        if map.get(&button) == Some(&(seq, false)) {
+            map.insert(button, (seq, true));
+            drop(map);
+            emit(hold_kind);
+        }
+    });
+}
+
+fn click_release(button: u8, click_kind: u8, release_kind: u8, emit: ClickEmit) {
+    let state = clicks().lock().ok().and_then(|mut map| map.remove(&button));
+    match state {
+        Some((_, true)) => emit(release_kind),
+        Some((_, false)) => emit(click_kind),
+        None => {}
+    }
+}
+
 #[cfg(windows)]
 struct PenDeviceState {
     preparsed: HashMap<usize, Vec<u32>>,
@@ -164,16 +200,18 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let flags = buttons.usButtonFlags;
         let mut kinds = Vec::with_capacity(4);
         let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
-        for (button, down_flag, up_flag, hold_kind, release_kind) in [
-            (0u16, 0x0001u16, 0x0002u16, 11u8, 8u8), // left
-            (1, 0x0010, 0x0020, 12, 9), // middle
-            (3, 0x0004, 0x0008, 13, 10), // right
+        let click_app = state.app.clone();
+        let click_emit: ClickEmit = std::sync::Arc::new(move |kind| { let _ = click_app.emit("global-input", InputEvent { kind, velocity: 255 }); });
+        for (button, down_flag, up_flag, click_kind, hold_kind, release_kind) in [
+            (0u16, 0x0001u16, 0x0002u16, 0u8, 11u8, 8u8), // left
+            (1, 0x0010, 0x0020, 1, 12, 9), // middle
+            (3, 0x0004, 0x0008, 3, 13, 10), // right
         ] {
             if flags & down_flag != 0 && state.pressed_mouse.insert(button) {
-                kinds.push(hold_kind);
+                click_press(button as u8, hold_kind, click_emit.clone());
             }
             if flags & up_flag != 0 && state.pressed_mouse.remove(&button) {
-                kinds.push(release_kind);
+                click_release(button as u8, click_kind, release_kind, click_emit.clone());
             }
         }
         if flags & 0x0040 != 0 { kinds.push(4); } // XBUTTON1/back
@@ -432,18 +470,28 @@ pub fn start(app: AppHandle) {
                         if let (Some(_down_kind), Some(hold_kind), Some(_)) =
                             (mouse_down(*button), mouse_hold(*button), mouse_release(*button))
                         {
-                            mouse_presses.insert(format!("button:{button:?}"));
-                            let _ = output_tx.send(HookOutput::Input(InputEvent { kind: hold_kind, velocity: 255 }));
+                            // 반복되는 눌림은 무시하고, 처음 눌렀을 때만 짧은 클릭인지 길게 누르는 건지 가린다.
+                            if mouse_presses.insert(format!("button:{button:?}")) {
+                                click_press(mouse_hold_index(*button), hold_kind, click_emit(&output_tx));
+                            }
                         }
                     }
                     _ => {}
                 }
                 let defer_mouse_down = matches!(&event.event_type, EventType::ButtonPress(button)
                     if mouse_presses.contains(&format!("button:{button:?}")));
+                let mut click_released = false;
                 if let EventType::ButtonRelease(button) = &event.event_type {
-                    mouse_presses.remove(&format!("button:{button:?}"));
+                    if mouse_presses.remove(&format!("button:{button:?}")) {
+                        if let (Some(click_kind), Some(release_kind)) = (mouse_down(*button), mouse_release(*button)) {
+                            click_release(mouse_hold_index(*button), click_kind, release_kind, click_emit(&output_tx));
+                            click_released = true;
+                        }
+                    }
                 }
-                if let Some((kind, down, key_id)) = classify(&event.event_type) {
+                if click_released {
+                    // 클릭 소리는 위에서 이미 냈다.
+                } else if let Some((kind, down, key_id)) = classify(&event.event_type) {
                     let should_emit = if let Some(key_id) = key_id {
                         if let Ok(mut keys) = pressed_events.lock() {
                             if down { keys.insert(key_id) } else { keys.remove(&key_id) }
@@ -532,7 +580,7 @@ fn key_down(key: Key) -> Option<u8> {
         Key::Tab => 17,
         Key::CapsLock => 18,
         Key::ShiftLeft | Key::ShiftRight => 19,
-        Key::ControlLeft | Key::ControlRight => 20,
+        Key::ControlLeft | Key::ControlRight | Key::MetaLeft | Key::MetaRight => 20, // macOS Command도 Ctrl 소리를 쓴다
         Key::Alt | Key::AltGr => 21,
         Key::Return => 22,
         Key::Escape => 23,
@@ -555,7 +603,7 @@ fn key_down(key: Key) -> Option<u8> {
 fn key_up(key: Key) -> Option<u8> {
     match key {
         Key::ShiftLeft | Key::ShiftRight => Some(46),
-        Key::ControlLeft | Key::ControlRight => Some(47),
+        Key::ControlLeft | Key::ControlRight | Key::MetaLeft | Key::MetaRight => Some(47),
         Key::Alt | Key::AltGr => Some(48),
         _ => None,
     }
@@ -571,6 +619,17 @@ fn mouse_down(button: Button) -> Option<u8> {
         Button::Unknown(5) => Some(5),
         _ => None,
     }
+}
+
+#[cfg(not(windows))]
+fn mouse_hold_index(button: Button) -> u8 {
+    match button { Button::Left => 0, Button::Middle => 1, Button::Right => 3, _ => 255 }
+}
+
+#[cfg(not(windows))]
+fn click_emit(output_tx: &mpsc::Sender<HookOutput>) -> ClickEmit {
+    let tx = Mutex::new(output_tx.clone());
+    Arc::new(move |kind| { if let Ok(tx) = tx.lock() { let _ = tx.send(HookOutput::Input(InputEvent { kind, velocity: 255 })); } })
 }
 
 #[cfg(not(windows))]
