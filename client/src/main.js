@@ -1301,6 +1301,7 @@ function formatElapsed(seconds) {
 
 // 커밋 해시에 커서를 올리면 몇 분 몇 초 전에 빌드했는지와 빌드한 시각을 보여 준다. (커서를 올린 순간의 시간으로 표시하고 실시간으로 바꾸지 않는다)
 function bindBuildHashTip() {
+  document.querySelector("#devtools-btn")?.addEventListener("click", () => { void invoke("open_devtools").catch(error => console.error(error)); });
   const hash = document.querySelector("#build-hash");
   const tip = hash?.querySelector(".tip");
   if (!hash || !tip) return;
@@ -1333,6 +1334,7 @@ function settingsMarkup() {
     ${emojiPickerOpen ? emojiPickerMarkup() : ""}
     <div class="settings-fades" aria-hidden="true"><i class="fade-top"></i><i class="fade-bottom"></i></div>
     <div class="settings-scrollbar" id="settings-scrollbar" aria-hidden="true"><div class="settings-scroll-thumb"></div></div>
+    ${buildHash ? '<button class="devtools-btn" id="devtools-btn" type="button">개발자 도구</button>' : ""}
     ${buildHash ? `<span class="build-hash" id="build-hash">${escapeHtml(buildHash)}<span class="tip"></span></span>` : ""}
     <button class="version" id="version-btn" type="button">${escapeHtml(appVersion)}<span class="tip">변경사항 확인</span></button>
   </div>`;

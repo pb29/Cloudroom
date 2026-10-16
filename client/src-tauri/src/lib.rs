@@ -761,6 +761,15 @@ fn input_access() -> bool {
     true
 }
 
+// 설정 창의 "개발자 도구" 버튼. 빌드 해시가 보이는 개발용 빌드에서만 버튼이 나온다.
+#[tauri::command]
+fn open_devtools(window: tauri::WebviewWindow) {
+    // 빌드 해시가 없는 정식 배포 빌드에서는 호출돼도 열지 않는다.
+    if app_build().is_some() {
+        window.open_devtools();
+    }
+}
+
 // macOS가 입력 모니터링 답을 아직 기록하지 않았을 때만 시스템 프롬프트를 띄울 수 있다.
 // 한 번 답한 뒤에는 요청해도 아무 일도 없으므로, 그때는 시스템 설정의 입력 모니터링 화면을 직접 연다.
 // 허용 직후에는 입력 감지 스레드가 알아서 이어받는다. 반환값은 요청 뒤 권한 상태다.
@@ -937,7 +946,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access])
+        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

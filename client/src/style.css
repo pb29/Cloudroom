@@ -212,6 +212,8 @@ button { border: 0; cursor: pointer; }
 .account-buttons button { width: 154px; height: 38px; border-radius: 8px; background: var(--hl); color: var(--on-accent); font-size: 17px; }
 .version { position: absolute; z-index: 2; left: 103px; top: 624px; width: 172px; padding: 0; background: transparent; text-align: right; color: #8a94a0; font: inherit; font-size: 14px; cursor: pointer; }
 .version:hover { color: var(--hl-text); }
+.devtools-btn { position: absolute; z-index: 2; left: 103px; top: 582px; width: 172px; padding: 0; background: transparent; text-align: right; color: #8a94a0; font: inherit; font-size: 13px; cursor: pointer; }
+.devtools-btn:hover { color: var(--hl-text); }
 .build-hash { position: absolute; z-index: 2; left: 103px; top: 604px; width: 172px; text-align: right; color: #8a94a0; font-size: 13px; }
 .version .tip { left: auto; right: 0; transform: translate(0, 4px); font-size: 15px; }
 .version:hover > .tip { transform: translate(0, 0); }
