@@ -1087,6 +1087,12 @@ function bindChatDialog() {
   document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; noticeAnswered("chatNoticeSeen"); render(); });
 }
 
+// 토글의 click에서 기본 동작을 막으면 체크 상태가 클릭 처리가 끝날 때 되돌려진다. 그 사이에 화면을 다시 그리면
+// 스타일이 한 번 계산되어 토글이 움찔하므로, 클릭 처리가 끝난 뒤에 안내 팝업을 연다.
+function openNoticeDialog(open) {
+  setTimeout(() => { open(); render(); });
+}
+
 function sendChatEnabled(on) {
   void invoke("send_session_text", { text: JSON.stringify({ t: on ? "chat_enable" : "chat_disable" }) }).catch(() => showToast(on ? "채팅을 활성화하지 못했어요." : "채팅을 비활성화하지 못했어요."));
 }
@@ -1771,7 +1777,7 @@ function bindSession() {
     if (chatLocked()) { blockSwitch("chat", CHAT_TIP_LOCKED); return; }
     if (settings.pinChat && roomChat) { blockSwitch("chat", PIN_TIP_BLOCKED); return; }
     if (roomChat) { sendChatEnabled(false); return; }
-    if (!settings.chatNoticeSeen) { chatDialogOpen = true; render(); return; }
+    if (!settings.chatNoticeSeen) { openNoticeDialog(() => { chatDialogOpen = true; }); return; }
     sendChatEnabled(true);
   });
   document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("contextmenu", event => {
@@ -1803,7 +1809,7 @@ function bindSession() {
     event.preventDefault();
     if (roomHost !== mySlot) return;
     if (settings.pinPublic && roomPublic) { blockSwitch("public", PIN_TIP_BLOCKED); return; }
-    if (!roomPublic && !settings.publicNoticeSeen) { publicDialogOpen = true; render(); return; }
+    if (!roomPublic && !settings.publicNoticeSeen) { openNoticeDialog(() => { publicDialogOpen = true; }); return; }
     setRoomPublic(!roomPublic);
   });
 }
@@ -1855,7 +1861,8 @@ function openMemberMenu(slot, x, y) {
 }
 
 document.addEventListener("pointerdown", event => {
-  if (optionsOpen && !event.target.closest?.("#session-options, #more-options")) setOptionsOpen(false);
+  // 안내 팝업의 버튼을 눌러도 더보기 메뉴는 그대로 둔다.
+  if (optionsOpen && !event.target.closest?.("#session-options, #more-options, .modal-backdrop")) setOptionsOpen(false);
   if (!event.target.closest?.("#member-menu")) closeMemberMenu();
 });
 document.addEventListener("keydown", event => {
