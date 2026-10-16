@@ -56,6 +56,13 @@ const FIELD_MOUSE_BUTTON_NUMBER: u32 = 3;
 const FIELD_KEYBOARD_KEYCODE: u32 = 9;
 const FIELD_SCROLL_DELTA_AXIS_1: u32 = 96;
 const FIELD_SCROLL_DELTA_AXIS_2: u32 = 97;
+// kCGScrollWheelEventIsContinuous: 트랙패드와 Magic Mouse는 1, 칸이 있는 일반 휠 마우스는 0.
+const FIELD_SCROLL_IS_CONTINUOUS: u32 = 88;
+// kCGScrollWheelEventScrollPhase / MomentumPhase: 손가락이 닿은 동안과 손을 뗀 뒤의 관성 스크롤을 구분한다.
+const FIELD_SCROLL_PHASE: u32 = 99;
+const FIELD_SCROLL_MOMENTUM_PHASE: u32 = 123;
+// 트랙패드 스크롤 로그는 이 간격(ms)에 한 번만 남긴다. 이벤트가 초당 수십 번 오기 때문이다.
+const TRACKPAD_SCROLL_LOG_MS: u64 = 250;
 
 // Device-dependent modifier bits (IOLLEvent.h NX_DEVICE*KEYMASK) tell left/right apart,
 // so releasing one Shift while the other is held is still reported as a release.
@@ -141,6 +148,29 @@ unsafe extern "C" fn raw_callback(_proxy: CFTypeRef, event_type: u32, event: CFT
     event
 }
 
+// 입력 로그가 켜져 있을 때 트랙패드(Magic Mouse 포함, 연속 스크롤 장치) 스크롤을 일정 간격으로만 기록한다.
+fn log_trackpad_scroll(event: CFTypeRef) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static EVENTS_SINCE_LOG: AtomicU64 = AtomicU64::new(0);
+    EVENTS_SINCE_LOG.fetch_add(1, Ordering::Relaxed);
+    let now = STARTED.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let last = LAST_LOG_MS.load(Ordering::Relaxed);
+    if last != 0 && now - last < TRACKPAD_SCROLL_LOG_MS { return; }
+    LAST_LOG_MS.store(now, Ordering::Relaxed);
+    let count = EVENTS_SINCE_LOG.swap(0, Ordering::Relaxed);
+    let (dx, dy, phase, momentum) = unsafe {(
+        CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_2),
+        CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_1),
+        CGEventGetIntegerValueField(event, FIELD_SCROLL_PHASE),
+        CGEventGetIntegerValueField(event, FIELD_SCROLL_MOMENTUM_PHASE),
+    )};
+    // 손가락이 닿아 있으면 phase, 손을 뗀 뒤 관성으로 이어지면 momentum 값이 0이 아니다.
+    let stage = if momentum != 0 { "momentum" } else if phase != 0 { "touch" } else { "other" };
+    crate::input_log(format!("trackpad scroll (continuous device): {stage}; dx={dx} dy={dy} phase={phase} momentumPhase={momentum}; {count} events since last log"));
+}
+
 unsafe fn convert(event_type: u32, event: CFTypeRef) -> [Option<EventType>; 2] {
     let single = |converted: EventType| [Some(converted), None];
     match event_type {
@@ -152,10 +182,16 @@ unsafe fn convert(event_type: u32, event: CFTypeRef) -> [Option<EventType>; 2] {
         OTHER_MOUSE_UP => single(EventType::ButtonRelease(other_button(unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_BUTTON_NUMBER) }))),
         KEY_DOWN => single(EventType::KeyPress(key_from_code(unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) }))),
         KEY_UP => single(EventType::KeyRelease(key_from_code(unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) }))),
-        SCROLL_WHEEL => single(EventType::Wheel {
+        SCROLL_WHEEL => {
+            let continuous = unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_IS_CONTINUOUS) } != 0;
+            if continuous {
+                log_trackpad_scroll(event);
+            }
+            single(EventType::Wheel {
             delta_x: unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_2) },
             delta_y: unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_1) },
-        }),
+            })
+        }
         FLAGS_CHANGED => {
             let code = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) };
             let key = key_from_code(code);
