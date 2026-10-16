@@ -1,5 +1,5 @@
 // macOS 배포 파일 정리. 코드 서명/공증 없이 ad-hoc 서명(tauri.macos.conf.json의 signingIdentity "-")만 합니다.
-// Cloudroom.dmg(새로 설치용)와 Cloudroom.app.tar.gz(자동 업데이트용), client-version-osx.json(/api/version-osx 응답)을 만듭니다.
+// Cloudroom.dmg(새로 설치용)와 Cloudroom.app.tar.gz(자동 업데이트용), client-version-mac.json(/api/version-mac 응답, 새로 설치용 dmg 경로 포함)을 만듭니다.
 //
 // 유니버설(Intel + Apple Silicon) 빌드가 필요하면:
 //   rustup target add x86_64-apple-darwin aarch64-apple-darwin
@@ -61,7 +61,7 @@ const archiveName = "Cloudroom.app.tar.gz";
 const archive = join(outDir, archiveName);
 execFileSync("tar", ["-czf", archive, "-C", dirname(app), basename(app)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 const archiveSha256 = sha256Of(archive);
-writeFileSync(join(outDir, "client-version-osx.json"), `${JSON.stringify({ version, sha256: archiveSha256, url: `downloads/${archiveName}` }, null, 2)}\n`);
+writeFileSync(join(outDir, "client-version-mac.json"), `${JSON.stringify({ version, sha256: archiveSha256, url: `downloads/${archiveName}`, dmg: `downloads/${name}` }, null, 2)}\n`);
 
 console.log(`version : ${version}`);
 console.log(`source  : ${basename(dmg)}`);

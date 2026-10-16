@@ -534,9 +534,6 @@ async fn api_request(
         error.to_string()
     })?;
     let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND && path == "api/client-version" {
-        return Ok(serde_json::Value::Null);
-    }
     let value = response.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
         let code = value.get("error").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| format!("http_{}", status.as_u16()));

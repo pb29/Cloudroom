@@ -16,11 +16,11 @@ struct RemoteVersion {
     url: String,
 }
 
-// Windows는 client-version.json, macOS는 client-version-osx.json을 받는다.
+// Windows는 client-version.json, macOS는 client-version-mac.json을 받는다.
 #[cfg(not(target_os = "macos"))]
 const VERSION_ENDPOINT: &str = "api/version";
 #[cfg(target_os = "macos")]
-const VERSION_ENDPOINT: &str = "api/version-osx";
+const VERSION_ENDPOINT: &str = "api/version-mac";
 
 pub fn base_url(server_url: &str) -> Result<reqwest::Url, String> {
     let address = server_url.trim();

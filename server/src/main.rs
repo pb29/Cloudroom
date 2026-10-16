@@ -254,10 +254,10 @@ async fn main() {
         .route("/api/logout", post(logout))
         .route("/api/nickname", put(set_nickname))
         .route("/api/handle", get(handle_available).put(set_handle))
-        .route("/api/client-version", get(client_version))
         .route("/api/version", get(client_version))
-        .route("/api/version-osx", get(client_version_osx))
+        .route("/api/version-mac", get(client_version_mac))
         .route("/download", get(download_latest))
+        .route("/download-mac", get(download_latest_mac))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
         .layer(DefaultBodyLimit::max(4096))
@@ -556,8 +556,8 @@ async fn client_version(State(state): State<AppState>) -> Response {
     version_file(&state, "client-version.json").await
 }
 
-async fn client_version_osx(State(state): State<AppState>) -> Response {
-    version_file(&state, "client-version-osx.json").await
+async fn client_version_mac(State(state): State<AppState>) -> Response {
+    version_file(&state, "client-version-mac.json").await
 }
 
 async fn version_file(state: &AppState, name: &str) -> Response {
@@ -569,8 +569,17 @@ async fn version_file(state: &AppState, name: &str) -> Response {
 }
 
 async fn download_latest(State(state): State<AppState>) -> Response {
-    let Ok(bytes) = tokio::fs::read(state.0.data_dir.join("client-version.json")).await else { return StatusCode::NOT_FOUND.into_response(); };
-    let Some(url) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::to_owned)) else { return StatusCode::NOT_FOUND.into_response(); };
+    download_redirect(&state, "client-version.json", "url").await
+}
+
+// macOS 처음 설치용 dmg. client-version-mac.json의 dmg 항목(url은 자동 업데이트용 tar.gz)으로 보낸다.
+async fn download_latest_mac(State(state): State<AppState>) -> Response {
+    download_redirect(&state, "client-version-mac.json", "dmg").await
+}
+
+async fn download_redirect(state: &AppState, file: &str, field: &str) -> Response {
+    let Ok(bytes) = tokio::fs::read(state.0.data_dir.join(file)).await else { return StatusCode::NOT_FOUND.into_response(); };
+    let Some(url) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get(field).and_then(|u| u.as_str()).map(str::to_owned)) else { return StatusCode::NOT_FOUND.into_response(); };
     let path = url.trim().trim_start_matches('/');
     if !path.starts_with("downloads/") || path.contains("..") || path.contains('\\') { return StatusCode::NOT_FOUND.into_response(); }
     axum::response::Redirect::temporary(&format!("/{path}")).into_response()

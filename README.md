@@ -42,7 +42,7 @@ location / {
 - `CLOUDROOM_MAX_ROOMS` 동시 세션 수
 - `CLOUDROOM_MAX_CONNECTIONS` 동시 접속 수
 - `CLOUDROOM_TRUST_PROXY` 0 또는 1
-- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `client-version-osx.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
+- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `client-version-mac.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
 
 - 개발 빌드를 구분하려면 `client`에서 `npm run build:dev`를 실행하세요. 실행 중인 Cloudroom을 닫고 빌드한 뒤 바로 실행합니다.
 - 현재 git 해시가 설정 화면의 버전 위에 `jq2dc1k`처럼 표시됩니다. 커밋하지 않은 변경이 있으면 `-dirty` 포함. 해시에 커서를 올리면 빌드한 지 얼마나 지났는지와 빌드한 시각이 보입니다.
@@ -132,7 +132,7 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 ## 업데이트
 - 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 파일 교체
   - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
-  - macOS: `client-version-osx.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/downloads/Cloudroom.dmg`로 받을 수 있음)
+  - macOS: `client-version-mac.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/download-mac`으로 받을 수 있음. `client-version-mac.json`의 `dmg` 항목이 가리킴)
 - macOS 자동 업데이트는 실행 중인 `Cloudroom.app`을 새 앱으로 바꾸고 다시 실행합니다. 앱 폴더에 쓸 권한이 없으면 관리자 암호를 묻고, dmg 안에서 실행 중이면 응용 프로그램 폴더로 옮기라고 안내합니다. 0.1.4 이하 macOS 클라이언트는 이 기능이 없어 한 번은 dmg로 직접 설치해야 합니다.
 - ad-hoc 서명이라 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 앱을 켜거나 구름에 참가할 때 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 macOS 프롬프트 또는 시스템 설정에서 Cloudroom을 켜면 됩니다.
 
