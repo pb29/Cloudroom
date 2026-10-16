@@ -107,7 +107,7 @@ const initialSettings = {
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, ...defaultPreferences(),
   lastSeenVersion: null, leftAt: null, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
   seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
-  publicNoticeSeen: false, chatNoticeSeen: false, pinTipSeen: false, pinPublic: false, pinChat: false,
+  pinPublic: false, pinChat: false,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
@@ -159,6 +159,21 @@ const CHAT_LOG_MAX = 300;
 const CHAT_GROUP_MS = 5 * 60 * 1000;
 const CHAT_CACHE_TTL = 12 * 60 * 60 * 1000;
 const CHAT_CACHE_KEY = "cloudroom.chatCache";
+// 한 번만 보여 주는 안내("public", "chat", "pinTip")를 이미 봤는지. settings.json이 아니라 webview 저장소에 이름만 남긴다.
+// 저장소를 쓸 수 없으면 이번 실행 동안만 기억한다.
+const NOTICES_KEY = "cloudroom.seenNotices";
+const seenNoticesInMemory = new Set();
+function noticeSeen(name) {
+  if (seenNoticesInMemory.has(name)) return true;
+  try { return JSON.parse(localStorage.getItem(NOTICES_KEY) || "[]").includes(name); } catch { return false; }
+}
+function markNoticeSeen(name) {
+  seenNoticesInMemory.add(name);
+  try {
+    const seen = JSON.parse(localStorage.getItem(NOTICES_KEY) || "[]");
+    if (!seen.includes(name)) localStorage.setItem(NOTICES_KEY, JSON.stringify([...seen, name]));
+  } catch { }
+}
 const CHAT_INPUT_MIN = 42;
 const CHAT_INPUT_MAX = 130; // 5줄 (줄 높이 22px × 5 + 위아래 여백 20px)
 const CHAT_COOLDOWN_MS = 5000;
@@ -1080,11 +1095,11 @@ function chatDialogMarkup() {
 function bindChatDialog() {
   document.querySelector("#chat-confirm")?.addEventListener("click", () => {
     chatDialogOpen = false;
-    noticeAnswered("chatNoticeSeen");
+    noticeAnswered("chat");
     render();
     sendChatEnabled(true);
   });
-  document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; noticeAnswered("chatNoticeSeen"); render(); });
+  document.querySelector("#chat-cancel")?.addEventListener("click", () => { chatDialogOpen = false; noticeAnswered("chat"); render(); });
 }
 
 // 토글의 click에서 기본 동작을 막으면 체크 상태가 클릭 처리가 끝날 때 되돌려진다. 그 사이에 화면을 다시 그리면
@@ -1105,18 +1120,17 @@ function publicDialogMarkup() {
 function bindPublicDialog() {
   document.querySelector("#public-confirm")?.addEventListener("click", () => {
     publicDialogOpen = false;
-    noticeAnswered("publicNoticeSeen");
+    noticeAnswered("public");
     render();
     setRoomPublic(true);
   });
-  document.querySelector("#public-cancel")?.addEventListener("click", () => { publicDialogOpen = false; noticeAnswered("publicNoticeSeen"); render(); });
+  document.querySelector("#public-cancel")?.addEventListener("click", () => { publicDialogOpen = false; noticeAnswered("public"); render(); });
 }
 
 // 공개 구름·채팅 안내는 각각 한 번만 보여 준다. 둘 중 처음 답한 뒤에 기본값 고정 안내를 한 번 더 보여 준다.
-function noticeAnswered(key) {
-  settings[key] = true;
-  if (!settings.pinTipSeen) { settings.pinTipSeen = true; pinTipOpen = true; }
-  void persist();
+function noticeAnswered(name) {
+  markNoticeSeen(name);
+  if (!noticeSeen("pinTip")) { markNoticeSeen("pinTip"); pinTipOpen = true; }
 }
 
 function pinTipMarkup() {
@@ -1777,7 +1791,7 @@ function bindSession() {
     if (chatLocked()) { blockSwitch("chat", CHAT_TIP_LOCKED); return; }
     if (settings.pinChat && roomChat) { blockSwitch("chat", PIN_TIP_BLOCKED); return; }
     if (roomChat) { sendChatEnabled(false); return; }
-    if (!settings.chatNoticeSeen) { openNoticeDialog(() => { chatDialogOpen = true; }); return; }
+    if (!noticeSeen("chat")) { openNoticeDialog(() => { chatDialogOpen = true; }); return; }
     sendChatEnabled(true);
   });
   document.querySelectorAll("#session-options .switch[data-pin]").forEach(sw => sw.addEventListener("contextmenu", event => {
@@ -1809,7 +1823,7 @@ function bindSession() {
     event.preventDefault();
     if (roomHost !== mySlot) return;
     if (settings.pinPublic && roomPublic) { blockSwitch("public", PIN_TIP_BLOCKED); return; }
-    if (!roomPublic && !settings.publicNoticeSeen) { openNoticeDialog(() => { publicDialogOpen = true; }); return; }
+    if (!roomPublic && !noticeSeen("public")) { openNoticeDialog(() => { publicDialogOpen = true; }); return; }
     setRoomPublic(!roomPublic);
   });
 }
@@ -2718,6 +2732,15 @@ async function initialize() {
     });
   } catch (error) { console.warn(error); }
   try { settings = { ...initialSettings, ...await invoke("load_settings") }; } catch (error) { console.error(error); }
+  // 예전 버전이 settings.json에 저장하던 안내 기록을 옮긴다.
+  let migratedNotices = false;
+  for (const [legacy, name] of [["publicNoticeSeen", "public"], ["chatNoticeSeen", "chat"], ["pinTipSeen", "pinTip"]]) {
+    if (!(legacy in settings)) continue;
+    if (settings[legacy]) markNoticeSeen(name);
+    delete settings[legacy];
+    migratedNotices = true;
+  }
+  if (migratedNotices) await persist();
   returnSeats(settings);
   if (settings.leftAt && settings.resumeCode && settings.resumeKey && !findReturnSeat(settings, settings.resumeCode)) {
     // Migrate a still-valid return key from older clients without extending its grace period.

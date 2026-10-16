@@ -108,6 +108,10 @@ unsafe extern "system" fn constrain_live_resize(
     1
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Preferences {
@@ -154,8 +158,13 @@ struct Preferences {
     input_log_enabled: bool,
     muted_users: Vec<String>,
     room_ticket: Option<RoomTicket>,
+    // 예전 버전이 settings.json에 저장하던 1회성 안내 기록. 이제는 webview 저장소에 두므로, 옛 값(true)만 한 번 프런트엔드로
+    // 넘겨 옮기고 다시 저장할 때 파일에서 사라지게 한다. 충분히 지난 뒤 지워도 된다.
+    #[serde(skip_serializing_if = "is_false")]
     public_notice_seen: bool,
+    #[serde(skip_serializing_if = "is_false")]
     chat_notice_seen: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pin_tip_seen: bool,
     pin_public: bool,
     pin_chat: bool,
@@ -1004,6 +1013,21 @@ pub fn run() {
                 show_main_window(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod legacy_notice_tests {
+    use super::*;
+
+    #[test]
+    fn notice_flags_are_not_written_unless_set_by_an_old_file() {
+        let fresh = serde_json::to_value(Preferences::default()).unwrap();
+        assert!(fresh.get("chatNoticeSeen").is_none() && fresh.get("publicNoticeSeen").is_none() && fresh.get("pinTipSeen").is_none());
+        let old: Preferences = serde_json::from_str(r#"{"chatNoticeSeen":true}"#).unwrap();
+        let value = serde_json::to_value(&old).unwrap();
+        assert_eq!(value.get("chatNoticeSeen"), Some(&serde_json::Value::Bool(true)));
+        assert!(value.get("publicNoticeSeen").is_none());
+    }
 }
 
 #[cfg(test)]
