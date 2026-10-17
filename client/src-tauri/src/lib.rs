@@ -1231,11 +1231,14 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                if MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
+                // macOS는 창을 닫아도 앱이 종료되지 않는 것이 표준이므로 항상 창만 숨긴다. (종료는 Cmd+Q나 메뉴 막대 아이콘의 종료)
+                // Windows는 "시스템 트레이에 최소화"가 켜져 있을 때만 숨기고, 꺼져 있으면 종료한다.
+                if cfg!(target_os = "macos") || MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
                     WINDOW_SHOWN.store(false, Ordering::Relaxed);
-                    if MENU_BAR_ONLY_ON_CLOSE.load(Ordering::Relaxed) {
+                    // Dock 아이콘까지 숨기면 메뉴 막대 아이콘이 다시 여는 유일한 수단이므로, 아이콘이 켜져 있을 때만 숨긴다.
+                    if MENU_BAR_ONLY_ON_CLOSE.load(Ordering::Relaxed) && MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
                         set_dock_visible(window.app_handle(), false);
                     }
                     if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
