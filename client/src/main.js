@@ -481,7 +481,7 @@ async function checkInputAccess() {
 
 // 배경을 눌러도, 키보드로도 닫히지 않고 아래 버튼으로만 닫힌다.
 function inputAccessMarkup() {
-  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">입력 모니터링 권한 허용이 필요합니다.</p><div><button class="modal-confirm" id="input-access-confirm">시스템 설정</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
+  return `<div class="modal-backdrop" id="input-access-dialog"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="input-access-text"><p id="input-access-text">입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.</p><div><button class="modal-confirm" id="input-access-confirm">시스템 설정</button><button class="modal-cancel" id="input-access-later">나중에</button></div></section></div>`;
 }
 
 function bindInputAccessDialog() {
