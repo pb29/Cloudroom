@@ -218,7 +218,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
             ));
         }
         if let Some(kind) = kind {
-            let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+            emit_input(&app, kind);
         }
         return;
     }
@@ -230,7 +230,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let mut kinds = Vec::with_capacity(4);
         let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
         let click_app = state.app.clone();
-        let click_emit: ClickEmit = std::sync::Arc::new(move |kind| { let _ = click_app.emit("global-input", InputEvent { kind, velocity: 255 }); });
+        let click_emit: ClickEmit = std::sync::Arc::new(move |kind| { emit_input(&click_app, kind); });
         for (button, down_flag, up_flag, click_kind, hold_kind, release_kind) in [
             (0u16, 0x0001u16, 0x0002u16, 0u8, 11u8, 8u8), // left
             (1, 0x0010, 0x0020, 1, 12, 9), // middle
@@ -249,7 +249,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let app = state.app.clone();
         drop(state);
         for kind in kinds {
-            let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+            emit_input(&app, kind);
         }
         return;
     }
@@ -378,7 +378,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
     let app = state.app.clone();
     drop(state);
     for kind in emitted_kinds {
-        let _ = app.emit("global-input", InputEvent { kind, velocity: 255 });
+        emit_input(&app, kind);
     }
 }
 
@@ -437,7 +437,7 @@ fn modifier_kinds(vk: u16) -> Option<(u8, u8)> {
 #[cfg(windows)]
 fn key_click_emit(app: &AppHandle) -> ClickEmit {
     let app = app.clone();
-    std::sync::Arc::new(move |kind| { let _ = app.emit("global-input", InputEvent { kind, velocity: 255 }); })
+    std::sync::Arc::new(move |kind| { emit_input(&app, kind); })
 }
 
 #[cfg(windows)]
@@ -452,9 +452,32 @@ fn raw_key_release_kind(vk: u16) -> Option<u8> {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(windows, allow(dead_code))]
 struct InputEvent {
     kind: u8,
     velocity: u8,
+}
+
+// JS(WebView)로 보내는 입력 이벤트. 소리 재생과 서버 전송은 Rust가 먼저 처리하고,
+// 처리한 항목은 표시해서 JS가 화면 갱신만 하게 한다. (Rust가 아직 못 맡는 상황이면 표시가 꺼져 있어 JS가 예전처럼 처리한다)
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OutgoingInput {
+    kind: u8,
+    velocity: u8,
+    sound_done: bool,
+    send_done: bool,
+}
+
+fn emit_input(app: &AppHandle, kind: u8) {
+    let flags = crate::soundcore::on_local_input(app, kind, 255);
+    // 소리와 서버 전송을 Rust가 모두 처리했고 창이 보이지 않으면, 화면 표시용 이벤트로 WebView를 깨울 필요가 없다.
+    if flags.sound_done && flags.send_done && !crate::window_shown() {
+        return;
+    }
+    if let Err(error) = app.emit("global-input", OutgoingInput { kind, velocity: 255, sound_done: flags.sound_done, send_done: flags.send_done }) {
+        crate::diagnostic_log(format!("failed to emit global-input: {error}"));
+    }
 }
 
 #[cfg(not(windows))]
@@ -481,9 +504,7 @@ pub fn start(app: AppHandle) {
             while let Ok(output) = output_rx.recv() {
                 match output {
                     HookOutput::Input(input) => {
-                        if let Err(error) = dispatch_app.emit("global-input", input) {
-                            crate::diagnostic_log(format!("failed to emit global-input: {error}"));
-                        }
+                        emit_input(&dispatch_app, input.kind);
                     }
                     HookOutput::Log(message) => crate::input_log(message),
                 }

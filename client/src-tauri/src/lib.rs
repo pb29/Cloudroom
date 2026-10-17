@@ -13,6 +13,7 @@ mod macos_window;
 mod updater;
 mod mixer;
 mod audio;
+mod soundcore;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
@@ -20,6 +21,48 @@ static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
 static SLEEP_ON_MINIMIZE: AtomicBool = AtomicBool::new(true);
 // WebView2에 마지막으로 적용한 메모리 모드(true=Low). 값이 바뀔 때만 WebView2를 호출하기 위해 기억해 둔다.
 static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
+// 창이 화면에 보이는 상태인지(최소화나 트레이로 숨겨지지 않았는지). 안 보이는 동안에는 화면 표시용 이벤트로 WebView를 깨우지 않는다.
+static WINDOW_SHOWN: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn window_shown() -> bool {
+    WINDOW_SHOWN.load(Ordering::Relaxed)
+}
+
+// 창이 최소화되었거나 숨겨진 동안 화면 갱신용으로만 쓰이는 서버 메시지를 모아 둔다.
+// 창이 다시 보이면 받은 순서대로 한꺼번에 WebView에 전달한다.
+static PENDING_MESSAGES: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+// 참가자 목록(members), 채팅(chat), 재입장 티켓(ticket)은 보이지 않는 동안 늦게 처리해도 된다.
+// 나머지(joined, resume, left, error 등)는 상태를 바꾸므로 바로 전달하되, 그 전에 모아 둔 것을 먼저 보내 순서를 지킨다.
+fn deferrable_message(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).ok()
+        .and_then(|value| value.get("t").and_then(serde_json::Value::as_str).map(|kind| matches!(kind, "members" | "chat" | "ticket")))
+        .unwrap_or(false)
+}
+
+fn deliver_session_message(app: &tauri::AppHandle, payload: serde_json::Value, deferrable: bool) {
+    let Ok(mut pending) = PENDING_MESSAGES.lock() else {
+        let _ = app.emit("session-message", payload);
+        return;
+    };
+    if deferrable && !window_shown() {
+        pending.push(payload);
+        return;
+    }
+    for old in pending.drain(..) { let _ = app.emit("session-message", old); }
+    let _ = app.emit("session-message", payload);
+}
+
+pub(crate) fn flush_pending_messages<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Ok(mut pending) = PENDING_MESSAGES.lock() {
+        for old in pending.drain(..) { let _ = app.emit("session-message", old); }
+    }
+    soundcore::sync_presence(app);
+}
+
+fn clear_pending_messages() {
+    if let Ok(mut pending) = PENDING_MESSAGES.lock() { pending.clear(); }
+}
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
 static INPUT_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -327,7 +370,7 @@ async fn set_output_device(engine: State<'_, audio::AudioEngine>, name: Option<S
     Ok(engine.set_device(name.filter(|value| !value.is_empty())))
 }
 
-fn load_sound_bytes(app: &tauri::AppHandle, url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn load_sound_bytes(app: &tauri::AppHandle, url: &str) -> Result<Vec<u8>, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     if let Some(rest) = url.strip_prefix("data:") {
         let (_, payload) = rest.split_once(',').ok_or_else(|| "invalid_data_url".to_owned())?;
@@ -443,7 +486,11 @@ static PING_FAILING: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 async fn ping_server(server_url: String) -> bool {
-    let url = match updater::base_url(&server_url).and_then(|base| base.join("health").map_err(|e| e.to_string())) {
+    ping(&server_url).await
+}
+
+async fn ping(server_url: &str) -> bool {
+    let url = match updater::base_url(server_url).and_then(|base| base.join("health").map_err(|e| e.to_string())) {
         Ok(url) => url,
         Err(error) => { diagnostic_log(format!("network: invalid server url {server_url:?}: {error}")); return false; }
     };
@@ -637,6 +684,7 @@ async fn connect_session(
             return Err("session_cancelled".into());
         }
         *guard = Some(writer);
+        clear_pending_messages();
     }
 
     let app_for_reader = app.clone();
@@ -645,8 +693,19 @@ async fn connect_session(
         while let Some(frame) = reader.next().await {
             if app_for_reader.state::<SessionState>().generation.load(Ordering::Relaxed) != generation { break; }
             match frame {
-                Ok(Message::Text(text)) => { let _ = app_for_reader.emit("session-message", serde_json::json!({"connectionId":connection_id, "text":text.to_string()})); }
-                Ok(Message::Binary(data)) => { let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data.to_vec()})); }
+                Ok(Message::Text(text)) => {
+                    // 채팅 알림음과 입장 알림음은 Rust가 바로 재생하고, JS에는 화면 갱신용으로만 알린다.
+                    let notified = soundcore::on_session_text(&app_for_reader, text.as_str());
+                    let deferrable = deferrable_message(text.as_str());
+                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified}), deferrable);
+                }
+                Ok(Message::Binary(data)) => {
+                    // 다른 참가자의 입력 소리는 Rust가 바로 재생하고, JS에는 화면 표시용으로만 알린다.
+                    let played = soundcore::on_session_binary(&app_for_reader, &data);
+                    // 소리를 Rust가 이미 재생했고 창이 보이지 않으면, 화면 표시용 이벤트로 WebView를 깨울 필요가 없다.
+                    if played && !window_shown() { continue; }
+                    let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data.to_vec(), "played":played}));
+                }
                 Ok(Message::Close(frame)) => {
                     close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
                     diagnostic_log(format!("session socket: server close frame: {close_reason}"));
@@ -663,6 +722,8 @@ async fn connect_session(
         let state = app_for_reader.state::<SessionState>();
         let mut guard = state.writer.lock().await;
         if state.generation.load(Ordering::Relaxed) == generation {
+            soundcore::reset_session();
+            flush_pending_messages(&app_for_reader);
             diagnostic_log(format!("session socket closed: {close_reason}"));
             let _ = app_for_reader.emit("session-closed", serde_json::json!({"connectionId":connection_id, "reason":close_reason}));
             *guard = None;
@@ -700,6 +761,24 @@ async fn send_session_binary(session: State<'_, SessionState>, data: Vec<u8>) ->
     let mut guard = session.writer.lock().await;
     let writer = guard.as_mut().ok_or_else(|| "session_not_connected".to_owned())?;
     writer.send(Message::Binary(data.into())).await.map_err(|e| format!("websocket_send: {e}"))
+}
+
+// Rust가 직접 서버로 보내는 텍스트 메시지. 연결되어 있지 않으면 조용히 무시한다.
+pub(crate) async fn send_text(app: &tauri::AppHandle, text: String) {
+    let session = app.state::<SessionState>();
+    let mut guard = session.writer.lock().await;
+    if let Some(writer) = guard.as_mut() {
+        let _ = writer.send(Message::Text(text.into())).await;
+    }
+}
+
+// Rust가 직접 서버로 보내는 입력 이벤트. 연결되어 있지 않으면 조용히 무시한다.
+pub(crate) async fn send_binary(app: &tauri::AppHandle, data: Vec<u8>) {
+    let session = app.state::<SessionState>();
+    let mut guard = session.writer.lock().await;
+    if let Some(writer) = guard.as_mut() {
+        let _ = writer.send(Message::Binary(data.into())).await;
+    }
 }
 
 #[tauri::command]
@@ -948,6 +1027,9 @@ fn apply_webview_memory<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: bool)
 // 트레이로 숨겨진 창(보이지 않는 창)은 건드리지 않는다. 그 상태는 CloseRequested와 show_main_window가 관리한다.
 fn sync_memory_level<R: tauri::Runtime>(window: &tauri::Window<R>) {
     let app = window.app_handle();
+    let shown = !window.is_minimized().unwrap_or(false) && window.is_visible().unwrap_or(true);
+    WINDOW_SHOWN.store(shown, Ordering::Relaxed);
+    if shown { flush_pending_messages(app); }
     if window.is_minimized().unwrap_or(false) {
         if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
             apply_webview_memory(app, true);
@@ -960,12 +1042,50 @@ fn sync_memory_level<R: tauri::Runtime>(window: &tauri::Window<R>) {
 // 숨겨졌거나 최소화된 창을 다시 보인다. 보이기 전에 메모리 모드를 Normal로 되돌린다.
 fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
+        WINDOW_SHOWN.store(true, Ordering::Relaxed);
+        flush_pending_messages(app);
         apply_webview_memory(app, false);
         // 메뉴 막대에서만 표시 중이었다면 Dock 아이콘을 먼저 되살린 뒤 창을 앞으로 가져온다.
         set_dock_visible(app, true);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+// 서버 연결 확인(10초마다)과 업데이트 확인(1시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
+//  - server-unreachable: 서버가 연속 2번 이상 응답하지 않을 때(그 뒤로 30초마다 다시 알림)
+//  - update-info: 새 업데이트가 있거나 업데이트 정보가 바뀌었을 때
+async fn background_checks(app: tauri::AppHandle) {
+    let mut failures = 0u32;
+    let mut ticks = 0u64;
+    let mut announced: Option<updater::UpdateInfo> = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        ticks += 1;
+        // 서버 주소는 화면(JS)이 시작할 때 알려 준다.
+        let Some(server_url) = soundcore::server_url() else { continue };
+        if ping(&server_url).await {
+            failures = 0;
+        } else {
+            failures += 1;
+            if failures >= 2 && (failures - 2) % 3 == 0 {
+                let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
+            }
+        }
+        if ticks % 360 == 0 {
+            match updater::check(&server_url, env!("CARGO_PKG_VERSION")).await {
+                Ok(Some(info)) => {
+                    let changed = announced.as_ref().is_none_or(|old| old.version != info.version || old.sha256 != info.sha256 || old.url != info.url);
+                    if changed {
+                        let _ = app.emit("update-info", &info);
+                        announced = Some(info);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => diagnostic_log(format!("update check failed: {error}")),
+            }
+        }
     }
 }
 
@@ -987,10 +1107,11 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
+            tauri::async_runtime::spawn(background_checks(app.handle().clone()));
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(ns_window) = window.ns_window() {
@@ -1025,6 +1146,7 @@ pub fn run() {
                 if MINIMIZE_TO_TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                    WINDOW_SHOWN.store(false, Ordering::Relaxed);
                     if MENU_BAR_ONLY_ON_CLOSE.load(Ordering::Relaxed) {
                         set_dock_visible(window.app_handle(), false);
                     }
@@ -1110,5 +1232,22 @@ mod migrate_tests {
         migrate_settings_file(&new2, &[legacy2.clone()]);
         assert_eq!(fs::read_to_string(&new2).unwrap(), "old");
         assert!(legacy2.parent().unwrap().join("other.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod deferral_tests {
+    use super::*;
+
+    #[test]
+    fn only_display_messages_are_deferred() {
+        for kind in ["members", "chat", "ticket"] {
+            assert!(deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
+        }
+        for kind in ["joined", "resume", "left", "error", "profile", "chat_blocked", "other"] {
+            assert!(!deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
+        }
+        assert!(!deferrable_message("not json"));
+        assert!(!deferrable_message("{}"));
     }
 }

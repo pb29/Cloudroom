@@ -180,6 +180,10 @@ impl AudioEngine {
         Self { voices, rate, ready, commands: Mutex::new(sender), cache: Mutex::new(HashMap::new()) }
     }
 
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Relaxed)
+    }
+
     pub fn set_device(&self, name: Option<String>) -> bool {
         let (reply, answer) = mpsc::channel();
         let sent = self.commands.lock().map(|sender| sender.send(Command::SetDevice(name, reply)).is_ok()).unwrap_or(false);

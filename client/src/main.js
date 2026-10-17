@@ -207,8 +207,7 @@ const sessionVolumes = new Map();
 const sessionMuted = new Set(); // 계정이 없는 사용자는 이 세션에서만 음소거한다.
 let noticeAnchor = null; // 홈 화면에서 알림을 띄울 버튼: "find" | "join" | null(창 맨 위)
 let noticeTimer;
-let lastLocalInput = Date.now();
-let sleeping = false;
+let sleeping = false; // 자리비움 여부. 판단은 Rust가 하고, 바뀌면 "presence" 이벤트로 알려 준다.
 // 서버 연결이 끊기면 현재 화면 위에 닫을 수 없는 팝업을 띄운다. 구름 안에서 끊겼다면 reconnecting도 켜진다.
 let offline = false;
 let reconnecting = false;
@@ -742,6 +741,7 @@ function setUserVolume(member, value) {
     settings.userVolumes = next;
   } else if (volume === 100) sessionVolumes.delete(memberMuteKey(member));
   else sessionVolumes.set(memberMuteKey(member), volume);
+  syncSoundState();
 }
 
 function toggleMute(slot) {
@@ -755,6 +755,7 @@ function toggleMute(slot) {
   } else if (!sessionMuted.delete(memberMuteKey(member))) {
     sessionMuted.add(memberMuteKey(member));
   }
+  syncSoundState();
   refreshMembers();
 }
 
@@ -939,11 +940,11 @@ function refreshChatList() {
   setChatScroll(body, stick ? body.scrollHeight : top);
 }
 
-function receiveChat(message) {
+function receiveChat(message, notified = false) {
   const entry = { slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
   if (!entry.text) return;
   const mine = entry.slot === mySlot;
-  if (!mine) {
+  if (!mine && !notified) {
     const sender = sessionMembers.find(member => member.slot === entry.slot);
     if (!sender || !isMuted(sender)) playNotification("cloud_chat");
   }
@@ -1085,7 +1086,6 @@ function autosizeChatInput(input) {
 
 window.addEventListener("focus", () => setTimeout(() => { if (isClientActive()) chatSeen(); }, 1500));
 document.addEventListener("visibilitychange", () => { if (isClientActive()) setTimeout(chatSeen, 1500); });
-setInterval(() => { if (pruneChatCache()) storeChatCache(); }, 10 * 60 * 1000);
 
 function chatDialogMarkup() {
   const message = "이 구름에서 채팅 기능을 활성화하려 합니다.\n서버는 채팅 기록을 기록하지 않습니다.\n채팅 기능 활성화 후 5분이 지나면\n다시 비활성화 할 수 없습니다.";
@@ -1517,20 +1517,13 @@ function refreshMembers() {
   if (membersEl) { membersEl.innerHTML = membersMarkup(); updateEdgeFades(document.querySelector("#members-area")); }
 }
 
-function markActive() {
-  lastLocalInput = Date.now();
-  if (!sleeping) return;
-  sleeping = false;
-  sendSounds();
+// 자리비움 판단(마지막 입력 시각과 시간 경과)은 입력을 감지하는 Rust가 하고, 상태가 바뀔 때만 여기로 알려 준다.
+// 서버에 알리는 일도 Rust가 하고, 화면은 자리비움 이모지만 바꾼다. (창이 보이지 않는 동안 바뀐 것은 창이 보일 때 알려 준다)
+function setSleeping(next) {
+  if (sleeping === next) return;
+  sleeping = next;
   refreshMembers();
 }
-
-setInterval(() => {
-  if (!sessionJoined || sleeping || Date.now() - lastLocalInput < sleepAfterMs()) return;
-  sleeping = true;
-  sendSounds();
-  refreshMembers();
-}, 30000);
 
 function sendNick() {
   if (!sessionJoined) return;
@@ -1612,9 +1605,18 @@ function enterRoom(intent, code = "") {
 }
 
 // 자리 기록은 시간이 지나면 사라지므로 홈 화면의 버튼 색을 주기적으로 맞춘다.
-setInterval(() => {
-  if (view === "home") document.querySelector("#find-room")?.classList.toggle("returning", !!latestReturnSeat(settings));
-}, 5000);
+// 화면이 보일 때만 돌린다. (최소화나 트레이로 숨겨진 동안에는 WebView를 깨우지 않는다)
+let returningTimer = 0;
+function syncReturningTimer() {
+  clearInterval(returningTimer);
+  returningTimer = 0;
+  if (document.hidden) return;
+  returningTimer = setInterval(() => {
+    if (view === "home") document.querySelector("#find-room")?.classList.toggle("returning", !!latestReturnSeat(settings));
+  }, 5000);
+}
+document.addEventListener("visibilitychange", syncReturningTimer);
+syncReturningTimer();
 
 // 홈 화면의 버튼(공개된 구름 찾기, 코드 입력의 화살표) 위에 알림을 띄운다. 호버 말풍선 자리에 대신 표시된다.
 function clearButtonNotice() {
@@ -1963,7 +1965,8 @@ async function connectSession() {
   }
 }
 
-function handleSessionMessage(raw) {
+// notified: 채팅 알림음과 입장 알림음을 Rust가 이미 재생했다는 표시. 그러면 화면만 갱신한다.
+function handleSessionMessage(raw, notified = false) {
   let message; try { message = JSON.parse(raw); } catch { return; }
   if (message.t === "joined") {
     resetChatCooldown();
@@ -1974,7 +1977,7 @@ function handleSessionMessage(raw) {
     if (reconnecting) diagnosticLog("session: reconnected after connection loss");
     clearOffline();
     sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
-    lastLocalInput = Date.now(); sleeping = false;
+    sleeping = false;
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
   } else if (message.t === "resume") {
@@ -1982,7 +1985,7 @@ function handleSessionMessage(raw) {
     settings.resumeCode = message.code || roomCode; settings.resumeKey = message.key || null; settings.leftAt = null; void persist();
   } else if (message.t === "members") {
     logMemberChanges(sessionMembers, message.members || [], message.host ?? -1);
-    announceEntries(sessionMembers, message.members || []);
+    if (!notified) announceEntries(sessionMembers, message.members || []);
     sessionMembers = message.members || []; roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); if (roomChat) chatDialogOpen = false; roomHost = message.host ?? -1;
     syncSeats();
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
@@ -1990,7 +1993,7 @@ function handleSessionMessage(raw) {
   else if (message.t === "ticket") {
     if (sessionJoined && message.code === roomCode && typeof message.ticket === "string") { settings.roomTicket = { code: message.code, token: message.ticket }; schedulePersist(); }
   }
-  else if (message.t === "chat") receiveChat(message);
+  else if (message.t === "chat") receiveChat(message, notified);
   else if (message.t === "chat_blocked") {
     noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS, chatLocalBlocks === 0);
     if (chatLocalBlocks > 0) chatLocalBlocks--;
@@ -2069,6 +2072,7 @@ async function enterHome() {
 }
 
 function syncSeats() {
+  syncSoundState();
   if (!sessionJoined) { seatBySlot.clear(); return; }
   const present = new Set(sessionMembers.map(member => member.slot));
   for (const slot of [...seatBySlot.keys()]) if (!present.has(slot) || slot === mySlot) seatBySlot.delete(slot);
@@ -2160,6 +2164,7 @@ function handleSessionClosed(reason) {
   }
   sessionMuted.clear();
   sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
+  syncSoundState();
   if (view === "session") { view = "home"; render(); }
   if (wasJoined) showToast("서버 연결이 종료되었습니다.");
   else notify(`구름 서버 연결 실패: ${String(reason || "연결이 종료되었습니다.")}`);
@@ -2180,17 +2185,20 @@ function leaveSession(keepSeat = false) {
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
   sessionAttempting = false; sessionAttemptId++;
+  syncSoundState();
   const leave = sessionJoined;
   sessionDisconnect = sessionDisconnect.then(() => invoke("disconnect_session", { leave })).catch(error => diagnosticLog(`session disconnect failed: ${String(error)}`));
   sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
+  syncSoundState();
 }
 
-function receiveSoundEvents(data) {
+function receiveSoundEvents(data, played = false) {
   const bytes = new Uint8Array(data);
   for (let i = 0; i + 2 < bytes.length; i += 3) {
     const sender = sessionMembers.find(member => member.slot === bytes[i]);
     if (sender && isMuted(sender)) continue;
     flashSpeaking(bytes[i]);
+    if (played) continue; // 소리는 Rust가 이미 재생했다.
     if (bytes[i] === mySlot && !settings.listenSelf) continue;
     playSound(bytes[i] === mySlot ? "local" : bytes[i], bytes[i + 1], bytes[i + 2]);
   }
@@ -2312,17 +2320,26 @@ async function installGlobalInputListener() {
   try {
     diagnosticLog("installing frontend global-input listener");
     globalInputUnlisten = await listen("global-input", event => {
-      const { kind, velocity } = event.payload || {};
+      const { kind, velocity, soundDone, sendDone } = event.payload || {};
       if (!Number.isInteger(kind)) return;
       inputLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
-      markActive();
-      if (settings.listenSelf) playSound("local", kind, velocity || 255);
+      // 소리 재생과 서버 전송은 Rust가 먼저 처리했다. (soundDone/sendDone) 아직 못 맡는 상황이면 예전처럼 여기서 처리한다.
+      if (settings.listenSelf && !soundDone) playSound("local", kind, velocity || 255);
       if (!sessionConnected) return;
       const now = Date.now(); if (now - lastInputSent < 100) return;
       lastInputSent = now;
       if (sessionJoined) flashSpeaking(mySlot);
+      if (sendDone) return;
       void invoke("send_session_binary", { data: [kind, velocity || 255] }).catch(error => console.error(error));
     });
+    await listen("presence", event => setSleeping(event.payload?.sleeping === true));
+    // 서버 연결 확인과 업데이트 확인은 Rust가 주기적으로 하고, 알릴 일이 생겼을 때만 이벤트로 알려 준다.
+    await listen("server-unreachable", () => {
+      if (offline || view === "session" || sessionAttempting || offlineBusy) return;
+      diagnosticLog("offline: server health check failed (reported by backend)");
+      showOffline();
+    });
+    await listen("update-info", event => applyUpdateInfo(event.payload));
     await listen("global-input-error", event => {
       diagnosticLog(`global input hook error: ${String(event.payload || "unknown")}`);
       showToast(`전역 입력 감지를 시작하지 못했습니다. ${String(event.payload || "")}`);
@@ -2340,8 +2357,8 @@ async function installGlobalInputListener() {
 function dispatchSessionEvent(type, payload) {
   if (payload?.connectionId !== sessionAttemptId) return;
   if (sessionAttempting) { pendingSessionEvents.push({ type, payload }); return; }
-  if (type === "message") handleSessionMessage(payload.text || "");
-  else if (type === "binary") receiveSoundEvents(payload.data || []);
+  if (type === "message") handleSessionMessage(payload.text || "", payload.notified === true);
+  else if (type === "binary") receiveSoundEvents(payload.data || [], payload.played === true);
   else if (type === "closed") handleSessionClosed(payload.reason);
 }
 
@@ -2429,6 +2446,7 @@ function bindSettings() {
     if (input.dataset.pref === "channelBalanceEnabled") { updateBalanceState(); document.querySelector(".balance-title b").textContent = balanceLabel(); }
     if (input.dataset.pref === "use24h") refreshChatList();
     if (input.type === "range" && input.dataset.pref !== "channelBalance") input.style.setProperty("--percent", `${input.value}%`);
+    syncSoundState();
     const output = document.querySelector(`[data-volume-for="${input.dataset.pref}"]`);
     if (output) { output.textContent = `${input.value}%`; positionVolumeTooltip(input, output); }
   }));
@@ -2637,18 +2655,21 @@ async function fetchUpdateInfo() {
   }
 }
 
+// 새 업데이트 정보를 받았을 때(시작할 때 직접 확인하거나, Rust가 1시간마다 확인해서 알려 줄 때) 팝업을 갱신한다.
+function applyUpdateInfo(info) {
+  if (updateStatus === "downloading") return;
+  if (info && (!updateInfo || updateInfo.version !== info.version || updateInfo.sha256 !== info.sha256)) {
+    updateInfo = info; updateStatus = "idle"; refreshUpdatePopup();
+  }
+}
+
 async function checkForUpdate() {
   if (updateStatus === "downloading") return;
   try {
-    const info = await invoke("check_update", { serverUrl: settings.serverUrl });
-    if (info && (!updateInfo || updateInfo.version !== info.version || updateInfo.sha256 !== info.sha256)) {
-      updateInfo = info; updateStatus = "idle"; refreshUpdatePopup();
-    }
+    applyUpdateInfo(await invoke("check_update", { serverUrl: settings.serverUrl }));
   } catch (error) { diagnosticLog(`update check failed: ${String(error)}`); }
 }
 
-//업데이트 확인 주기
-const UPDATE_CHECK_INTERVAL_MS = 1 * 60 * 60 * 1000;
 
 // 일반·hold·release 소리가 사운드팩에 모두 있는 입력은 짧게 누르면 일반 소리, 오래 누르면 hold/release 소리를 낸다.
 // 어떤 입력이 그런지는 선택한 사운드팩에 따라 달라지므로 바뀔 때마다 네이티브 쪽에 알려 준다.
@@ -2683,6 +2704,40 @@ async function syncSplitClicks() {
 async function persist() {
   try { await invoke("save_settings", { settings }); } catch (error) { console.error(error); }
   void syncSplitClicks();
+  syncSoundState();
+}
+
+// 입력 소리는 Rust가 WebView를 거치지 않고 바로 고르고 재생한다. 그러려면 Rust가 소리 목록(카탈로그)과 현재 상태를 알고 있어야 한다.
+// 카탈로그는 시작할 때 한 번, 상태(설정, 참가자 목록, 음소거와 사용자별 음량, 자리)는 바뀔 때마다 보낸다.
+function sendSoundCatalog() {
+  const files = Object.entries(soundAssetUrls).map(([path, url]) => ({ path, url }));
+  const packs = Object.fromEntries(Object.entries(soundPacks).map(([category, list]) => [category, list.map(({ id, folder }) => ({ id, folder }))]));
+  const defaults = Object.fromEntries(Object.keys(soundPacks).map(category => [category, defaultSoundPack(category)]));
+  const notifications = Object.fromEntries(notificationSounds.map(item => [item.id, item.url]));
+  return invoke("set_sound_catalog", { catalog: { files, packs, defaults, notifications } }).catch(error => diagnosticLog(`sound catalog failed: ${String(error)}`));
+}
+
+let soundStateQueued = false;
+function syncSoundState() {
+  if (soundStateQueued) return;
+  soundStateQueued = true;
+  queueMicrotask(() => {
+    soundStateQueued = false;
+    const members = sessionJoined ? sessionMembers.map(member => ({
+      slot: member.slot, key: member.key || null, mouse: member.mouse || null, pen: member.pen || null,
+      muted: isMuted(member), volume: userVolume(member), seat: seatBySlot.has(member.slot) ? seatBySlot.get(member.slot) : null,
+    })) : [];
+    const state = {
+      mySlot, listenSelf: !!settings.listenSelf, othersUseMySounds: !!settings.othersUseMySounds, spatialAudio: !!settings.spatialAudio,
+      channelBalanceEnabled: !!settings.channelBalanceEnabled, channelBalance: Number(settings.channelBalance) || 60,
+      volume: Number(settings.volume) || 0, keyboardVolume: Number(settings.keyboardVolume) || 0, mouseVolume: Number(settings.mouseVolume) || 0, tabletVolume: Number(settings.tabletVolume) || 0,
+      keyboardSound: settings.keyboardSound || "", mouseSound: settings.mouseSound || "", tabletSound: settings.tabletSound || "",
+      joined: !!sessionJoined, idleMinutes: sleepAfterMs() / 60000, members,
+      emoji: settings.emoji || DEFAULT_EMOJI,
+      mutedUsers: settings.mutedUsers || [], sessionMuted: [...sessionMuted], notificationSounds: settings.notificationSounds || {}, serverUrl: settings.serverUrl || "",
+    };
+    void invoke("set_sound_state", { state }).catch(() => {});
+  });
 }
 
 async function loadAudioDevices() {
@@ -2792,6 +2847,8 @@ async function initialize() {
   applyTheme();
   // 시스템의 라이트/다크 모드가 바뀌면 "시스템 연동 테마"를 켠 경우에 바로 따라간다.
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (settings.systemTheme) applyTheme(); });
+  // Rust가 입력 소리를 직접 처리하도록 소리 목록과 현재 상태를 알려 준다.
+  void sendSoundCatalog().then(syncSoundState);
   document.addEventListener("pointerdown", () => {
     if (settings.listenSelf) void unlockAudio();
   }, { once: true, capture: true });
@@ -2799,7 +2856,6 @@ async function initialize() {
   await loadAudioDevices();
   await applyAudioOutput(settings.speakerDevice || "", false);
   if (!settings.serverUrl) settings.serverUrl = initialSettings.serverUrl;
-  setInterval(() => { void checkForUpdate(); }, UPDATE_CHECK_INTERVAL_MS);
   let correctedSoundPacks = false;
   if (!soundPackHasAudio("Key", settings.keyboardSound)) { settings.keyboardSound = defaultSoundPack("Key"); correctedSoundPacks = true; }
   if (!soundPackHasAudio("Mouse", settings.mouseSound)) { settings.mouseSound = defaultSoundPack("Mouse"); correctedSoundPacks = true; }
@@ -2833,15 +2889,6 @@ async function serverReachable() {
 // 구름 안에서 끊겼다면 더 자주 다시 시도한다.
 function offlineRetrySeconds() { return reconnecting ? 3 : 5; }
 
-let pingFailures = 0;
-setInterval(async () => {
-  if (offline || view === "session" || sessionAttempting || offlineBusy) { pingFailures = 0; return; }
-  if (!settings.serverUrl) return;
-  if (await serverReachable()) { pingFailures = 0; return; }
-  pingFailures += 1;
-  diagnosticLog(`offline: server health check failed (${pingFailures})`);
-  if (pingFailures >= 2 && !offline && view !== "session") { pingFailures = 0; showOffline(); }
-}, 10000);
 
 function clearOffline() {
   const wasShown = offline;
