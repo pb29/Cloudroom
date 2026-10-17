@@ -1,4 +1,16 @@
 changelog:
+  - tagline: "macOS 지원!"
+    date: "2026년 10월 18일"
+    version: "0.1.6"
+    showAfterLaunch: true
+    versions:
+      - number: "macOS 지원"
+        items:
+          - "이제 macOS를 지원합니다."
+      - number: "변경 사항"
+        items:
+          - "Windows: '최소화 시 절전 모드' 사용 중 절전 모드가 더 안정적으로 유지되며 시스템 자원을 이전보다 훨씬 적게 사용합니다."
+          - "이제 앱을 켤 때 새로운 업데이트가 있으면 자동으로 업데이트를 시도합니다."
   - tagline: "싹 갈아엎었어요."
     date: "2026년 10월 15일"
     version: "0.1.5"
