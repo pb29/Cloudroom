@@ -239,7 +239,7 @@ fn kind_name(kind: u8) -> Option<&'static str> {
         8 => "left_release", 9 => "middle_release", 10 => "right_release",
         11 => "left_hold", 12 => "middle_hold", 13 => "right_hold",
         16 => "key_normal", 17 => "mod_tab", 18 => "mod_caps", 19 => "mod_shift_hold", 20 => "mod_ctrl_hold", 21 => "mod_alt_hold",
-        22 => "mod_enter", 23 => "mod_escape",
+        22 => "mod_enter", 23 => "mod_escape", 24 => "mod_shift", 25 => "mod_ctrl", 26 => "mod_alt",
         32 => "pen_tap", 33 => "pen_stroke",
         40 => "alpha_R1", 41 => "alpha_R2", 42 => "alpha_R3", 43 => "alpha_R4", 44 => "mod_space", 45 => "mod_backspace",
         46 => "mod_shift_release", 47 => "mod_ctrl_release", 48 => "mod_alt_release",
@@ -772,6 +772,14 @@ mod tests {
     fn members_without_cid_use_the_slot_as_key() {
         let list = roster(r#"{"members":[{"slot":3},{"slot":4,"cid":""}]}"#);
         assert_eq!(list.iter().map(|member| member.key.as_str()).collect::<Vec<_>>(), ["slot-3", "slot-4"]);
+    }
+
+    #[test]
+    fn every_input_kind_the_ui_knows_has_a_name() {
+        // 짧게 누른 Shift/Ctrl/Alt(24~26)도 소리 이름이 있어야 소리가 난다.
+        for (kind, name) in [(19, "mod_shift_hold"), (20, "mod_ctrl_hold"), (21, "mod_alt_hold"), (24, "mod_shift"), (25, "mod_ctrl"), (26, "mod_alt"), (46, "mod_shift_release"), (47, "mod_ctrl_release"), (48, "mod_alt_release")] {
+            assert_eq!(kind_name(kind), Some(name), "kind {kind}");
+        }
     }
 
     #[test]
