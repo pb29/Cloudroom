@@ -1325,7 +1325,10 @@ function formatElapsed(seconds) {
 // 커밋 해시에 커서를 올리면 몇 분 몇 초 전에 빌드했는지와 빌드한 시각을 보여 준다. (커서를 올린 순간의 시간으로 표시하고 실시간으로 바꾸지 않는다)
 function bindBuildHashTip() {
   document.querySelector("#devtools-btn")?.addEventListener("click", () => { void invoke("open_devtools").catch(error => console.error(error)); });
-  const hash = document.querySelector("#build-hash");
+  bindBuildTip(document.querySelector("#build-hash"));
+}
+
+function bindBuildTip(hash) {
   const tip = hash?.querySelector(".tip");
   if (!hash || !tip) return;
   hash.addEventListener("pointerenter", () => {
@@ -1334,6 +1337,13 @@ function bindBuildHashTip() {
     if (buildInfo?.builtAt) lines.push(formatDateTime(buildInfo.builtAt));
     tip.textContent = lines.join("\n");
   });
+}
+
+// 개발 빌드에서는 모든 화면의 좌측 상단에 "개발 빌드"와 커밋 해시를 보여 준다. 커서를 올리면 설정 화면의 해시와 같은 팝업이 뜬다.
+function mountDevBadge() {
+  if (!buildHash || document.querySelector("#dev-badge")) return;
+  document.body.insertAdjacentHTML("beforeend", `<span class="dev-badge" id="dev-badge">개발 빌드 ${escapeHtml(buildHash)}<span class="tip"></span></span>`);
+  bindBuildTip(document.querySelector("#dev-badge"));
 }
 
 function leaveDialogMarkup() {
@@ -2340,6 +2350,7 @@ async function installGlobalInputListener() {
       showOffline();
     });
     await listen("update-info", event => applyUpdateInfo(event.payload));
+    await listen("update-state", event => applyUpdateState(event.payload));
     await listen("global-input-error", event => {
       diagnosticLog(`global input hook error: ${String(event.payload || "unknown")}`);
       showToast(`전역 입력 감지를 시작하지 못했습니다. ${String(event.payload || "")}`);
@@ -2663,8 +2674,18 @@ function applyUpdateInfo(info) {
   }
 }
 
+// 앱을 켤 때 Rust가 시작한 자동 업데이트의 상태. 받는 중이면 진행 팝업을, 실패했거나 이전 업데이트가 실패했으면 다시 시도 팝업을 띄운다.
+function applyUpdateState(state) {
+  if (!state?.info) return;
+  updateInfo = state.info;
+  updateStatus = state.status === "downloading" ? "downloading" : "error";
+  updateProgress = 0;
+  refreshUpdatePopup();
+  if (updateStatus === "error" && state.error && state.error !== "update_failed") showToast(`업데이트에 실패했습니다. (${state.error})`);
+}
+
 async function checkForUpdate() {
-  if (updateStatus === "downloading") return;
+  if (buildHash || updateStatus === "downloading") return;
   try {
     applyUpdateInfo(await invoke("check_update", { serverUrl: settings.serverUrl }));
   } catch (error) { diagnosticLog(`update check failed: ${String(error)}`); }
@@ -2819,6 +2840,7 @@ async function initialize() {
   await installGlobalInputListener();
   try { appVersion = await invoke("app_version"); } catch (error) { console.warn(error); }
   try { buildInfo = await invoke("app_build"); buildHash = buildInfo?.hash || ""; } catch (error) { console.warn(error); }
+  mountDevBadge();
   try {
     await listen("update-progress", event => {
       const { received = 0, total = 0 } = event.payload || {};
@@ -2937,6 +2959,7 @@ function showOffline() {
 async function startFlow() {
   if (!(await serverReachable())) { showOffline(); return; }
   void checkForUpdate();
+  void invoke("update_state").then(applyUpdateState).catch(() => {});
   if (settings.isGuest && settings.nickname) {
     await enterHome(); return;
   }

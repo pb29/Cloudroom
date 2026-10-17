@@ -320,6 +320,13 @@ mod app {
                 }
                 Err(message) => {
                     sys::fail(dir, &format!("install error: {message}"));
+                    if shared.mode == Mode::Update && shared.args.relaunch {
+                        // 업데이트에 실패해도 이전 버전은 그대로이므로, 다시 켜고 앱이 재시도 안내를 띄우게 한다.
+                        let _ = sys::launch_with(&dir.join(sys::APP_EXE), &["--update-failed"]);
+                        thread::sleep(Duration::from_millis(500));
+                        let _ = proxy.send_event(UserEvent::Exit);
+                        return;
+                    }
                     let _ = proxy.send_event(UserEvent::Js(format!("window.__fail({})", js_string(&message))));
                 }
             }

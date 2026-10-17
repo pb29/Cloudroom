@@ -815,16 +815,64 @@ fn app_build() -> Option<BuildInfo> {
     Some(BuildInfo { hash, commit_time: seconds(option_env!("CLOUDROOM_BUILD_COMMIT_TIME")), built_at: seconds(option_env!("CLOUDROOM_BUILD_TIME")) })
 }
 
+// 개발 빌드(npm run build:dev)는 업데이트 확인과 자동 업데이트를 하지 않는다.
+fn is_dev_build() -> bool {
+    option_env!("CLOUDROOM_BUILD_HASH").is_some()
+}
+
 #[tauri::command]
 async fn check_update(server_url: String) -> Result<Option<updater::UpdateInfo>, String> {
+    if is_dev_build() { return Ok(None); }
     updater::check(&server_url, env!("CARGO_PKG_VERSION")).await
+}
+
+// 화면(JS)이 업데이트 팝업을 그리는 데 쓰는 상태. 시작할 때 Rust가 정하고, 화면은 준비되면 읽어 가거나 이벤트로 받는다.
+//   status: "downloading"(받는 중) 또는 "error"(실패, 다시 시도 가능)
+static UPDATE_STATE: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
+
+fn emit_update_state(app: &tauri::AppHandle, status: &str, info: &updater::UpdateInfo, error: Option<&str>) {
+    let state = serde_json::json!({ "status": status, "info": info, "error": error });
+    if let Ok(mut guard) = UPDATE_STATE.lock() { *guard = Some(state.clone()); }
+    let _ = app.emit("update-state", state);
+}
+
+#[tauri::command]
+fn update_state() -> Option<serde_json::Value> {
+    UPDATE_STATE.lock().ok().and_then(|guard| guard.clone())
+}
+
+// 앱을 켤 때: 서버에 더 높은 버전이 있으면 자동으로 받아 설치한다. (정식 빌드만)
+// 설치 프로그램이 업데이트에 실패해 이전 버전을 다시 켠 경우(--update-failed)에는 자동으로 하지 않고, 재시도 팝업만 띄운다.
+// 받는 데 실패해도 이전 버전이 계속 실행 중이므로 같은 팝업을 띄운다.
+async fn startup_update(app: &tauri::AppHandle) -> Option<updater::UpdateInfo> {
+    if is_dev_build() { return None; }
+    let server_url = load_settings().server_url;
+    let info = match updater::check(&server_url, env!("CARGO_PKG_VERSION")).await {
+        Ok(info) => info?,
+        Err(error) => { diagnostic_log(format!("startup update check failed: {error}")); return None; }
+    };
+    if std::env::args().any(|argument| argument == "--update-failed") {
+        diagnostic_log(format!("previous update failed; waiting for retry: {}", info.version));
+        emit_update_state(app, "error", &info, Some("update_failed"));
+        return Some(info);
+    }
+    diagnostic_log(format!("startup update: {}", info.version));
+    emit_update_state(app, "downloading", &info, None);
+    if let Err(error) = download_and_install(app, &info).await {
+        emit_update_state(app, "error", &info, Some(&error));
+    }
+    Some(info)
 }
 
 #[tauri::command]
 async fn apply_update(app: tauri::AppHandle, info: updater::UpdateInfo) -> Result<(), String> {
+    download_and_install(&app, &info).await
+}
+
+async fn download_and_install(app: &tauri::AppHandle, info: &updater::UpdateInfo) -> Result<(), String> {
     let staging = updater::staging_path(&info.url)?;
     let emitter = app.clone();
-    let downloaded = updater::download(&info, &staging, move |received, total| {
+    let downloaded = updater::download(info, &staging, move |received, total| {
         let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
     })
     .await;
@@ -1053,13 +1101,13 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-// 서버 연결 확인(10초마다)과 업데이트 확인(1시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
+// 서버 연결 확인(10초마다)과 업데이트 확인(3시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
 //  - server-unreachable: 서버가 연속 2번 이상 응답하지 않을 때(그 뒤로 30초마다 다시 알림)
 //  - update-info: 새 업데이트가 있거나 업데이트 정보가 바뀌었을 때
 async fn background_checks(app: tauri::AppHandle) {
     let mut failures = 0u32;
     let mut ticks = 0u64;
-    let mut announced: Option<updater::UpdateInfo> = None;
+    let mut announced: Option<updater::UpdateInfo> = startup_update(&app).await;
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         ticks += 1;
@@ -1073,7 +1121,8 @@ async fn background_checks(app: tauri::AppHandle) {
                 let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
             }
         }
-        if ticks % 360 == 0 {
+        // 업데이트 확인은 3시간(10초 x 1080)마다. 개발 빌드는 확인하지 않는다.
+        if ticks % 1080 == 0 && !is_dev_build() {
             match updater::check(&server_url, env!("CARGO_PKG_VERSION")).await {
                 Ok(Some(info)) => {
                     let changed = announced.as_ref().is_none_or(|old| old.version != info.version || old.sha256 != info.sha256 || old.url != info.url);
@@ -1107,7 +1156,7 @@ pub fn run() {
         }))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

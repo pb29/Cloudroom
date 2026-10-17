@@ -223,6 +223,9 @@ button { border: 0; cursor: pointer; }
 .build-hash .tip { left: auto; right: 0; bottom: calc(100% + 6px); transform: translate(0, 4px); font-size: 15px; white-space: pre; text-align: center; }
 .build-hash:hover > .tip { transform: translate(0, 0); }
 .build-hash:hover { color: var(--hl-text); }
+.dev-badge { position: fixed; z-index: 1000; top: 8px; left: 10px; padding: 2px 6px; border-radius: 8px; color: #ffffff; font-size: 12px; cursor: default; }
+.dev-badge .tip { left: 0; bottom: auto; top: calc(100% + 6px); background: #fff; color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); transform: translate(0, -4px); font-size: 15px; white-space: pre; text-align: center; }
+.dev-badge:hover > .tip { transform: translate(0, 0); }
 .offline-backdrop { z-index: 23; }
 .offline-backdrop .modal-card p { margin: 0; }
 .offline-backdrop ~ .droplet { z-index: 24; }

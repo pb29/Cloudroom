@@ -217,7 +217,12 @@ pub fn remove_shortcut() {
 
 /// 앱을 따로 실행한다. 설치 프로그램이 끝나도 계속 실행된다.
 pub fn launch(exe: &Path) -> Result<(), String> {
+    launch_with(exe, &[])
+}
+
+pub fn launch_with(exe: &Path, args: &[&str]) -> Result<(), String> {
     Command::new(exe)
+        .args(args)
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
         .creation_flags(DETACHED_PROCESS)
         .stdin(Stdio::null())
