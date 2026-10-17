@@ -262,7 +262,7 @@ impl Default for Preferences {
             server_url: "https://cr.nanliburusu.com/".into(), username: None, token: None,
             is_guest: false, nickname: String::new(), handle: None, emoji: "1f4a7".into(), theme: "cloudroom".into(), system_theme: false, light_theme: "cloudroom".into(), dark_theme: "darkcloud".into(), volume: 50,
             speaker_device: None, speaker_device_name: None,
-            keyboard_volume: 80, mouse_volume: 80, tablet_volume: 80,
+            keyboard_volume: 50, mouse_volume: 80, tablet_volume: 80,
             keyboard_sound: "plastic".into(), mouse_sound: "plastic".into(), tablet_sound: "paper".into(),
             listen_self: false, minimize_to_tray: true, menu_bar_only_on_close: false, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             seat_returns: Vec::new(), channel_balance_enabled: false, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
