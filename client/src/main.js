@@ -706,9 +706,10 @@ const SPEAKING_MS = 160;
 function isSpeaking(slot) { return (speakingUntil.get(slot) || 0) > Date.now(); }
 function flashSpeaking(slot) {
   if (!Number.isInteger(slot) || slot < 0) return;
+  const wasSpeaking = isSpeaking(slot);
   speakingUntil.set(slot, Date.now() + SPEAKING_MS);
-  const dot = document.querySelector(`.member[data-slot="${slot}"] .emoji-ring`);
-  dot?.classList.add("on");
+  // 이미 켜져 있으면 DOM을 다시 찾거나 건드리지 않고 끄는 시각만 뒤로 미룬다.
+  if (!wasSpeaking) document.querySelector(`.member[data-slot="${slot}"] .emoji-ring`)?.classList.add("on");
   clearTimeout(speakingTimers.get(slot));
   speakingTimers.set(slot, setTimeout(() => {
     speakingUntil.delete(slot);
@@ -1396,11 +1397,14 @@ function settingsContent() {
     return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${ROW_TOP + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
-    // 맥은 절전 모드 줄이 빠지므로 그 아래 항목을 한 줄만큼 당긴다. 단, "앱을 닫으면 메뉴 막대에서만 표시" 줄이 보일 때는 그 자리를 쓴다.
-    const shift = IS_MAC && !settings.minimizeToTray ? ROW_STEP : 0;
+    // 맥은 "메뉴 막대에서 보기"가 켜져 있을 때 "앱을 닫으면 메뉴 막대에서만 표시" 줄이 추가되므로, 그 아래 항목을 한 줄 내린다. (shift가 음수면 내려간다)
+    const extraRow = IS_MAC && settings.minimizeToTray;
+    const shift = extraRow ? -ROW_STEP : 0;
+    const sleepTop = ROW_TOP + ROW_STEP * (extraRow ? 2 : 1);
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
     return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    ${IS_MAC ? (settings.minimizeToTray ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : "") : `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>`}
+    ${extraRow ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : ""}
+    <div class="toggle-row" style="top:${sleepTop}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
     <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2 - shift}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
     <h2 class="heading" style="top:${254 - shift}px">시간</h2>
     <div class="toggle-row" style="top:${254 - shift + 51}px"><span>24시간제</span><input data-pref="use24h" type="checkbox" ${settings.use24h ? "checked" : ""}></div>
@@ -2332,7 +2336,7 @@ async function installGlobalInputListener() {
     globalInputUnlisten = await listen("global-input", event => {
       const { kind, velocity, soundDone, sendDone } = event.payload || {};
       if (!Number.isInteger(kind)) return;
-      inputLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
+      if (settings.inputLogEnabled) inputLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
       // 소리 재생과 서버 전송은 Rust가 먼저 처리했다. (soundDone/sendDone) 아직 못 맡는 상황이면 예전처럼 여기서 처리한다.
       if (settings.listenSelf && !soundDone) playSound("local", kind, velocity || 255);
       if (!sessionConnected) return;

@@ -25,6 +25,12 @@ static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
 static WINDOW_SHOWN: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn window_shown() -> bool {
+    // macOS는 "최소화 시 절전 모드 사용"이 꺼져 있으면 숨겨져 있어도 보이는 것처럼 계속 알린다.
+    // (Windows는 이 옵션이 WebView2 메모리 모드만 정하고, 알림 보류는 항상 한다.)
+    #[cfg(target_os = "macos")]
+    if !SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
+        return true;
+    }
     WINDOW_SHOWN.load(Ordering::Relaxed)
 }
 
@@ -57,7 +63,22 @@ pub(crate) fn flush_pending_messages<R: tauri::Runtime>(app: &tauri::AppHandle<R
     if let Ok(mut pending) = PENDING_MESSAGES.lock() {
         for old in pending.drain(..) { let _ = app.emit("session-message", old); }
     }
+    flush_unreachable(app);
     soundcore::sync_presence(app);
+}
+
+// 창이 숨겨진 동안 서버가 끊겼다는 알림도 WebView를 깨우지 않고 모아 둔다. 창이 보일 때 아직 끊겨 있으면 한 번만 알린다.
+// (화면 쪽은 팝업과 1초 타이머를 돌리는 데 이 이벤트를 쓴다. 숨겨진 동안에는 아무도 보지 못한다.)
+static UNREACHABLE_PENDING: AtomicBool = AtomicBool::new(false);
+static UNREACHABLE_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn flush_unreachable<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if UNREACHABLE_PENDING.swap(false, Ordering::Relaxed) {
+        let failures = UNREACHABLE_FAILURES.load(Ordering::Relaxed);
+        if failures >= 2 {
+            let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
+        }
+    }
 }
 
 fn clear_pending_messages() {
@@ -1075,9 +1096,13 @@ fn apply_webview_memory<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: bool)
 // 트레이로 숨겨진 창(보이지 않는 창)은 건드리지 않는다. 그 상태는 CloseRequested와 show_main_window가 관리한다.
 fn sync_memory_level<R: tauri::Runtime>(window: &tauri::Window<R>) {
     let app = window.app_handle();
-    let shown = !window.is_minimized().unwrap_or(false) && window.is_visible().unwrap_or(true);
-    WINDOW_SHOWN.store(shown, Ordering::Relaxed);
-    if shown { flush_pending_messages(app); }
+    // macOS는 창 delegate 알림(macos_window::observe_visibility)이 보임 여부를 정하므로 여기서는 건드리지 않는다.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let shown = !window.is_minimized().unwrap_or(false) && window.is_visible().unwrap_or(true);
+        WINDOW_SHOWN.store(shown, Ordering::Relaxed);
+        if shown { flush_pending_messages(app); }
+    }
     if window.is_minimized().unwrap_or(false) {
         if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
             apply_webview_memory(app, true);
@@ -1115,10 +1140,18 @@ async fn background_checks(app: tauri::AppHandle) {
         let Some(server_url) = soundcore::server_url() else { continue };
         if ping(&server_url).await {
             failures = 0;
+            UNREACHABLE_FAILURES.store(0, Ordering::Relaxed);
+            UNREACHABLE_PENDING.store(false, Ordering::Relaxed);
         } else {
             failures += 1;
+            UNREACHABLE_FAILURES.store(failures, Ordering::Relaxed);
             if failures >= 2 && (failures - 2) % 3 == 0 {
-                let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
+                if window_shown() {
+                    let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
+                } else {
+                    // 보이지 않는 동안에는 WebView를 깨우지 않는다. 창이 보일 때 flush_pending_messages가 알린다.
+                    UNREACHABLE_PENDING.store(true, Ordering::Relaxed);
+                }
             }
         }
         // 업데이트 확인은 3시간(10초 x 1080)마다. 개발 빌드는 확인하지 않는다.
@@ -1165,6 +1198,12 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(ns_window) = window.ns_window() {
                     macos_window::restrict(ns_window);
+                    // macOS에서는 창이 보이는지를 창 delegate의 최소화/가림 알림으로 정한다. (Resized/Focused로는 최소화, Cmd+H, 가림을 알 수 없다)
+                    let visibility_app = app.handle().clone();
+                    macos_window::observe_visibility(ns_window, move |shown| {
+                        WINDOW_SHOWN.store(shown, Ordering::Relaxed);
+                        if shown { flush_pending_messages(&visibility_app); }
+                    });
                 }
             }
             #[cfg(windows)]

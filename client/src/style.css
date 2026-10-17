@@ -101,7 +101,7 @@ button { border: 0; cursor: pointer; }
 .member { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 47px; margin: 1px 0; padding: 0 12px 0 6px; border-radius: 14px; cursor: pointer; transition: background .12s ease; }
 .member:hover { background: var(--hl-tint); }
 .emoji-ring { position: relative; flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; }
-.emoji-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hl); opacity: 0; transform: scale(.82); transition: opacity .1s ease, transform .1s ease; will-change: opacity, transform; }
+.emoji-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hl); opacity: 0; transform: scale(.82); transition: opacity .1s ease, transform .1s ease; }
 .emoji-ring .emoji { position: relative; width: 36px; height: 36px; }
 .emoji-ring.on::before { opacity: 1; transform: none; }
 .member-name { min-width: 0; overflow: hidden; color: var(--hl-text); font-size: 21px; font-weight: 700; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }

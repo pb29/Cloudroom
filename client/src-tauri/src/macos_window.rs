@@ -4,7 +4,7 @@
 // tao가 이미 쓰는 창 delegate 클래스에 windowWillResize:toSize:와 windowShouldZoom:toFrame:을 런타임에 추가한다.
 use std::{
     ffi::{c_char, c_void, CString},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{atomic::{AtomicU64, Ordering}, OnceLock},
 };
 
 const MIN_ASPECT: f64 = 930.0 / 810.0;
@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn object_getClass(object: *mut c_void) -> *mut c_void;
     fn class_addMethod(class: *mut c_void, name: *mut c_void, imp: *const c_void, types: *const c_char) -> bool;
     fn objc_msgSend();
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
 }
 
 // 직전에 허용한 크기. 어느 쪽을 끌고 있는지(가로/세로) 알아내는 데 쓴다.
@@ -77,6 +78,91 @@ extern "C" fn window_should_zoom(_this: *mut c_void, _selector: *mut c_void, _se
 }
 
 // NSWindow 포인터(tauri의 ns_window)에 제한을 건다.
+// 창이 실제로 화면에 보이는지. 최소화(Dock), Cmd+H 숨기기, 다른 Space나 전체 화면 앱에 가려짐, 다른 창에 완전히 가려짐을 모두 포함한다.
+// tao는 이 상태 변화를 Tauri 이벤트로 전달하지 않으므로(최소화에서 Resized조차 오지 않을 수 있다) 창 delegate에 직접 받는다.
+const OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
+
+fn window_is_shown(miniaturized: bool, occlusion_state: usize) -> bool {
+    !miniaturized && occlusion_state & OCCLUSION_STATE_VISIBLE != 0
+}
+
+type VisibilityCallback = Box<dyn Fn(bool) + Send + Sync>;
+static VISIBILITY_CALLBACK: OnceLock<VisibilityCallback> = OnceLock::new();
+
+// windowDidMiniaturize:, windowDidDeminiaturize:, windowDidChangeOcclusionState: 공통 처리. 알림의 대상은 NSWindow이다.
+extern "C" fn window_visibility_changed(_this: *mut c_void, _selector: *mut c_void, notification: *mut c_void) {
+    let Some(callback) = VISIBILITY_CALLBACK.get() else { return };
+    if notification.is_null() {
+        return;
+    }
+    unsafe {
+        let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_bool: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool = std::mem::transmute(objc_msgSend as *const ());
+        let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize = std::mem::transmute(objc_msgSend as *const ());
+        let selector = |name: &str| {
+            let name = CString::new(name).unwrap();
+            sel_registerName(name.as_ptr())
+        };
+        let window = send_object(notification, selector("object"));
+        if window.is_null() {
+            return;
+        }
+        let (miniaturized, occlusion) = (send_bool(window, selector("isMiniaturized")), send_usize(window, selector("occlusionState")));
+        let shown = window_is_shown(miniaturized, occlusion);
+        crate::diagnostic_log(format!("macOS window visibility: miniaturized={miniaturized} occlusion={occlusion} shown={shown}"));
+        callback(shown);
+    }
+}
+
+// 창이 보이게 되거나 안 보이게 될 때마다 callback(shown)을 부른다. 메인 스레드에서 불린다.
+pub fn observe_visibility(ns_window: *mut c_void, callback: impl Fn(bool) + Send + Sync + 'static) {
+    if ns_window.is_null() || VISIBILITY_CALLBACK.set(Box::new(callback)).is_err() {
+        return;
+    }
+    unsafe {
+        let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let selector = |name: &str| {
+            let name = CString::new(name).unwrap();
+            sel_registerName(name.as_ptr())
+        };
+        let delegate = send_object(ns_window, selector("delegate"));
+        if delegate.is_null() {
+            crate::diagnostic_log("macOS window delegate not found; visibility tracking not installed");
+            return;
+        }
+        let class = object_getClass(delegate);
+        let added = ["windowDidMiniaturize:", "windowDidDeminiaturize:", "windowDidChangeOcclusionState:"].map(|name| {
+            class_addMethod(class, selector(name), window_visibility_changed as *const c_void, c"v@:@".as_ptr())
+        });
+        // 이미 만들어진 NSWindow는 delegate에 나중에 추가한 메서드를 알림으로 받지 않는다. (setDelegate:를 다시 불러도 같은 객체면 무시된다)
+        // 그래서 알림 센터에 delegate를 관찰자로 직접 등록한다. 셀렉터는 위에서 추가한 메서드를 가리킨다.
+        let send_class: unsafe extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(objc_getClass as *const ());
+        let send_default_center: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_string: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_observer: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        let center = send_default_center(send_class(c"NSNotificationCenter".as_ptr()), selector("defaultCenter"));
+        let string_class = send_class(c"NSString".as_ptr());
+        let mut observed = [false; 3];
+        for (index, (method, name)) in [
+            ("windowDidMiniaturize:", c"NSWindowDidMiniaturizeNotification"),
+            ("windowDidDeminiaturize:", c"NSWindowDidDeminiaturizeNotification"),
+            ("windowDidChangeOcclusionState:", c"NSWindowDidChangeOcclusionStateNotification"),
+        ].into_iter().enumerate() {
+            if center.is_null() || string_class.is_null() {
+                break;
+            }
+            let ns_name = send_string(string_class, selector("stringWithUTF8String:"), name.as_ptr());
+            if ns_name.is_null() {
+                continue;
+            }
+            send_observer(center, selector("addObserver:selector:name:object:"), delegate, selector(method), ns_name, ns_window);
+            observed[index] = true;
+        }
+        let added = (added, observed);
+        crate::diagnostic_log(format!("macOS window visibility tracking: {added:?}"));
+    }
+}
+
 pub fn restrict(ns_window: *mut c_void) {
     if ns_window.is_null() {
         return;
@@ -121,6 +207,14 @@ pub fn restrict(ns_window: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_only_when_not_minimized_and_not_occluded() {
+        assert!(window_is_shown(false, OCCLUSION_STATE_VISIBLE));
+        assert!(!window_is_shown(true, OCCLUSION_STATE_VISIBLE));
+        assert!(!window_is_shown(false, 0));
+        assert!(!window_is_shown(true, 0));
+    }
 
     #[test]
     fn keeps_ratio_inside_range() {
