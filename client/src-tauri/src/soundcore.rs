@@ -50,7 +50,6 @@ pub struct MemberSound {
     pub key: Option<String>,
     pub mouse: Option<String>,
     pub pen: Option<String>,
-    pub muted: bool,
     /// 이 사용자의 소리 음량(0~100)
     pub volume: f32,
     pub seat: Option<u32>,
@@ -80,11 +79,6 @@ pub struct SoundState {
     pub idle_minutes: u32,
     #[serde(default)]
     pub members: Vec<MemberSound>,
-    /// 음소거한 계정(uid)과, 계정이 없는 사용자 중 이 세션에서 음소거한 사용자(cid 또는 slot-N)
-    #[serde(default)]
-    pub muted_users: Vec<String>,
-    #[serde(default)]
-    pub session_muted: Vec<String>,
     /// 알림음별 켜짐 여부. 적혀 있지 않으면 켜져 있다.
     #[serde(default)]
     pub notification_sounds: HashMap<String, bool>,
@@ -209,11 +203,9 @@ fn roster_members(value: &serde_json::Value) -> Vec<RosterMember> {
         .unwrap_or_default()
 }
 
+// 음소거는 사용자 음량이 0%인 것이다.
 fn member_muted(state: &SoundState, member: &RosterMember) -> bool {
-    match &member.uid {
-        Some(uid) => state.muted_users.contains(uid),
-        None => state.session_muted.contains(&member.key),
-    }
+    state.members.iter().any(|sound| sound.slot == member.slot && sound.volume <= 0.0)
 }
 
 /// 새로 들어온 참가자가 있는지. 내가 아니고, 다시 연결한 것이 아니고, 이전에 없었고, 음소거하지 않은 사용자만 센다.
@@ -458,7 +450,7 @@ fn worker() -> &'static mpsc::Sender<Job> {
                                 let Ok(core) = CORE.lock() else { continue };
                                 let Some(state) = core.state.as_ref() else { continue };
                                 let member = state.members.iter().find(|member| member.slot == slot as i64);
-                                if member.is_some_and(|member| member.muted) { continue; }
+                                if member.is_some_and(|member| member.volume <= 0.0) { continue; }
                                 if slot as i64 == state.my_slot { if state.listen_self { Who::Local } else { continue } } else { Who::Slot(slot as i64) }
                             };
                             play(&app, who, kind, velocity);
@@ -760,8 +752,7 @@ mod tests {
     #[test]
     fn entering_members_are_announced_except_me_muted_or_reconnected() {
         let mut state = state();
-        state.muted_users = vec!["u-muted".into()];
-        state.session_muted = vec!["cid-guest".into()];
+        state.members = vec![MemberSound { slot: 3, volume: 0.0, ..MemberSound::default() }, MemberSound { slot: 4, volume: 100.0, ..MemberSound::default() }];
         let before = roster(r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"}]}"#);
         let next = roster(r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"},{"slot":2,"cid":"b"}]}"#);
         assert!(someone_entered(&before, &next, Some(0), &state));
@@ -770,8 +761,7 @@ mod tests {
         assert!(!someone_entered(&roster(r#"{"members":[{"slot":1,"cid":"a"}]}"#), &me_only, Some(0), &state));
         for json in [
             r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"},{"slot":2,"cid":"b","reconnected":true}]}"#,
-            r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"},{"slot":2,"cid":"b","uid":"u-muted"}]}"#,
-            r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"},{"slot":2,"cid":"cid-guest"}]}"#,
+            r#"{"members":[{"slot":0,"cid":"me"},{"slot":1,"cid":"a"},{"slot":3,"cid":"c"}]}"#,
         ] {
             assert!(!someone_entered(&before, &roster(json), Some(0), &state), "{json}");
         }

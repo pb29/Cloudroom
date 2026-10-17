@@ -305,6 +305,8 @@ button { border: 0; cursor: pointer; }
 .member-menu { position: fixed; z-index: 45; display: flex; flex-direction: column; min-width: 128px; padding: 6px; border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px rgba(46,120,170,.22); }
 .member-menu button { padding: 8px 12px; border-radius: 9px; background: transparent; color: var(--hl-text); text-align: left; font-size: 17px; font-weight: 700; line-height: 22px; white-space: nowrap; }
 .member-menu button:hover { background: var(--hl-soft); color: var(--on-accent); }
+.member-menu button.active { background: var(--hl); color: var(--on-accent); }
+.member-menu button.active:hover { background: var(--hl-dark); }
 .member-menu button:disabled { opacity: .45; cursor: default; }
 .member-menu button:disabled:hover { background: transparent; color: var(--hl-text); }
 
@@ -363,8 +365,9 @@ button { border: 0; cursor: pointer; }
 .chat-send svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 
 .member.offline .member-name { color: #a9b6bf; }
-.member-menu .menu-volume { padding: 6px 12px 10px; color: var(--hl-text); font-size: 17px; font-weight: 700; line-height: 22px; cursor: default; }
+.member-menu .menu-volume { position: relative; padding: 6px 12px 10px; color: var(--hl-text); font-size: 17px; font-weight: 700; line-height: 22px; cursor: default; }
 .member-menu .menu-volume input { display: block; width: 100%; height: 14px; margin: 8px 0 0; appearance: none; background: transparent; cursor: pointer; }
+.member-menu .menu-volume input:hover + .volume-tooltip, .member-menu .menu-volume input:focus-visible + .volume-tooltip, .member-menu .menu-volume input:active + .volume-tooltip { opacity: 1; }
 .member-menu .menu-volume input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--hl) var(--percent, 100%), var(--hl-pale-2) var(--percent, 100%)); }
 .member-menu .menu-volume input::-webkit-slider-thumb { width: 21px; height: 21px; margin-top: -7.5px; border: 2px solid var(--hl); border-radius: 50%; appearance: none; background: var(--surface); }
 

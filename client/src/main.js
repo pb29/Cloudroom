@@ -105,7 +105,7 @@ const defaultPreferences = () => ({
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, ...defaultPreferences(),
-  lastSeenVersion: null, leftAt: null, mutedUsers: [], userVolumes: {}, resumeCode: null, resumeKey: null,
+  lastSeenVersion: null, leftAt: null, userVolumes: {}, resumeCode: null, resumeKey: null,
   seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
   pinPublic: false, pinChat: false,
 };
@@ -204,7 +204,6 @@ let lockTimer = null;
 let profileData = null;
 let profileTimer;
 const sessionVolumes = new Map();
-const sessionMuted = new Set(); // 계정이 없는 사용자는 이 세션에서만 음소거한다.
 let noticeAnchor = null; // 홈 화면에서 알림을 띄울 버튼: "find" | "join" | null(창 맨 위)
 let noticeTimer;
 let sleeping = false; // 자리비움 여부. 판단은 Rust가 하고, 바뀌면 "presence" 이벤트로 알려 준다.
@@ -722,13 +721,9 @@ function clearSpeaking() {
 }
 
 function memberMuteKey(member) { return member.cid || `slot-${member.slot}`; }
-function isMuted(member) {
-  if (!member || member.slot === mySlot) return false;
-  if (member.uid) return (settings.mutedUsers || []).includes(member.uid);
-  return sessionMuted.has(memberMuteKey(member));
-}
+// 음소거는 사용자 음량 0%와 같다. (음소거 해제는 100%로 되돌린다)
+function isMuted(member) { return !!member && member.slot !== mySlot && userVolume(member) === 0; }
 
-function userVolumeKey(member) { return member.uid || memberMuteKey(member); }
 function userVolume(member) {
   if (!member) return 100;
   const value = member.uid ? settings.userVolumes?.[member.uid] : sessionVolumes.get(memberMuteKey(member));
@@ -736,6 +731,7 @@ function userVolume(member) {
 }
 function setUserVolume(member, value) {
   const volume = Math.max(0, Math.min(100, Math.round(value)));
+  const before = isMuted(member);
   if (member.uid) {
     const next = { ...(settings.userVolumes || {}) };
     if (volume === 100) delete next[member.uid]; else next[member.uid] = volume;
@@ -743,21 +739,7 @@ function setUserVolume(member, value) {
   } else if (volume === 100) sessionVolumes.delete(memberMuteKey(member));
   else sessionVolumes.set(memberMuteKey(member), volume);
   syncSoundState();
-}
-
-function toggleMute(slot) {
-  const member = sessionMembers.find(candidate => candidate.slot === slot);
-  if (!member || slot === mySlot) return;
-  if (member.uid) {
-    // 사용자명(계정)이 있는 사용자는 다른 세션에서도 계속 음소거된다. (이 클라이언트에만 저장)
-    const list = settings.mutedUsers || [];
-    settings.mutedUsers = list.includes(member.uid) ? list.filter(id => id !== member.uid) : [...list, member.uid];
-    void persist();
-  } else if (!sessionMuted.delete(memberMuteKey(member))) {
-    sessionMuted.add(memberMuteKey(member));
-  }
-  syncSoundState();
-  refreshMembers();
+  if (isMuted(member) !== before) refreshMembers();
 }
 
 // 먼저 들어온 사람부터(1열 1번, 2열 1번, 1열 2번 ...) 보여준다. 슬롯은 재사용되므로 입장 순서(order)로 정렬한다.
@@ -1861,6 +1843,15 @@ function requestProfile(slot) {
 
 function closeMemberMenu() { document.querySelector("#member-menu")?.remove(); }
 
+// 메뉴의 음소거 단추. 사용자 음량이 0%이면 "음소거 해제"로 보이고 강조색으로 칠한다.
+function updateMemberMenuMute(menu, member) {
+  const button = menu.querySelector('[data-action="mute"]');
+  if (!button) return;
+  const muted = isMuted(member);
+  button.textContent = muted ? "음소거 해제" : "음소거";
+  button.classList.toggle("active", muted);
+}
+
 function openMemberMenu(slot, x, y) {
   closeMemberMenu();
   const member = sessionMembers.find(candidate => candidate.slot === slot);
@@ -1870,26 +1861,43 @@ function openMemberMenu(slot, x, y) {
   menu.id = "member-menu";
   menu.className = "member-menu";
   menu.setAttribute("role", "menu");
-  const muteItem = `<button type="button" role="menuitem" data-action="mute"${slot === mySlot ? " disabled" : ""}>${isMuted(member) ? "음소거 해제" : "음소거"}</button>`;
-  menu.innerHTML = `<button type="button" role="menuitem" data-action="profile">프로필</button>${slot === mySlot ? "" : '<div class="menu-volume"><span>사용자 음량</span><input type="range" min="0" max="100" aria-label="사용자 음량"></div>'}${muteItem}`;
+  const muteItem = `<button type="button" role="menuitem" data-action="mute"${slot === mySlot ? " disabled" : ""}>음소거</button>`;
+  menu.innerHTML = `<button type="button" role="menuitem" data-action="profile">프로필</button>${slot === mySlot ? "" : '<div class="menu-volume"><span>사용자 음량</span><input type="range" min="0" max="100" aria-label="사용자 음량"><output class="volume-tooltip"></output></div>'}${muteItem}`;
+  const paintVolume = value => {
+    const slider = menu.querySelector(".menu-volume input");
+    if (!slider) return;
+    slider.value = String(value);
+    slider.style.setProperty("--percent", `${value}%`);
+  };
   menu.addEventListener("click", event => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (!action) return;
-    closeMemberMenu();
-    if (action === "profile") requestProfile(slot); else if (action === "mute") toggleMute(slot);
+    if (action === "profile") { closeMemberMenu(); requestProfile(slot); return; }
+    if (action !== "mute") return;
+    // 음소거(0%)나 음소거 해제(100%)는 메뉴를 닫지 않고 음량과 단추만 바꾼다.
+    const volume = isMuted(member) ? 100 : 0;
+    setUserVolume(member, volume);
+    paintVolume(volume);
+    void persist();
+    updateMemberMenuMute(menu, member);
   });
   document.querySelector("#app").append(menu);
+  updateMemberMenuMute(menu, member);
   const volumeRow = menu.querySelector(".menu-volume");
   if (volumeRow) {
     const slider = volumeRow.querySelector("input");
+    const tooltip = volumeRow.querySelector(".volume-tooltip");
+    const showTooltip = () => { tooltip.textContent = `${slider.value}%`; positionVolumeTooltip(slider, tooltip); };
     volumeRow.style.display = "none";
     menu.style.width = `${Math.ceil(menu.getBoundingClientRect().width * 1.2)}px`;
     volumeRow.style.display = "";
     const paint = value => slider.style.setProperty("--percent", `${value}%`);
     slider.value = String(userVolume(member));
     paint(slider.value);
-    slider.addEventListener("input", () => { paint(slider.value); setUserVolume(member, Number(slider.value)); });
+    slider.addEventListener("input", () => { paint(slider.value); setUserVolume(member, Number(slider.value)); showTooltip(); updateMemberMenuMute(menu, member); });
     slider.addEventListener("change", () => { void persist(); });
+    slider.addEventListener("mouseenter", showTooltip);
+    slider.addEventListener("focus", showTooltip);
   }
   const rect = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
@@ -1985,7 +1993,7 @@ function handleSessionMessage(raw, notified = false) {
   if (message.t === "joined") {
     resetChatCooldown();
     clearTimeout(roomAckTimer);
-    sessionMuted.clear();
+    sessionVolumes.clear();
     diagnosticLog(`session: joined room=${message.code} slot=${message.me} host=${message.host} members=${(message.members || []).length} intent=${sessionIntent}`);
     const draft = reconnecting && roomCode === message.code ? chatDraft : "";
     if (reconnecting) diagnosticLog("session: reconnected after connection loss");
@@ -2176,7 +2184,7 @@ function handleSessionClosed(reason) {
     profileData = null; leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; optionsOpen = false;
     reconnecting = true; showOffline(); return;
   }
-  sessionMuted.clear();
+  sessionVolumes.clear();
   sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
   syncSoundState();
   if (view === "session") { view = "home"; render(); }
@@ -2195,7 +2203,7 @@ function leaveSession(keepSeat = false) {
   if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); settings.roomTicket = null; void persist(); }
   else clearResume();
   if (reconnecting) clearOffline();
-  profileData = null; sleeping = false; sessionMuted.clear();
+  profileData = null; sleeping = false; sessionVolumes.clear();
   clearTimeout(profileTimer); closeMemberMenu();
   clearTimeout(roomAckTimer); clearSpeaking();
   sessionAttempting = false; sessionAttemptId++;
@@ -2750,7 +2758,7 @@ function syncSoundState() {
     soundStateQueued = false;
     const members = sessionJoined ? sessionMembers.map(member => ({
       slot: member.slot, key: member.key || null, mouse: member.mouse || null, pen: member.pen || null,
-      muted: isMuted(member), volume: userVolume(member), seat: seatBySlot.has(member.slot) ? seatBySlot.get(member.slot) : null,
+      volume: userVolume(member), seat: seatBySlot.has(member.slot) ? seatBySlot.get(member.slot) : null,
     })) : [];
     const state = {
       mySlot, listenSelf: !!settings.listenSelf, othersUseMySounds: !!settings.othersUseMySounds, spatialAudio: !!settings.spatialAudio,
@@ -2759,7 +2767,7 @@ function syncSoundState() {
       keyboardSound: settings.keyboardSound || "", mouseSound: settings.mouseSound || "", tabletSound: settings.tabletSound || "",
       joined: !!sessionJoined, idleMinutes: sleepAfterMs() / 60000, members,
       emoji: settings.emoji || DEFAULT_EMOJI,
-      mutedUsers: settings.mutedUsers || [], sessionMuted: [...sessionMuted], notificationSounds: settings.notificationSounds || {}, serverUrl: settings.serverUrl || "",
+      notificationSounds: settings.notificationSounds || {}, serverUrl: settings.serverUrl || "",
     };
     void invoke("set_sound_state", { state }).catch(() => {});
   });
@@ -2862,6 +2870,12 @@ async function initialize() {
     delete settings[legacy];
     migratedNotices = true;
   }
+  // 예전 버전의 음소거 목록은 사용자 음량 0%로 옮긴다.
+  if (settings.mutedUsers?.length) {
+    settings.userVolumes = { ...(settings.userVolumes || {}), ...Object.fromEntries(settings.mutedUsers.map(uid => [uid, 0])) };
+    migratedNotices = true;
+  }
+  delete settings.mutedUsers;
   if (migratedNotices) await persist();
   returnSeats(settings);
   if (settings.leftAt && settings.resumeCode && settings.resumeKey && !findReturnSeat(settings, settings.resumeCode)) {
