@@ -111,10 +111,8 @@ npm run release:mac
 sounds/Device_Keyboard/01_Plastic/pack.json        {"name": {"ko": "플라스틱", "en": "Plastic"}}
 sounds/Device_Keyboard/01_Plastic/plastic_alpha_R1.wav
 sounds/Device_Keyboard/02_Thocky/thocky_mod_shift_hold.wav
-sounds/Device_Keyboard/99_Prototype/prototype_mod_space_1.wav
 sounds/Device_Mouse/01_Plastic/plastic_left_1.wav
 sounds/Device_Mouse/02_Rubber/rubber_left_1.wav
-sounds/Device_Mouse/99_Prototype/prototype_left_1.wav
 sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 ```
 

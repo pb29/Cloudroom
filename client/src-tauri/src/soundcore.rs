@@ -315,6 +315,9 @@ fn select(catalog: &Prepared, state: &SoundState, who: Who, kind: u8, rng: &mut 
         let member = match who { Who::Slot(slot) => state.members.iter().find(|member| member.slot == slot), Who::Local => None };
         member_pack(member, category).unwrap_or_else(|| catalog.defaults.get(category).cloned().unwrap_or_default())
     };
+    // 없는 팩(예전에 쓰던 팩 이름 등)이면 카테고리의 기본 팩으로 대신한다.
+    let known = |id: &str| catalog.packs.get(category).is_some_and(|packs| packs.iter().any(|candidate| candidate.id == id));
+    let pack = if known(&pack) { pack } else { catalog.defaults.get(category).cloned().unwrap_or(pack) };
     let pack_info = catalog.packs.get(category).and_then(|packs| packs.iter().find(|candidate| candidate.id == pack));
     let pack_id = pack_info.map(|info| info.id.clone()).unwrap_or_else(|| pack.clone());
     let directory = match pack_info {
@@ -663,6 +666,16 @@ mod tests {
     const MOUSE: &str = "../resources/sounds/Device_Mouse/01_Plastic/";
 
     #[test]
+    fn unknown_pack_falls_back_to_the_default_pack() {
+        let catalog = catalog(&[&format!("{MOUSE}plastic_left.wav")]);
+        let mut state = state();
+        state.mouse_sound = "prototype".into();
+        let mut rng = Rng(3);
+        let picked = select(&catalog, &state, Who::Local, 0, &mut rng).unwrap();
+        assert!(picked.url.ends_with("plastic_left.wav"), "{}", picked.url);
+    }
+
+    #[test]
     fn picks_plain_and_numbered_variants() {
         let catalog = catalog(&[&format!("{MOUSE}plastic_wheel_2.wav"), &format!("{MOUSE}plastic_wheel_3.wav"), &format!("{MOUSE}plastic_wheelx.wav")]);
         let mut rng = Rng(7);
@@ -710,7 +723,8 @@ mod tests {
         assert!(select(&catalog, &state(), Who::Local, 99, &mut rng).is_none());
         let mut other = state();
         other.keyboard_sound = "unknown".into();
-        assert!(select(&catalog, &other, Who::Local, 40, &mut rng).is_none());
+        // 없는 팩은 기본 팩으로 대신하므로 소리가 난다.
+        assert!(select(&catalog, &other, Who::Local, 40, &mut rng).is_some());
     }
 
     #[test]
