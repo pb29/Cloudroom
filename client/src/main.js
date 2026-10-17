@@ -95,7 +95,7 @@ const defaultSoundSettings = () => ({
   volume: 50, keyboardVolume: 50, mouseVolume: 80, tabletVolume: 80,
   speakerDevice: null, speakerDeviceName: null,
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-  listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: false, channelBalance: 60,
+  listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
 });
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
