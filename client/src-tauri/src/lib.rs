@@ -1101,6 +1101,52 @@ fn set_webview_memory_low<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: boo
 #[cfg(not(windows))]
 fn set_webview_memory_low<R: tauri::Runtime>(_app: &tauri::AppHandle<R>, _low: bool) {}
 
+// WebView2 프로세스가 끝나거나 바뀌면 화면이 흰색으로 남을 수 있다. (예: WebView2 런타임 자동 업데이트, 브라우저/렌더러 프로세스 종료)
+// 원인을 로그로 남기고, 렌더러가 끝나면 화면을 다시 불러오고, 브라우저 프로세스가 끝나면 앱을 다시 실행한다.
+#[cfg(windows)]
+fn watch_webview_failures(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let handle = app.clone();
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND;
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else { return };
+            let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args { let _ = args.ProcessFailedKind(&mut kind); }
+                diagnostic_log(format!("webview process failed: kind={}", kind.0));
+                match kind.0 {
+                    // 브라우저 프로세스가 끝났다: 화면을 되살릴 수 없으므로 앱을 다시 실행한다.
+                    0 => relaunch_app(&handle),
+                    // 렌더러가 끝났다: 화면을 다시 불러온다.
+                    1 | 3 => { if let Some(sender) = sender { let _ = sender.Reload(); } }
+                    _ => {}
+                }
+                Ok(())
+            }));
+            let mut token = std::mem::zeroed();
+            let _ = core.add_ProcessFailed(&handler, &mut token);
+        }
+    });
+}
+
+static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+// 새 인스턴스는 이전 인스턴스가 끝날 때까지 잠깐 기다린 뒤 시작한다. (단일 인스턴스 검사에 걸리지 않도록)
+#[cfg(windows)]
+fn relaunch_app(app: &tauri::AppHandle) {
+    // 다시 실행한 지 얼마 안 되어 또 실패하면 무한히 반복하지 않는다.
+    let started = *APP_STARTED.get_or_init(std::time::Instant::now);
+    if std::env::args().any(|argument| argument == "--relaunch") && started.elapsed() < std::time::Duration::from_secs(30) {
+        diagnostic_log("webview browser process failed again right after relaunch; not relaunching");
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--relaunch").spawn();
+    }
+    app.exit(0);
+}
+
 // 지금 상태와 다를 때만 WebView2 메모리 모드를 바꾼다.
 // 창 크기를 조절하는 동안에는 Resized 이벤트가 계속 오기 때문에 매번 호출하지 않도록 상태를 기억한다.
 fn apply_webview_memory<R: tauri::Runtime>(app: &tauri::AppHandle<R>, low: bool) {
@@ -1189,6 +1235,11 @@ async fn background_checks(app: tauri::AppHandle) {
 }
 
 pub fn run() {
+    let _ = APP_STARTED.set(std::time::Instant::now());
+    // 앱이 스스로 다시 실행한 경우, 이전 인스턴스가 끝날 때까지 기다린다.
+    if std::env::args().any(|argument| argument == "--relaunch") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     migrate_settings_location();
 
     updater::startup_housekeeping();
@@ -1227,6 +1278,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(hwnd) = window.hwnd() {
                     set_window_icons(hwnd.0 as windows_sys::Win32::Foundation::HWND);
+                    watch_webview_failures(app.handle());
                     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
                     let _ = unsafe {
                         SetWindowSubclass(
