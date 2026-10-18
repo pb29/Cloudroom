@@ -661,7 +661,7 @@ async fn connect_session(
         request.headers_mut().insert(AUTHORIZATION, value.parse().map_err(|_| "invalid_token".to_owned())?);
     }
 
-    let (stream, response) = tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async(request))
+    let (stream, response) = tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async_with_config(request, None, true))
         .await.map_err(|_| "websocket_timeout".to_owned())?
         .map_err(|e| match e {
             tokio_tungstenite::tungstenite::Error::Http(response) => format!("websocket_http_{}", response.status().as_u16()),
