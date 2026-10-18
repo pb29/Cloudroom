@@ -836,6 +836,23 @@ fn app_build() -> Option<BuildInfo> {
     Some(BuildInfo { hash, commit_time: seconds(option_env!("CLOUDROOM_BUILD_COMMIT_TIME")), built_at: seconds(option_env!("CLOUDROOM_BUILD_TIME")) })
 }
 
+// 창 아이콘은 기본으로 큰 그림 하나를 줄여서 쓰기 때문에 작업 관리자 같은 곳의 작은 아이콘이 뭉개진다.
+// 실행 파일에 들어 있는 아이콘에서 시스템이 쓰는 작은/큰 크기의 그림을 직접 꺼내 창에 지정한다.
+#[cfg(windows)]
+fn set_window_icons(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ExtractIconExW, WindowsAndMessaging::SendMessageW};
+    const WM_SETICON: u32 = 0x0080;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut large, mut small) = (std::ptr::null_mut(), std::ptr::null_mut());
+    unsafe {
+        ExtractIconExW(path.as_ptr(), 0, &mut large, &mut small, 1);
+        if !small.is_null() { SendMessageW(hwnd, WM_SETICON, 0, small as isize); }
+        if !large.is_null() { SendMessageW(hwnd, WM_SETICON, 1, large as isize); }
+    }
+}
+
 // 개발 빌드(npm run build:dev)는 업데이트 확인과 자동 업데이트를 하지 않는다.
 fn is_dev_build() -> bool {
     option_env!("CLOUDROOM_BUILD_HASH").is_some()
@@ -1209,6 +1226,7 @@ pub fn run() {
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(hwnd) = window.hwnd() {
+                    set_window_icons(hwnd.0 as windows_sys::Win32::Foundation::HWND);
                     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
                     let _ = unsafe {
                         SetWindowSubclass(
