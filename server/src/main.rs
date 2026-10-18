@@ -263,7 +263,8 @@ async fn main() {
         .layer(DefaultBodyLimit::max(4096))
         .with_state(state);
     let port = env_int("PORT", 8080, 1, 65535) as u16;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind server port");
+    // 입력 이벤트는 몇 바이트짜리 프레임이 자주 오가므로 Nagle 알고리즘을 끈다. (켜져 있으면 상대의 지연 ACK를 기다리며 쌓였다가 한꺼번에 나간다)
+    let listener = axum::serve::ListenerExt::tap_io(tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("bind server port"), |stream| { let _ = stream.set_nodelay(true); });
     eprintln!("Cloudroom Rust server listening on 0.0.0.0:{port}");
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.expect("run server");
 }
