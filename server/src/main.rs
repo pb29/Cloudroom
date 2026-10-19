@@ -114,11 +114,13 @@ struct MemberInfo { slot: usize, order: u64, offline: bool, #[serde(skip_seriali
 #[serde(rename_all = "camelCase")]
 struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none")] code: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] me: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] members: Option<Vec<MemberInfo>>, #[serde(skip_serializing_if = "Option::is_none")] error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] public: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] host: Option<usize>, #[serde(skip_serializing_if = "Option::is_none")] chat: Option<bool>, #[serde(skip_serializing_if = "Option::is_none")] chat_lock: Option<u64> }
 #[derive(Deserialize)]
-struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, chat: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String>, ticket: Option<String> }
+struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, chat: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String>, ticket: Option<String>, gid: Option<String> }
 
 enum Outgoing { Event(u8, u8, u8), Text(String), Close }
 struct Member {
     nick: Mutex<String>, user: Option<String>, uid: Option<String>, cid: String,
+    // 계정이 없는 사용자(게스트)를 알아보는 값. 서버가 서명해서 발급한 gid를 클라이언트가 보여 주면 그 안의 id를 담는다. 다른 사람에게는 알리지 않는다.
+    gid: Mutex<Option<String>>,
     sounds: Mutex<(Option<String>, Option<String>, Option<String>, Option<String>)>,
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
@@ -303,6 +305,30 @@ struct Ticket {
     k: String, s: usize, o: u64, j: i64, e: u64, ps: i64, pe: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] u: Option<String>,
     iat: i64, exp: i64,
+}
+// 게스트 식별 값(gid): "<id>.<서명>". 서버만 서명할 수 있으므로 클라이언트가 설정을 고쳐도 다른 게스트의 gid를 만들 수 없다.
+// 서버는 gid를 저장하지 않는다. (서명 키는 ticket.key라서 서버를 다시 켜도 유효하다)
+fn gid_mac(id: &str) -> HmacSha256 { ticket_mac(&format!("gid:{id}")) }
+fn issue_gid() -> (String, String) {
+    let id = new_uid();
+    let token = format!("{id}.{}", base64_url(&gid_mac(&id).finalize().into_bytes()));
+    (id, token)
+}
+fn verify_gid(token: &str) -> Option<String> {
+    let (id, signature) = token.split_once('.')?;
+    if id.is_empty() || id.len() > 64 { return None; }
+    let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(signature).ok()?;
+    gid_mac(id).verify_slice(&signature).ok()?;
+    Some(id.to_owned())
+}
+// 입장 요청에서 게스트를 알아본다. 유효한 gid를 보냈으면 그 id를 쓰고, 없거나 위조됐으면 새로 발급해 돌려보낸다.
+fn identify_guest(member: &Arc<Member>, presented: Option<&str>) {
+    if member.uid.is_some() { return; }
+    if let Some(id) = presented.and_then(verify_gid) { *member.gid.lock().unwrap() = Some(id); return; }
+    if member.gid.lock().unwrap().is_some() { return; }
+    let (id, token) = issue_gid();
+    *member.gid.lock().unwrap() = Some(id);
+    let _ = member.tx.try_send(Outgoing::Text(serde_json::json!({ "t": "gid", "gid": token }).to_string()));
 }
 fn key_hash(key: &str) -> String { hex(&Sha256::digest(key.as_bytes()))[..16].to_owned() }
 fn ticket_mac(input: &str) -> HmacSha256 {
@@ -598,7 +624,7 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -671,6 +697,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
         return;
     };
     if member.left.load(Ordering::Relaxed) && message.t != "leave" { return; }
+    if matches!(message.t.as_str(), "create" | "join" | "join_random" | "resume") { identify_guest(member, message.gid.as_deref()); }
     match message.t.as_str() {
         "create" => {
             eprintln!("WebSocket: received create request");
@@ -876,9 +903,11 @@ fn consume_event(member: &Arc<Member>) -> bool {
 }
 
 fn own_offline_seat(room: &Room, member: &Member) -> Option<String> {
-    let uid = member.uid.as_ref()?;
+    let gid = member.gid.lock().unwrap().clone();
+    if member.uid.is_none() && gid.is_none() { return None; }
     room.slots.lock().unwrap().iter().flatten()
-        .find(|seat| seat.offline.load(Ordering::Relaxed) && seat.uid.as_ref() == Some(uid))
+        .find(|seat| seat.offline.load(Ordering::Relaxed)
+            && (member.uid.is_some() && seat.uid == member.uid || gid.is_some() && *seat.gid.lock().unwrap() == gid))
         .map(|seat| seat.resume_key.clone())
 }
 
@@ -1046,3 +1075,31 @@ fn clean_chat(text: &str) -> String {
 }
 fn unix_now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 }
 fn env_int(name: &str, fallback: i64, min: i64, max: i64) -> i64 { std::env::var(name).ok().and_then(|v| v.parse().ok()).map(|v: i64| v.clamp(min, max)).unwrap_or(fallback) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_keys() { let _ = TICKET_KEYS.set(TicketKeys { secret: vec![7u8; 32], boot: "test".into() }); }
+
+    #[test]
+    fn issued_gid_verifies_and_forgeries_do_not() {
+        init_keys();
+        let (id, token) = issue_gid();
+        assert_eq!(verify_gid(&token), Some(id.clone()));
+        // 다른 id에 같은 서명을 붙이거나, 서명을 고치거나, 형식이 틀리면 거부한다.
+        let signature = token.split_once('.').unwrap().1;
+        assert_eq!(verify_gid(&format!("other-id.{signature}")), None);
+        assert_eq!(verify_gid(&format!("{id}.{}A", signature)), None);
+        assert_eq!(verify_gid(&id), None);
+        assert_eq!(verify_gid(""), None);
+        assert_eq!(verify_gid(&format!(".{signature}")), None);
+    }
+
+    #[test]
+    fn gid_signature_is_not_a_room_ticket() {
+        init_keys();
+        // 방 입장권(JWT)과 서명 방식이 겹치지 않는다.
+        assert_eq!(verify_gid("a.b.c"), None);
+    }
+}
