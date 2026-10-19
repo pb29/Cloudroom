@@ -225,6 +225,8 @@ struct Preferences {
     input_log_enabled: bool,
     muted_users: Vec<String>,
     room_ticket: Option<RoomTicket>,
+    // 계정이 없는 사용자(게스트)를 서버가 알아보는 값. 서버가 서명해서 발급하므로 고쳐도 다른 게스트로 위장할 수 없다.
+    gid: Option<String>,
     // 예전 버전이 settings.json에 저장하던 1회성 안내 기록. 이제는 webview 저장소에 두므로, 옛 값(true)만 한 번 프런트엔드로
     // 넘겨 옮기고 다시 저장할 때 파일에서 사라지게 한다. 충분히 지난 뒤 지워도 된다.
     #[serde(skip_serializing_if = "is_false")]
@@ -266,7 +268,7 @@ impl Default for Preferences {
             keyboard_sound: "plastic".into(), mouse_sound: "plastic".into(), tablet_sound: "paper".into(),
             listen_self: false, minimize_to_tray: true, menu_bar_only_on_close: false, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
-            muted_users: Vec::new(), room_ticket: None,
+            muted_users: Vec::new(), room_ticket: None, gid: None,
             public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false,
         }
     }
@@ -630,6 +632,7 @@ async fn connect_session(
     emoji: Option<String>,
     resume_key: Option<String>,
     ticket: Option<String>,
+    gid: Option<String>,
     public: Option<bool>,
     chat: Option<bool>,
     connection_id: u64,
@@ -670,7 +673,7 @@ async fn connect_session(
     let (mut writer, mut reader) = stream.split();
     let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string();
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random"}) } else if create { serde_json::json!({"t":"create", "public":public.unwrap_or(false), "chat":chat.unwrap_or(false)}) } else { serde_json::json!({"t":"join", "code":code}) };
+    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket, "gid":gid}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random", "gid":gid}) } else if create { serde_json::json!({"t":"create", "public":public.unwrap_or(false), "chat":chat.unwrap_or(false), "gid":gid}) } else { serde_json::json!({"t":"join", "code":code, "gid":gid}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     // Return the joined response and its new return key together. The UI must not
     // allow leaving before the key that owns the newly occupied seat is known.

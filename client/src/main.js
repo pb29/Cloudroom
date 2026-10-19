@@ -107,7 +107,7 @@ const initialSettings = {
   nickname: "", handle: null, emoji: DEFAULT_EMOJI, ...defaultPreferences(),
   lastSeenVersion: null, leftAt: null, userVolumes: {}, resumeCode: null, resumeKey: null,
   seatReturns: [], windowWidth: 951, windowHeight: 692, roomTicket: null,
-  pinPublic: false, pinChat: false,
+  pinPublic: false, pinChat: false, gid: null,
 };
 const SHOW_EFFECTS = true;
 const SHOW_TABLET = false;
@@ -1949,6 +1949,7 @@ async function connectSession() {
       keySound: settings.keyboardSound, mouseSound: settings.mouseSound, penSound: settings.tabletSound,
       create: sessionIntent === "create", code: isResumeIntent() ? settings.resumeCode : sessionIntent === "join" ? roomCode : null, random: sessionIntent === "random",
       resumeKey: isResumeIntent() ? settings.resumeKey : null,
+      gid: settings.gid || null,
       // 서버가 다시 켜져 방이 사라졌으면 서버가 이 입장권을 검증해 방과 자리를 다시 만든다.
       ticket: sessionIntent === "resume" && settings.roomTicket?.code === settings.resumeCode ? settings.roomTicket.token : null,
       public: sessionIntent === "create" && !!settings.pinPublic, chat: sessionIntent === "create" && !!settings.pinChat,
@@ -2012,7 +2013,10 @@ function handleSessionMessage(raw, notified = false) {
     syncSeats();
     if (view === "session" && (leaveDialogOpen || !updateSessionView())) render();
   }
-  else if (message.t === "ticket") {
+  else if (message.t === "gid") {
+    // 서버가 발급한 게스트 식별 값. 이 기기에만 저장하고, 다음 입장부터 보여 주면 서버가 같은 게스트로 알아본다.
+    if (typeof message.gid === "string" && message.gid && message.gid !== settings.gid) { settings.gid = message.gid; void persist(); }
+  } else if (message.t === "ticket") {
     if (sessionJoined && message.code === roomCode && typeof message.ticket === "string") { settings.roomTicket = { code: message.code, token: message.ticket }; schedulePersist(); }
   }
   else if (message.t === "chat") receiveChat(message, notified);
