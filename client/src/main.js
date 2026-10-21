@@ -928,9 +928,12 @@ function refreshChatList() {
 // 이모지(SVG)를 알림 아이콘용 PNG 바이트로 바꾼다. 실패하면 아이콘 없이 알린다.
 async function emojiPng(id) {
   try {
+    // 크기 속성이 없는 SVG는 캔버스에 그려지지 않을 수 있어 크기를 넣은 사본으로 불러온다.
+    const svg = (await (await fetch(emojiSrc(id))).text()).replace("<svg ", '<svg width="128" height="128" ');
     const image = new Image();
-    image.src = emojiSrc(id);
+    image.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     await image.decode();
+    URL.revokeObjectURL(image.src);
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 128;
     canvas.getContext("2d").drawImage(image, 0, 0, 128, 128);

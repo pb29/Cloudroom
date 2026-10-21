@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
 use tauri::{Emitter, Manager, State};
 use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message}, MaybeTlsStream, WebSocketStream};
@@ -1035,7 +1035,9 @@ fn show_windows_toast(title: &str, body: &str, icon: Option<Vec<u8>>) {
     use tauri_winrt_notification::{IconCrop, Toast};
     register_toast_app_id();
     let mut toast = Toast::new(TOAST_APP_ID).title(title).text1(body);
-    let path = std::env::temp_dir().join("cloudroom-chat-icon.png");
+    // 알림은 이미지를 나중에 읽으므로, 다음 알림이 덮어쓰지 않게 알림마다 다른 파일을 쓴다. (열 개를 넘으면 오래된 것부터 재사용)
+    static NEXT_ICON: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!("cloudroom-chat-icon-{}.png", NEXT_ICON.fetch_add(1, Ordering::Relaxed) % 10));
     if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
         if std::fs::write(&path, bytes).is_ok() {
             toast = toast.icon(&path, IconCrop::Square, "");
@@ -1105,7 +1107,7 @@ fn start_minimized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, to_tray: bool) 
 #[tauri::command]
 fn flash_taskbar(app: tauri::AppHandle, on: bool) {
     if let Some(window) = app.get_webview_window("main") {
-        let kind = if on { Some(tauri::UserAttentionType::Informational) } else { None };
+        let kind = if on { Some(tauri::UserAttentionType::Critical) } else { None };
         let _ = window.request_user_attention(kind);
     }
 }
