@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom"
-version = "0.1.7"
+version = "0.1.6"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -661,6 +661,7 @@ dependencies = [
  "directories",
  "futures-util",
  "hound",
+ "notify-rust",
  "png 0.18.1",
  "rdev",
  "reqwest",

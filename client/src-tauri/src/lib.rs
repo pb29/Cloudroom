@@ -1001,7 +1001,9 @@ fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, ic
         let _ = app;
         show_windows_toast(&title, &body, icon);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    show_mac_notification(&app, &title, &body, icon);
+    #[cfg(not(any(windows, target_os = "macos")))]
     show_plugin_notification(&app, title, body, icon);
 }
 
@@ -1048,7 +1050,25 @@ fn show_windows_toast(title: &str, body: &str, icon: Option<Vec<u8>>) {
     }
 }
 
-#[cfg(not(windows))]
+// macOS는 알림 플러그인이 알림 이미지를 지원하지 않아 notify-rust를 직접 쓴다. 이미지는 알림 오른쪽에 표시된다.
+#[cfg(target_os = "macos")]
+fn show_mac_notification(app: &tauri::AppHandle, title: &str, body: &str, icon: Option<Vec<u8>>) {
+    let _ = notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { app.config().identifier.as_str() });
+    let mut notification = notify_rust::Notification::new();
+    notification.summary(title).body(body);
+    static NEXT_ICON: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!("cloudroom-chat-icon-{}.png", NEXT_ICON.fetch_add(1, Ordering::Relaxed) % 10));
+    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
+        if std::fs::write(&path, bytes).is_ok() {
+            notification.image_path(&path.to_string_lossy());
+        }
+    }
+    if let Err(error) = notification.show() {
+        diagnostic_log(format!("chat notification failed: {error}"));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn show_plugin_notification(app: &tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
     use tauri_plugin_notification::NotificationExt;
     let mut notification = app.notification().builder().title(title).body(body);
