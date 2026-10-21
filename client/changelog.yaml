@@ -1,8 +1,19 @@
 changelog:
+  - tagline: ""
+    date: "2026년 10월 21일"
+    version: "0.1.7"
+    showAfterLaunch: true
+    versions:
+      - number: "변경 사항"
+        items:
+          - "메시지 수신 시 사용할 수 있는 알림 옵션이 추가되었습니다."
+          - "시스템과 함께 자동 실행 옵션이 추가되었습니다."
+      - number: "버그 수정"
+        items:
+          - "게스트 사용자가 구름에서 나간 후 무작위 참가로 같은 구름에 참가하면 같은 슬롯을 사용하지 않는 문제를 해결했습니다."
   - tagline: "macOS 지원!"
     date: "2026년 10월 18일"
     version: "0.1.6"
-    showAfterLaunch: true
     versions:
       - number: "macOS 지원"
         items:
@@ -14,7 +25,6 @@ changelog:
   - tagline: "싹 갈아엎었어요."
     date: "2026년 10월 15일"
     version: "0.1.5"
-    showAfterLaunch: true
     versions:
       - number: "변경 사항"
         items:
