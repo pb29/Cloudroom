@@ -1118,6 +1118,10 @@ fn start_minimized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, to_tray: bool) 
         let _ = window.minimize();
     }
     WINDOW_SHOWN.store(false, Ordering::Relaxed);
+    // macOS: "앱을 닫으면 메뉴 막대에서만 표시"를 켰을 때만 Dock 아이콘도 숨긴다. (닫기 동작과 같은 규칙)
+    if MENU_BAR_ONLY_ON_CLOSE.load(Ordering::Relaxed) && to_tray {
+        set_dock_visible(app, false);
+    }
     if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
         apply_webview_memory(app, true);
     }
