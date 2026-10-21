@@ -1109,7 +1109,7 @@ fn set_start_with_system(app: tauri::AppHandle, enabled: bool) -> Result<(), Str
     })
 }
 
-// 시스템과 함께 시작했을 때: 트레이(메뉴 막대)가 있으면 숨기고, 없으면 작업표시줄로 최소화한다.
+// 시스템과 함께 자동 실행했을 때: 트레이(메뉴 막대)가 있으면 숨기고, 없으면 작업표시줄로 최소화한다.
 fn start_minimized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, to_tray: bool) {
     let Some(window) = app.get_webview_window("main") else { return };
     if to_tray || cfg!(target_os = "macos") {

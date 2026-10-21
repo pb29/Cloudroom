@@ -1419,10 +1419,10 @@ function settingsContent() {
   if (settingsTab === "system") {
     // 맥은 "메뉴 막대에서 보기"가 켜져 있을 때 "앱을 닫으면 메뉴 막대에서만 표시" 줄이 추가되므로, 그 아래 항목을 한 줄 내린다. (shift가 음수면 내려간다)
     const extraRow = IS_MAC && settings.minimizeToTray;
-    const shift = (extraRow ? -ROW_STEP : 0) - ROW_STEP; // 맨 위에 "시스템과 함께 시작" 줄이 있으므로 한 줄 내려간다.
+    const shift = (extraRow ? -ROW_STEP : 0) - ROW_STEP; // 맨 위에 "시스템과 함께 자동 실행" 줄이 있으므로 한 줄 내려간다.
     const sleepTop = ROW_TOP + ROW_STEP * (extraRow ? 3 : 2);
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
-    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템과 함께 시작</span><input data-pref="startWithSystem" type="checkbox" ${settings.startWithSystem ? "checked" : ""}></div>
+    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템과 함께 자동 실행</span><input data-pref="startWithSystem" type="checkbox" ${settings.startWithSystem ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
     ${extraRow ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP * 2}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : ""}
     <div class="toggle-row" style="top:${sleepTop}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
@@ -2538,7 +2538,7 @@ function bindSettings() {
         settings.startWithSystem = !settings.startWithSystem;
         input.checked = settings.startWithSystem;
         await persist();
-        showToast("시스템과 함께 시작 설정을 바꾸지 못했어요.");
+        showToast("시스템과 함께 자동 실행 설정을 바꾸지 못했어요.");
       }
     }
     if (input.dataset.pref === "minimizeToTray") {

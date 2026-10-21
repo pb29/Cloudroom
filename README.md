@@ -121,6 +121,7 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 - 키보드 종류: `alpha_R1`~`alpha_R4`, `mod_space`, `mod_backspace`, `mod_tab`, `mod_enter`, `mod_caps`, `mod_esc`(또는 `escape`), `mod_shift`, `mod_ctrl`, `mod_alt`. 마우스 종류: `left`, `middle`, `right`, `wheel`, `side_back`, `side_forward`. 펜 종류: `pen_tap`, `pen_stroke`.
 - hold: Shift, Ctrl, Alt와 마우스 left, middle, right는 누를 때 `_hold`, 뗄 때 `_release` 파일을 씁니다(예: `thocky_mod_shift_hold`, `thocky_mod_shift_release`). `_hold`만 있는 옛 이름은 `_hold_down`으로 읽고, hold 파일이 없으면 일반 소리를 누를 때 한 번만 냅니다.
 - 형식은 PCM WAV(8·16·24·32비트, 샘플레이트 무관)이며, 모노는 모노로, 2채널 이상은 앞의 2채널만 스테레오로 읽습니다. 재생할 때 출력 장치의 샘플레이트에 맞춰 보간합니다.
+- 기본 팩들은 16비트 44100Hz WAV로 만들었습니다
 - 새 파일 이름은 `tools/make_sounds.py`로 Prototype 소리를 만들 때도 같은 규칙을 따릅니다. 이미 있는 파일은 덮어쓰지 않습니다.
 
 ## 버저닝
