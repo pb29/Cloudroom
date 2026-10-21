@@ -249,3 +249,20 @@ mod tests {
         assert!(width > 951.0);
     }
 }
+
+// 알림 센터에 남아 있는 이 앱의 알림을 모두 지운다. (NSUserNotificationCenter)
+pub fn remove_delivered_notifications() {
+    unsafe {
+        let send_class: unsafe extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(objc_getClass as *const ());
+        let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_void: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        let class = send_class(c"NSUserNotificationCenter".as_ptr());
+        if class.is_null() {
+            return;
+        }
+        let center = send_object(class, selector("defaultUserNotificationCenter"));
+        if !center.is_null() {
+            send_void(center, selector("removeAllDeliveredNotifications"));
+        }
+    }
+}

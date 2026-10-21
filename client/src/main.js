@@ -100,7 +100,7 @@ const defaultSoundSettings = () => ({
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
   theme: "cloudroom", systemTheme: false, lightTheme: "cloudroom", darkTheme: "darkcloud", ...defaultSoundSettings(),
-  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, chatTrayNotify: true, chatTaskbarFlash: true, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
+  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, chatTrayNotify: true, chatTaskbarFlash: true, startWithSystem: false, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
 });
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
@@ -898,7 +898,8 @@ function contentTop(body, el) {
 
 function clearChatUnread() {
   if (!chatLog.some(entry => entry.unread)) return;
-  void invoke("flash_taskbar", { on: false }).catch(() => {});
+  if (!IS_MAC) void invoke("flash_taskbar", { on: false }).catch(() => {});
+  void invoke("clear_chat_notifications").catch(() => {});
   chatLog.forEach(entry => { delete entry.unread; });
   const body = chatScrollBody();
   const marker = body?.querySelector(".chat-unread");
@@ -959,7 +960,7 @@ function receiveChat(message, notified = false) {
   const inactive = !isClientActive();
   if (inactive && !mine && !chatLog.some(item => item.unread)) {
     entry.unread = true;
-    if (settings.chatTaskbarFlash !== false) void invoke("flash_taskbar", { on: true }).catch(() => {});
+    if (!IS_MAC && settings.chatTaskbarFlash !== false) void invoke("flash_taskbar", { on: true }).catch(() => {});
   }
   if (inactive && !mine) notifyChat(entry);
   const prev = chatLog[chatLog.length - 1];
@@ -1405,21 +1406,22 @@ function settingsContent() {
   }
   if (settingsTab === "notify") {
     const states = settings.notificationSounds || {};
-    const soundsTop = ROW_TOP + ROW_STEP * 2 + 40;
+    const soundsTop = ROW_TOP + ROW_STEP * (IS_MAC ? 1 : 2) + 40;
     return `<h2 class="heading" style="top:25px">알림</h2>
-    <h3 class="subheading" style="top:${ROW_TOP - 4}px">채팅 수신 시</h3>
+    <h3 class="subheading" style="top:${ROW_TOP - 6}px">메시지 수신 시</h3>
     <div class="toggle-row" style="top:${ROW_TOP + 34}px"><span>트레이 알림</span><input data-pref="chatTrayNotify" type="checkbox" ${settings.chatTrayNotify !== false ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:${ROW_TOP + 34 + ROW_STEP}px"><span>작업표시줄 아이콘 반짝임</span><input data-pref="chatTaskbarFlash" type="checkbox" ${settings.chatTaskbarFlash !== false ? "checked" : ""}></div>
+    ${IS_MAC ? "" : `<div class="toggle-row" style="top:${ROW_TOP + 34 + ROW_STEP}px"><span>작업표시줄 아이콘 점멸</span><input data-pref="chatTaskbarFlash" type="checkbox" ${settings.chatTaskbarFlash !== false ? "checked" : ""}></div>`}
     <h2 class="heading" style="top:${soundsTop}px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${soundsTop + ROW_TOP - 25 + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
     // 맥은 "메뉴 막대에서 보기"가 켜져 있을 때 "앱을 닫으면 메뉴 막대에서만 표시" 줄이 추가되므로, 그 아래 항목을 한 줄 내린다. (shift가 음수면 내려간다)
     const extraRow = IS_MAC && settings.minimizeToTray;
-    const shift = extraRow ? -ROW_STEP : 0;
-    const sleepTop = ROW_TOP + ROW_STEP * (extraRow ? 2 : 1);
+    const shift = (extraRow ? -ROW_STEP : 0) - ROW_STEP; // 맨 위에 "시스템과 함께 시작" 줄이 있으므로 한 줄 내려간다.
+    const sleepTop = ROW_TOP + ROW_STEP * (extraRow ? 3 : 2);
     const idle = IDLE_CHOICES.some(([minutes]) => minutes === Number(settings.idleMinutes)) ? Number(settings.idleMinutes) : 30;
-    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
-    ${extraRow ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : ""}
+    return `<h2 class="heading" style="top:25px">시스템</h2><div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템과 함께 시작</span><input data-pref="startWithSystem" type="checkbox" ${settings.startWithSystem ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${ROW_TOP + ROW_STEP}px"><span>${IS_MAC ? "메뉴 막대에서 보기" : "시스템 트레이에 최소화"}</span><input data-pref="minimizeToTray" type="checkbox" ${settings.minimizeToTray ? "checked" : ""}></div>
+    ${extraRow ? `<div class="toggle-row" style="top:${ROW_TOP + ROW_STEP * 2}px"><span>앱을 닫으면 메뉴 막대에서만 표시</span><input data-pref="menuBarOnlyOnClose" type="checkbox" ${settings.menuBarOnlyOnClose ? "checked" : ""}></div>` : ""}
     <div class="toggle-row" style="top:${sleepTop}px"><span>최소화 시 절전 모드 사용</span><input data-pref="sleepOnMinimize" type="checkbox" ${settings.sleepOnMinimize !== false ? "checked" : ""}></div>
     <div class="toggle-row has-hint" style="top:${ROW_TOP + ROW_STEP * 2 - shift}px"><span class="toggle-label"><b>키보드 문자열 구분</b><small>글자 키를 어느 열에서 눌렀는지 구분합니다.</small></span><input data-pref="randomAlphaRows" type="checkbox" ${settings.randomAlphaRows ? "checked" : ""}></div>
     <h2 class="heading" style="top:${254 - shift}px">시간</h2>
@@ -2527,6 +2529,15 @@ function bindSettings() {
       try { await invoke("set_input_logging", { enabled: settings.inputLogEnabled }); } catch (error) { console.error(error); }
       diagnosticLog(`input logging ${settings.inputLogEnabled ? "enabled" : "disabled"}`);
     }
+    if (input.dataset.pref === "startWithSystem") {
+      try { await invoke("set_start_with_system", { enabled: settings.startWithSystem }); } catch (error) {
+        console.error(error);
+        settings.startWithSystem = !settings.startWithSystem;
+        input.checked = settings.startWithSystem;
+        await persist();
+        showToast("시스템과 함께 시작 설정을 바꾸지 못했어요.");
+      }
+    }
     if (input.dataset.pref === "minimizeToTray") {
       try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
       if (IS_MAC) render(); // "앱을 닫으면 메뉴 막대에서만 표시" 줄은 메뉴 막대 표시가 켜져 있을 때만 보인다.
@@ -2837,7 +2848,7 @@ async function unlockAudio() {
 async function resetAllSettings() {
   Object.assign(settings, defaultPreferences());
   applyTheme();
-  const effects = [["set_logging", false], ["set_input_logging", false], ["set_minimize_to_tray", true], ["set_menu_bar_only_on_close", false], ["set_sleep_on_minimize", true], ["set_random_alpha_rows", true]];
+  const effects = [["set_logging", false], ["set_input_logging", false], ["set_start_with_system", false], ["set_minimize_to_tray", true], ["set_menu_bar_only_on_close", false], ["set_sleep_on_minimize", true], ["set_random_alpha_rows", true]];
   for (const [command, enabled] of effects) {
     try { await invoke(command, { enabled }); } catch (error) { console.error(error); }
   }
@@ -2940,6 +2951,8 @@ async function initialize() {
   if (!soundPackHasAudio("Pen", settings.tabletSound)) { settings.tabletSound = defaultSoundPack("Pen"); correctedSoundPacks = true; }
   if (correctedSoundPacks) await persist();
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
+  // 앱 경로가 바뀌었을 수 있으므로(업데이트) 켜져 있으면 등록을 다시 맞춘다.
+  if (settings.startWithSystem) invoke("set_start_with_system", { enabled: true }).catch(() => {});
   try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
   try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
   void syncSplitClicks();

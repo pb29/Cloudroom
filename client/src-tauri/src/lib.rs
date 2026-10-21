@@ -239,6 +239,7 @@ struct Preferences {
     pin_chat: bool,
     chat_tray_notify: bool,
     chat_taskbar_flash: bool,
+    start_with_system: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -271,7 +272,7 @@ impl Default for Preferences {
             listen_self: false, minimize_to_tray: true, menu_bar_only_on_close: false, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(), room_ticket: None, gid: None,
-            public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true,
+            public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true, start_with_system: false,
         }
     }
 }
@@ -1008,6 +1009,49 @@ fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, ic
     }
 }
 
+// 알림 센터에 남은 채팅 알림을 모두 지운다. 읽지 않은 메시지를 다 읽었을 때 부른다.
+#[tauri::command]
+fn clear_chat_notifications() {
+    #[cfg(target_os = "macos")]
+    macos_window::remove_delivered_notifications();
+    #[cfg(windows)]
+    {
+        use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+        // 알림 플러그인과 같은 규칙: 설치된 앱은 identifier, target 폴더에서 실행한 개발 빌드는 PowerShell의 기본 ID로 알림이 뜬다.
+        let dev = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.ends_with("target/debug") || dir.ends_with("target/release"))).unwrap_or(false);
+        let app_id = if dev { r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe" } else { "com.cloudroom.desktop" };
+        if let Err(error) = ToastNotificationManager::History().and_then(|history| history.ClearWithId(&HSTRING::from(app_id))) {
+            diagnostic_log(format!("clear chat notifications failed: {error}"));
+        }
+    }
+}
+
+// 시스템(로그인)과 함께 시작. 이때는 "--minimized"로 실행되어 최소화된 채로 시작한다.
+#[tauri::command]
+fn set_start_with_system(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let launcher = app.autolaunch();
+    let result = if enabled { launcher.enable() } else { launcher.disable() };
+    result.map_err(|error| {
+        diagnostic_log(format!("start with system failed: {error}"));
+        error.to_string()
+    })
+}
+
+// 시스템과 함께 시작했을 때: 트레이(메뉴 막대)가 있으면 숨기고, 없으면 작업표시줄로 최소화한다.
+fn start_minimized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, to_tray: bool) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if to_tray || cfg!(target_os = "macos") {
+        let _ = window.hide();
+    } else {
+        let _ = window.minimize();
+    }
+    WINDOW_SHOWN.store(false, Ordering::Relaxed);
+    if SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
+        apply_webview_memory(app, true);
+    }
+}
+
 // 작업표시줄(Dock) 아이콘을 깜박인다. 창이 앞으로 오면 시스템이 알아서 멈추고, 끄면 바로 멈춘다.
 #[tauri::command]
 fn flash_taskbar(app: tauri::AppHandle, on: bool) {
@@ -1286,9 +1330,10 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, show_chat_notification, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, show_chat_notification, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
@@ -1328,6 +1373,9 @@ pub fn run() {
                 }
             }
             set_tray_visible(app.handle(), startup_tray);
+            if std::env::args().any(|argument| argument == "--minimized") {
+                start_minimized(app.handle(), startup_tray);
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
