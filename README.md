@@ -160,6 +160,7 @@ changelog:
 - 키보드(플라스틱) 사운드 파일 잡음 제거 재작업
 - 타블렛 인식 고치기
 - alt+tab 조합 입력 시 tab 소리가 나지않는 현상 고치기(저수준 키보드 훅 추가하지 않으면 어려운 것으로 보임)
+- macOS 채팅 알림을 Discord처럼 표시하기: 보낸 사람의 아바타를 크게, 앱 아이콘을 우측 하단에 표시. 커뮤니케이션 알림(`INSendMessageIntent` + `UNUserNotificationCenter`)이 필요하며, Apple Developer 서명과 Communication Notifications entitlement, macOS 12 이상이 필요함. 현재는 `notify-rust`로 왼쪽에 앱 아이콘, 오른쪽에 아바타를 표시함
 
 ## TODO???
 - 서버??
