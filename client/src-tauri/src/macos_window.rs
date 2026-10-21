@@ -256,6 +256,10 @@ pub fn remove_delivered_notifications() {
         let send_class: unsafe extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(objc_getClass as *const ());
         let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
         let send_void: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        let selector = |name: &str| {
+            let name = CString::new(name).unwrap();
+            sel_registerName(name.as_ptr())
+        };
         let class = send_class(c"NSUserNotificationCenter".as_ptr());
         if class.is_null() {
             return;

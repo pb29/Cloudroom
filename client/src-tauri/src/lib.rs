@@ -996,6 +996,58 @@ fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
 // 채팅 수신 알림. 보낸 사람의 이모지를 PNG로 받아 임시 파일로 두고 알림 아이콘으로 쓴다.
 #[tauri::command]
 fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        show_windows_toast(&title, &body, icon);
+    }
+    #[cfg(not(windows))]
+    show_plugin_notification(&app, title, body, icon);
+}
+
+#[cfg(windows)]
+const TOAST_APP_ID: &str = "com.cloudroom.desktop";
+
+// 알림에 앱 이름과 아이콘이 나오려면 AppUserModelID가 등록되어 있어야 한다. 등록하지 않으면 PowerShell로 표시된다.
+// 설치 여부와 상관없이 되도록 HKCU에 직접 등록한다.
+#[cfg(windows)]
+fn register_toast_app_id() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let Some(dir) = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")) else { return };
+    let icon = dir.join("toast-icon.png");
+    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&icon, TRAY_ICON_PNG).is_err() {
+        return;
+    }
+    let key = wide(std::ffi::OsStr::new(&format!(r"Software\Classes\AppUserModelId\{TOAST_APP_ID}")));
+    for (name, value) in [("DisplayName", std::ffi::OsString::from("Cloudroom")), ("IconUri", icon.into_os_string())] {
+        let name = wide(std::ffi::OsStr::new(name));
+        let value = wide(&value);
+        unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn show_windows_toast(title: &str, body: &str, icon: Option<Vec<u8>>) {
+    use tauri_winrt_notification::{IconCrop, Toast};
+    register_toast_app_id();
+    let mut toast = Toast::new(TOAST_APP_ID).title(title).text1(body);
+    let path = std::env::temp_dir().join("cloudroom-chat-icon.png");
+    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
+        if std::fs::write(&path, bytes).is_ok() {
+            toast = toast.icon(&path, IconCrop::Square, "");
+        }
+    }
+    if let Err(error) = toast.show() {
+        diagnostic_log(format!("chat notification failed: {error}"));
+    }
+}
+
+#[cfg(not(windows))]
+fn show_plugin_notification(app: &tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
     use tauri_plugin_notification::NotificationExt;
     let mut notification = app.notification().builder().title(title).body(body);
     if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
@@ -1017,10 +1069,7 @@ fn clear_chat_notifications() {
     #[cfg(windows)]
     {
         use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
-        // 알림 플러그인과 같은 규칙: 설치된 앱은 identifier, target 폴더에서 실행한 개발 빌드는 PowerShell의 기본 ID로 알림이 뜬다.
-        let dev = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.ends_with("target/debug") || dir.ends_with("target/release"))).unwrap_or(false);
-        let app_id = if dev { r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe" } else { "com.cloudroom.desktop" };
-        if let Err(error) = ToastNotificationManager::History().and_then(|history| history.ClearWithId(&HSTRING::from(app_id))) {
+        if let Err(error) = ToastNotificationManager::History().and_then(|history| history.ClearWithId(&HSTRING::from(TOAST_APP_ID))) {
             diagnostic_log(format!("clear chat notifications failed: {error}"));
         }
     }
