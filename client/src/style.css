@@ -419,6 +419,7 @@ button { border: 0; cursor: pointer; }
 .cl-section li { margin: 4px 0; font-size: 16px; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* 먹구름: 밝은 테마의 흰색 패널과 컨트롤을 어두운 팔레트에 맞춘다. */
+:root[data-theme="darkcloud"] .subheading { color: var(--hl-text-dark); }
 :root[data-theme="darkcloud"] .greeting { color: var(--hl-text-dark); text-shadow: none; }
 :root[data-theme="darkcloud"] :is(.setup-card, .update-popup, .toast, .modal-card, .dd-list, .pill) { background: var(--surface); box-shadow: 0 12px 38px #0005; }
 :root[data-theme="darkcloud"] .settings-cloud path { fill: var(--surface); }
