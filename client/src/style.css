@@ -175,6 +175,7 @@ button { border: 0; cursor: pointer; }
 .dd-list li { padding: 8px 10px; border-radius: 9px; color: var(--hl-text); font-size: 16px; line-height: 20px; cursor: pointer; }
 .dd-list li:hover { background: var(--hl-soft); color: var(--on-accent); }
 .dd-list li.selected, .dd-list li.selected:hover { background: var(--hl); color: var(--on-accent); }
+.subheading { position: absolute; left: 12px; margin: 0; color: var(--hl-text-soft); font-size: 17px; line-height: 28px; font-weight: 600; }
 .toggle-row { position: absolute; left: 16px; width: 505px; height: 36px; display: flex; align-items: center; justify-content: space-between; color: var(--hl-text); font-size: 18px; }
 .toggle-row input { position: relative; width: 50px; height: 26px; flex: 0 0 50px; appearance: none; border-radius: 20px; background: #cddfea; cursor: pointer; }
 .toggle-row input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 3px #608ba355; transition: left .16s ease; }

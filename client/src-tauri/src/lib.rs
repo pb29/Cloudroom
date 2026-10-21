@@ -237,6 +237,8 @@ struct Preferences {
     pin_tip_seen: bool,
     pin_public: bool,
     pin_chat: bool,
+    chat_tray_notify: bool,
+    chat_taskbar_flash: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -269,7 +271,7 @@ impl Default for Preferences {
             listen_self: false, minimize_to_tray: true, menu_bar_only_on_close: false, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
             seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(), room_ticket: None, gid: None,
-            public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false,
+            public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true,
         }
     }
 }
@@ -990,6 +992,31 @@ fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
     let _ = app.run_on_main_thread(move || set_tray_visible(&handle, enabled));
 }
 
+// 채팅 수신 알림. 보낸 사람의 이모지를 PNG로 받아 임시 파일로 두고 알림 아이콘으로 쓴다.
+#[tauri::command]
+fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
+    use tauri_plugin_notification::NotificationExt;
+    let mut notification = app.notification().builder().title(title).body(body);
+    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
+        let path = std::env::temp_dir().join("cloudroom-chat-icon.png");
+        if std::fs::write(&path, bytes).is_ok() {
+            notification = notification.icon(path.to_string_lossy().into_owned());
+        }
+    }
+    if let Err(error) = notification.show() {
+        diagnostic_log(format!("chat notification failed: {error}"));
+    }
+}
+
+// 작업표시줄(Dock) 아이콘을 깜박인다. 창이 앞으로 오면 시스템이 알아서 멈추고, 끄면 바로 멈춘다.
+#[tauri::command]
+fn flash_taskbar(app: tauri::AppHandle, on: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        let kind = if on { Some(tauri::UserAttentionType::Informational) } else { None };
+        let _ = window.request_user_attention(kind);
+    }
+}
+
 #[tauri::command]
 fn set_split_clicks(kinds: Vec<u8>) {
     input::set_split_clicks(kinds);
@@ -1258,9 +1285,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_notification::init())
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, show_chat_notification, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

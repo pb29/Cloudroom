@@ -100,7 +100,7 @@ const defaultSoundSettings = () => ({
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
   theme: "cloudroom", systemTheme: false, lightTheme: "cloudroom", darkTheme: "darkcloud", ...defaultSoundSettings(),
-  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
+  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, chatTrayNotify: true, chatTaskbarFlash: true, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
 });
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
@@ -898,6 +898,7 @@ function contentTop(body, el) {
 
 function clearChatUnread() {
   if (!chatLog.some(entry => entry.unread)) return;
+  void invoke("flash_taskbar", { on: false }).catch(() => {});
   chatLog.forEach(entry => { delete entry.unread; });
   const body = chatScrollBody();
   const marker = body?.querySelector(".chat-unread");
@@ -923,6 +924,30 @@ function refreshChatList() {
   setChatScroll(body, stick ? body.scrollHeight : top);
 }
 
+// 이모지(SVG)를 알림 아이콘용 PNG 바이트로 바꾼다. 실패하면 아이콘 없이 알린다.
+async function emojiPng(id) {
+  try {
+    const image = new Image();
+    image.src = emojiSrc(id);
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    canvas.getContext("2d").drawImage(image, 0, 0, 128, 128);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    return blob ? Array.from(new Uint8Array(await blob.arrayBuffer())) : null;
+  } catch { return null; }
+}
+
+function notifyChat(entry) {
+  if (settings.chatTrayNotify === false) return;
+  const sender = sessionMembers.find(member => member.slot === entry.slot);
+  if (sender && isMuted(sender)) return;
+  void (async () => {
+    const icon = await emojiPng(entry.emoji || DEFAULT_EMOJI);
+    await invoke("show_chat_notification", { title: entry.nick || sender?.handle || "게스트", body: entry.text, icon });
+  })().catch(() => {});
+}
+
 function receiveChat(message, notified = false) {
   const entry = { slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
   if (!entry.text) return;
@@ -932,7 +957,11 @@ function receiveChat(message, notified = false) {
     if (!sender || !isMuted(sender)) playNotification("cloud_chat");
   }
   const inactive = !isClientActive();
-  if (inactive && !mine && !chatLog.some(item => item.unread)) entry.unread = true;
+  if (inactive && !mine && !chatLog.some(item => item.unread)) {
+    entry.unread = true;
+    if (settings.chatTaskbarFlash !== false) void invoke("flash_taskbar", { on: true }).catch(() => {});
+  }
+  if (inactive && !mine) notifyChat(entry);
   const prev = chatLog[chatLog.length - 1];
   chatLog.push(entry);
   const overflow = chatLog.length > CHAT_LOG_MAX;
@@ -1376,7 +1405,12 @@ function settingsContent() {
   }
   if (settingsTab === "notify") {
     const states = settings.notificationSounds || {};
-    return `<h2 class="heading" style="top:25px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${ROW_TOP + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
+    const soundsTop = ROW_TOP + ROW_STEP * 2 + 40;
+    return `<h2 class="heading" style="top:25px">알림</h2>
+    <h3 class="subheading" style="top:${ROW_TOP - 4}px">채팅 수신 시</h3>
+    <div class="toggle-row" style="top:${ROW_TOP + 34}px"><span>트레이 알림</span><input data-pref="chatTrayNotify" type="checkbox" ${settings.chatTrayNotify !== false ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${ROW_TOP + 34 + ROW_STEP}px"><span>작업표시줄 아이콘 반짝임</span><input data-pref="chatTaskbarFlash" type="checkbox" ${settings.chatTaskbarFlash !== false ? "checked" : ""}></div>
+    <h2 class="heading" style="top:${soundsTop}px">알림음</h2>${notificationSounds.map((item, index) => `<div class="toggle-row" style="top:${soundsTop + ROW_TOP - 25 + index * ROW_STEP}px"><span class="notice-name" role="button" tabindex="0" data-preview="${escapeHtml(item.id)}">${escapeHtml(item.name)}<i class="notice-tip">미리 듣기</i></span><input data-notify="${escapeHtml(item.id)}" type="checkbox" ${states[item.id] === false ? "" : "checked"}></div>`).join("")}`;
   }
   if (settingsTab === "system") {
     // 맥은 "메뉴 막대에서 보기"가 켜져 있을 때 "앱을 닫으면 메뉴 막대에서만 표시" 줄이 추가되므로, 그 아래 항목을 한 줄 내린다. (shift가 음수면 내려간다)
