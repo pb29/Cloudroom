@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}};
+use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
 use tauri::{Emitter, Manager, State};
 use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message}, MaybeTlsStream, WebSocketStream};
@@ -18,6 +18,9 @@ static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
 // "최소화 시 절전 모드 사용" 설정. 켜져 있으면 트레이로 숨기거나 최소화할 때 WebView2 메모리 모드를 Low로 낮춘다.
+// 설정의 "메시지 수신 시" 항목. 창이 숨겨진 동안에는 Rust가 직접 알려야 하므로 값을 Rust도 들고 있는다.
+static CHAT_TRAY_NOTIFY: AtomicBool = AtomicBool::new(true);
+static CHAT_TASKBAR_FLASH: AtomicBool = AtomicBool::new(true);
 static SLEEP_ON_MINIMIZE: AtomicBool = AtomicBool::new(true);
 // WebView2에 마지막으로 적용한 메모리 모드(true=Low). 값이 바뀔 때만 WebView2를 호출하기 위해 기억해 둔다.
 static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
@@ -46,21 +49,85 @@ fn deferrable_message(text: &str) -> bool {
         .unwrap_or(false)
 }
 
+// 숨겨진 동안 받은 채팅과 재입장 티켓은 메모리에만 두면 앱이 꺼질 때 사라지므로 파일에도 남긴다.
+// 다음에 앱을 켜면 화면(JS)이 take_pending_messages로 받아 채팅 기록과 티켓에 반영한다. 화면에 전달되면 파일은 지운다.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PendingSaved {
+    chats: Vec<PendingSavedMessage>,
+    ticket: Option<PendingSavedMessage>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PendingSavedMessage {
+    code: String,
+    text: String,
+}
+
+const PENDING_SAVED_CHAT_MAX: usize = 300;
+// 지금 들어와 있는 구름의 코드. 저장한 채팅이 어느 구름의 것인지 알기 위해 "joined" 메시지에서 기억한다.
+static CURRENT_ROOM: Mutex<String> = Mutex::new(String::new());
+
+fn pending_saved_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("pending-messages.json"))
+}
+
+fn remember_room(text: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    if value.get("t").and_then(serde_json::Value::as_str) != Some("joined") { return; }
+    if let (Some(code), Ok(mut room)) = (value.get("code").and_then(serde_json::Value::as_str), CURRENT_ROOM.lock()) {
+        *room = code.to_owned();
+    }
+}
+
+fn save_pending_message(text: &str) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    let kind = value.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
+    if kind != "chat" && kind != "ticket" { return; }
+    let Some(path) = pending_saved_path() else { return };
+    let mut saved: PendingSaved = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    let code = if kind == "ticket" { value.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned() } else { CURRENT_ROOM.lock().map(|room| room.clone()).unwrap_or_default() };
+    if code.is_empty() { return; }
+    let item = PendingSavedMessage { code, text: text.to_owned() };
+    if kind == "ticket" {
+        saved.ticket = Some(item);
+    } else {
+        saved.chats.push(item);
+        let excess = saved.chats.len().saturating_sub(PENDING_SAVED_CHAT_MAX);
+        saved.chats.drain(..excess);
+    }
+    if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
+    if let Ok(raw) = serde_json::to_string(&saved) { let _ = fs::write(&path, raw); }
+}
+
+fn clear_saved_pending() {
+    if let Some(path) = pending_saved_path() { let _ = fs::remove_file(path); }
+}
+
+#[tauri::command]
+fn take_pending_messages() -> PendingSaved {
+    let saved = pending_saved_path().and_then(|path| fs::read_to_string(path).ok()).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    clear_saved_pending();
+    saved
+}
+
 fn deliver_session_message(app: &tauri::AppHandle, payload: serde_json::Value, deferrable: bool) {
     let Ok(mut pending) = PENDING_MESSAGES.lock() else {
         let _ = app.emit("session-message", payload);
         return;
     };
     if deferrable && !window_shown() {
+        if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) { save_pending_message(text); }
         pending.push(payload);
         return;
     }
+    if !pending.is_empty() { clear_saved_pending(); }
     for old in pending.drain(..) { let _ = app.emit("session-message", old); }
     let _ = app.emit("session-message", payload);
 }
 
 pub(crate) fn flush_pending_messages<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Ok(mut pending) = PENDING_MESSAGES.lock() {
+        if !pending.is_empty() { clear_saved_pending(); }
         for old in pending.drain(..) { let _ = app.emit("session-message", old); }
     }
     flush_unreachable(app);
@@ -83,6 +150,7 @@ fn flush_unreachable<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
 fn clear_pending_messages() {
     if let Ok(mut pending) = PENDING_MESSAGES.lock() { pending.clear(); }
+    clear_saved_pending();
 }
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -723,8 +791,10 @@ async fn connect_session(
                 Ok(Message::Text(text)) => {
                     // 채팅 알림음과 입장 알림음은 Rust가 바로 재생하고, JS에는 화면 갱신용으로만 알린다.
                     let notified = soundcore::on_session_text(&app_for_reader, text.as_str());
+                    remember_room(text.as_str());
                     let deferrable = deferrable_message(text.as_str());
-                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified}), deferrable);
+                    let toasted = alert_hidden_chat(&app_for_reader, text.as_str());
+                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}), deferrable);
                 }
                 Ok(Message::Binary(data)) => {
                     // 다른 참가자의 입력 소리는 Rust가 바로 재생하고, JS에는 화면 표시용으로만 알린다.
@@ -993,19 +1063,76 @@ fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
     let _ = app.run_on_main_thread(move || set_tray_visible(&handle, enabled));
 }
 
-// 채팅 수신 알림. 보낸 사람의 이모지를 PNG로 받아 임시 파일로 두고 알림 아이콘으로 쓴다.
+// 채팅 알림 아이콘(이모지 PNG)은 화면(JS)이 한 번 만들어 저장해 두고, Rust는 이모지 ID로 그 파일을 찾아 쓴다.
+// 그래서 WebView가 잠들어 있어도 알림에 보낸 사람의 아바타를 붙일 수 있다.
+fn chat_icon_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("chat-icons"))
+}
+
+fn chat_icon_valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn chat_icon_path(emoji: &str) -> Option<PathBuf> {
+    if !chat_icon_valid(emoji) { return None; }
+    chat_icon_dir().map(|dir| dir.join(format!("{emoji}.png"))).filter(|path| path.is_file())
+}
+
+// 아직 저장되지 않은 이모지 ID만 돌려준다.
 #[tauri::command]
-fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
+fn missing_chat_icons(ids: Vec<String>) -> Vec<String> {
+    ids.into_iter().filter(|id| chat_icon_valid(id) && chat_icon_path(id).is_none()).collect()
+}
+
+#[tauri::command]
+fn save_chat_icon(id: String, png: Vec<u8>) {
+    if !chat_icon_valid(&id) || png.is_empty() || png.len() > 1 << 20 { return; }
+    let Some(dir) = chat_icon_dir() else { return };
+    if fs::create_dir_all(&dir).is_ok() {
+        let _ = fs::write(dir.join(format!("{id}.png")), png);
+    }
+}
+
+// 채팅 알림을 알림 센터에 띄운다.
+fn notify_chat(app: &tauri::AppHandle, title: &str, body: &str, emoji: &str) {
+    let icon = chat_icon_path(emoji);
     #[cfg(windows)]
     {
         let _ = app;
-        show_windows_toast(&title, &body, icon);
+        show_windows_toast(title, body, icon);
     }
     #[cfg(target_os = "macos")]
-    show_mac_notification(&app, &title, &body, icon);
+    show_mac_notification(app, title, body, icon);
     #[cfg(not(any(windows, target_os = "macos")))]
-    show_plugin_notification(&app, title, body, icon);
+    show_plugin_notification(app, title, body, icon);
 }
+
+#[tauri::command]
+fn show_chat_notification(app: tauri::AppHandle, title: String, body: String, emoji: Option<String>) {
+    notify_chat(&app, &title, &body, emoji.as_deref().unwrap_or(""));
+}
+
+// 창이 보이지 않아 WebView가 채팅을 받지 못하는 동안, Rust가 직접 알림을 띄우고 작업표시줄을 점멸한다.
+// 처리했으면 true. (이후 창이 보일 때 화면이 같은 알림을 또 띄우지 않도록 알려 준다)
+fn alert_hidden_chat(app: &tauri::AppHandle, text: &str) -> bool {
+    if window_shown() { return false; }
+    let Some((nick, body, emoji)) = soundcore::chat_alert(text) else { return false };
+    if CHAT_TRAY_NOTIFY.load(Ordering::Relaxed) {
+        notify_chat(app, &nick, &body, &emoji);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if CHAT_TASKBAR_FLASH.load(Ordering::Relaxed) {
+        flash_taskbar(app.clone(), true);
+    }
+    true
+}
+
+#[tauri::command]
+fn set_chat_alerts(tray: bool, flash: bool) {
+    CHAT_TRAY_NOTIFY.store(tray, Ordering::Relaxed);
+    CHAT_TASKBAR_FLASH.store(flash, Ordering::Relaxed);
+}
+
 
 #[cfg(windows)]
 const TOAST_APP_ID: &str = "com.cloudroom.desktop";
@@ -1033,17 +1160,12 @@ fn register_toast_app_id() {
 }
 
 #[cfg(windows)]
-fn show_windows_toast(title: &str, body: &str, icon: Option<Vec<u8>>) {
+fn show_windows_toast(title: &str, body: &str, icon: Option<PathBuf>) {
     use tauri_winrt_notification::{IconCrop, Toast};
     register_toast_app_id();
     let mut toast = Toast::new(TOAST_APP_ID).title(title).text1(body);
-    // 알림은 이미지를 나중에 읽으므로, 다음 알림이 덮어쓰지 않게 알림마다 다른 파일을 쓴다. (열 개를 넘으면 오래된 것부터 재사용)
-    static NEXT_ICON: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!("cloudroom-chat-icon-{}.png", NEXT_ICON.fetch_add(1, Ordering::Relaxed) % 10));
-    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
-        if std::fs::write(&path, bytes).is_ok() {
-            toast = toast.icon(&path, IconCrop::Square, "");
-        }
+    if let Some(path) = icon {
+        toast = toast.icon(&path, IconCrop::Square, "");
     }
     if let Err(error) = toast.show() {
         diagnostic_log(format!("chat notification failed: {error}"));
@@ -1052,16 +1174,12 @@ fn show_windows_toast(title: &str, body: &str, icon: Option<Vec<u8>>) {
 
 // macOS는 알림 플러그인이 알림 이미지를 지원하지 않아 notify-rust를 직접 쓴다. 이미지는 알림 오른쪽에 표시된다.
 #[cfg(target_os = "macos")]
-fn show_mac_notification(app: &tauri::AppHandle, title: &str, body: &str, icon: Option<Vec<u8>>) {
+fn show_mac_notification(app: &tauri::AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
     let _ = notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { app.config().identifier.as_str() });
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body);
-    static NEXT_ICON: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!("cloudroom-chat-icon-{}.png", NEXT_ICON.fetch_add(1, Ordering::Relaxed) % 10));
-    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
-        if std::fs::write(&path, bytes).is_ok() {
-            notification.image_path(&path.to_string_lossy());
-        }
+    if let Some(path) = icon {
+        notification.image_path(&path.to_string_lossy());
     }
     if let Err(error) = notification.show() {
         diagnostic_log(format!("chat notification failed: {error}"));
@@ -1069,14 +1187,11 @@ fn show_mac_notification(app: &tauri::AppHandle, title: &str, body: &str, icon: 
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn show_plugin_notification(app: &tauri::AppHandle, title: String, body: String, icon: Option<Vec<u8>>) {
+fn show_plugin_notification(app: &tauri::AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
     use tauri_plugin_notification::NotificationExt;
     let mut notification = app.notification().builder().title(title).body(body);
-    if let Some(bytes) = icon.filter(|bytes| !bytes.is_empty() && bytes.len() < 1 << 20) {
-        let path = std::env::temp_dir().join("cloudroom-chat-icon.png");
-        if std::fs::write(&path, bytes).is_ok() {
-            notification = notification.icon(path.to_string_lossy().into_owned());
-        }
+    if let Some(path) = icon {
+        notification = notification.icon(path.to_string_lossy().into_owned());
     }
     if let Err(error) = notification.show() {
         diagnostic_log(format!("chat notification failed: {error}"));
@@ -1396,6 +1511,8 @@ pub fn run() {
     LOGGING_ENABLED.store(startup_settings.log_enabled, Ordering::Relaxed);
     INPUT_LOGGING_ENABLED.store(startup_settings.input_log_enabled, Ordering::Relaxed);
     SLEEP_ON_MINIMIZE.store(startup_settings.sleep_on_minimize, Ordering::Relaxed);
+    CHAT_TRAY_NOTIFY.store(startup_settings.chat_tray_notify, Ordering::Relaxed);
+    CHAT_TASKBAR_FLASH.store(startup_settings.chat_taskbar_flash, Ordering::Relaxed);
     let startup_tray = startup_settings.minimize_to_tray;
     MINIMIZE_TO_TRAY.store(startup_tray, Ordering::Relaxed);
     MENU_BAR_ONLY_ON_CLOSE.store(startup_settings.menu_bar_only_on_close, Ordering::Relaxed);
@@ -1408,7 +1525,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, show_chat_notification, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, take_pending_messages, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

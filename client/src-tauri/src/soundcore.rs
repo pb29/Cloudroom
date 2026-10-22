@@ -563,6 +563,28 @@ pub fn on_session_text(app: &AppHandle, text: &str) -> bool {
     }
 }
 
+/// 창이 보이지 않을 때 알릴 채팅: 내가 보낸 것도, 음소거한 사용자의 것도, 빈 메시지도 아닌 경우 (별명, 내용, 이모지)를 돌려준다.
+pub fn chat_alert(text: &str) -> Option<(String, String, String)> {
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    if value.get("t").and_then(|kind| kind.as_str()) != Some("chat") {
+        return None;
+    }
+    let body = value.get("text").and_then(|text| text.as_str()).filter(|text| !text.is_empty())?;
+    let core = CORE.lock().ok()?;
+    let slot = value.get("slot").and_then(|slot| slot.as_i64());
+    let mine = slot.is_some() && slot == core.roster.me.or(core.state.as_ref().map(|state| state.my_slot));
+    let muted = match (slot, core.state.as_ref()) {
+        (Some(slot), Some(state)) => core.roster.members.iter().find(|member| member.slot == slot).is_some_and(|member| member_muted(state, member)),
+        _ => false,
+    };
+    if mine || muted {
+        return None;
+    }
+    let nick = value.get("nick").and_then(|nick| nick.as_str()).filter(|nick| !nick.is_empty()).unwrap_or("게스트");
+    let emoji = value.get("emoji").and_then(|emoji| emoji.as_str()).unwrap_or("");
+    Some((nick.to_owned(), body.to_owned(), emoji.to_owned()))
+}
+
 /// 서버 연결이 끝나면 참가자 기록을 비운다.
 pub fn reset_session() {
     if let Ok(mut core) = CORE.lock() {

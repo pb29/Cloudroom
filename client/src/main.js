@@ -946,13 +946,27 @@ function notifyChat(entry) {
   if (settings.chatTrayNotify === false) return;
   const sender = sessionMembers.find(member => member.slot === entry.slot);
   if (sender && isMuted(sender)) return;
-  void (async () => {
-    const icon = await emojiPng(entry.emoji || DEFAULT_EMOJI);
-    await invoke("show_chat_notification", { title: entry.nick || sender?.handle || "게스트", body: entry.text, icon });
-  })().catch(() => {});
+  void invoke("show_chat_notification", { title: entry.nick || sender?.handle || "게스트", body: entry.text, emoji: entry.emoji || DEFAULT_EMOJI }).catch(() => {});
 }
 
-function receiveChat(message, notified = false) {
+// 창이 숨겨진 동안에는 Rust가 직접 알림을 띄우므로, "메시지 수신 시" 설정과 알림 아이콘을 Rust에 미리 알려 둔다.
+function syncChatAlerts() {
+  void invoke("set_chat_alerts", { tray: settings.chatTrayNotify !== false, flash: settings.chatTaskbarFlash !== false }).catch(() => {});
+}
+
+// 프로필 이모지를 알림 아이콘용 PNG로 만들어 저장한다. 이미 저장된 것은 건너뛰고, 화면이 버벅이지 않게 하나씩 만든다.
+async function ensureChatIcons() {
+  try {
+    const missing = await invoke("missing_chat_icons", { ids: [...new Set([DEFAULT_EMOJI, ...emojiIds])] });
+    for (const id of missing) {
+      const png = await emojiPng(id);
+      if (png) await invoke("save_chat_icon", { id, png });
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  } catch (error) { console.error(error); }
+}
+
+function receiveChat(message, notified = false, toasted = false) {
   const entry = { slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text: String(message.text || ""), time: Number(message.time) || Date.now() };
   if (!entry.text) return;
   const mine = entry.slot === mySlot;
@@ -961,11 +975,12 @@ function receiveChat(message, notified = false) {
     if (!sender || !isMuted(sender)) playNotification("cloud_chat");
   }
   const inactive = !isClientActive();
-  if (inactive && !mine && !chatLog.some(item => item.unread)) {
+  // toasted: 창이 숨겨진 동안 Rust가 이미 알림을 띄웠다. 읽을 때까지 알림이 남으므로 "읽지 않은 메시지"로 표시해 두어야 읽었을 때 지울 수 있다.
+  if ((inactive || toasted) && !mine && !chatLog.some(item => item.unread)) {
     entry.unread = true;
-    if (!IS_MAC && settings.chatTaskbarFlash !== false) void invoke("flash_taskbar", { on: true }).catch(() => {});
+    if (inactive && !toasted && !IS_MAC && settings.chatTaskbarFlash !== false) void invoke("flash_taskbar", { on: true }).catch(() => {});
   }
-  if (inactive && !mine) notifyChat(entry);
+  if (inactive && !mine && !toasted) notifyChat(entry);
   const prev = chatLog[chatLog.length - 1];
   chatLog.push(entry);
   const overflow = chatLog.length > CHAT_LOG_MAX;
@@ -992,6 +1007,25 @@ function loadChatCache() {
     chatCache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   } catch { chatCache = {}; }
   pruneChatCache();
+}
+
+// 앱이 꺼지기 전에 창이 숨겨져 있어 화면에 전달되지 못한 채팅과 재입장 티켓을 Rust가 파일에 남겨 둔다. 켤 때 채팅 기록과 설정에 합친다.
+async function applySavedPending() {
+  let saved;
+  try { saved = await invoke("take_pending_messages"); } catch { return; }
+  let changed = false;
+  for (const item of saved?.chats || []) {
+    let message; try { message = JSON.parse(item.text); } catch { continue; }
+    const text = String(message.text || "");
+    if (!text || !item.code) continue;
+    const cached = chatCache[item.code] || (chatCache[item.code] = { log: [], leftAt: Date.now() });
+    cached.log.push({ slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text, time: Number(message.time) || Date.now() });
+    if (cached.log.length > CHAT_LOG_MAX) cached.log.splice(0, cached.log.length - CHAT_LOG_MAX);
+    changed = true;
+  }
+  if (changed) storeChatCache();
+  let ticket; try { ticket = saved?.ticket ? JSON.parse(saved.ticket.text) : null; } catch { ticket = null; }
+  if (ticket && typeof ticket.ticket === "string" && ticket.code) { settings.roomTicket = { code: ticket.code, token: ticket.ticket }; await persist(); }
 }
 
 function pruneChatCache() {
@@ -2028,7 +2062,7 @@ async function connectSession() {
 }
 
 // notified: 채팅 알림음과 입장 알림음을 Rust가 이미 재생했다는 표시. 그러면 화면만 갱신한다.
-function handleSessionMessage(raw, notified = false) {
+function handleSessionMessage(raw, notified = false, toasted = false) {
   let message; try { message = JSON.parse(raw); } catch { return; }
   if (message.t === "joined") {
     resetChatCooldown();
@@ -2058,7 +2092,7 @@ function handleSessionMessage(raw, notified = false) {
   } else if (message.t === "ticket") {
     if (sessionJoined && message.code === roomCode && typeof message.ticket === "string") { settings.roomTicket = { code: message.code, token: message.ticket }; schedulePersist(); }
   }
-  else if (message.t === "chat") receiveChat(message, notified);
+  else if (message.t === "chat") receiveChat(message, notified, toasted);
   else if (message.t === "chat_blocked") {
     noteChatBlocked(Number(message.ms) || CHAT_COOLDOWN_MS, chatLocalBlocks === 0);
     if (chatLocalBlocks > 0) chatLocalBlocks--;
@@ -2423,7 +2457,7 @@ async function installGlobalInputListener() {
 function dispatchSessionEvent(type, payload) {
   if (payload?.connectionId !== sessionAttemptId) return;
   if (sessionAttempting) { pendingSessionEvents.push({ type, payload }); return; }
-  if (type === "message") handleSessionMessage(payload.text || "", payload.notified === true);
+  if (type === "message") handleSessionMessage(payload.text || "", payload.notified === true, payload.toasted === true);
   else if (type === "binary") receiveSoundEvents(payload.data || [], payload.played === true);
   else if (type === "closed") handleSessionClosed(payload.reason);
 }
@@ -2532,6 +2566,7 @@ function bindSettings() {
       try { await invoke("set_input_logging", { enabled: settings.inputLogEnabled }); } catch (error) { console.error(error); }
       diagnosticLog(`input logging ${settings.inputLogEnabled ? "enabled" : "disabled"}`);
     }
+    if (input.dataset.pref === "chatTrayNotify" || input.dataset.pref === "chatTaskbarFlash") syncChatAlerts();
     if (input.dataset.pref === "startWithSystem") {
       try { await invoke("set_start_with_system", { enabled: settings.startWithSystem }); } catch (error) {
         console.error(error);
@@ -2855,6 +2890,7 @@ async function resetAllSettings() {
   for (const [command, enabled] of effects) {
     try { await invoke(command, { enabled }); } catch (error) { console.error(error); }
   }
+  syncChatAlerts();
   await applyAudioOutput("");
   sendSounds();
   await persist();
@@ -2935,6 +2971,7 @@ async function initialize() {
     if (Date.now() - settings.leftAt < LEFT_GRACE_MS) rememberSeat(settings, settings.resumeCode, settings.resumeKey, false, true, settings.leftAt);
   }
   loadChatCache();
+  await applySavedPending();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   applyTheme();
   // 시스템의 라이트/다크 모드가 바뀌면 "시스템 연동 테마"를 켠 경우에 바로 따라간다.
@@ -2956,6 +2993,8 @@ async function initialize() {
   try { await invoke("set_minimize_to_tray", { enabled: settings.minimizeToTray }); } catch (error) { console.error(error); }
   // 앱 경로가 바뀌었을 수 있으므로(업데이트) 켜져 있으면 등록을 다시 맞춘다.
   if (settings.startWithSystem) invoke("set_start_with_system", { enabled: true }).catch(() => {});
+  syncChatAlerts();
+  setTimeout(() => { void ensureChatIcons(); }, 3000);
   try { await invoke("set_sleep_on_minimize", { enabled: settings.sleepOnMinimize !== false }); } catch (error) { console.error(error); }
   try { await invoke("set_random_alpha_rows", { enabled: !!settings.randomAlphaRows }); } catch (error) { console.error(error); }
   void syncSplitClicks();
