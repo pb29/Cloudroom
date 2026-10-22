@@ -2478,6 +2478,8 @@ function bindSettings() {
     const maxScroll = Math.max(0, content.scrollHeight - content.clientHeight);
     scrollbar.classList.toggle("no-overflow", maxScroll === 0);
     fades.classList.toggle("has-top-overflow", content.scrollTop > 1);
+    content.classList.toggle("has-top-overflow", content.scrollTop > 1);
+    content.classList.toggle("has-bottom-overflow", content.scrollTop < maxScroll - 1);
     fades.classList.toggle("has-bottom-overflow", content.scrollTop < maxScroll - 1);
     const thumbHeight = Math.max(28, scrollbar.clientHeight * content.clientHeight / Math.max(content.scrollHeight, 1));
     const travel = scrollbar.clientHeight - thumbHeight;

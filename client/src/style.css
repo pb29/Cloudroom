@@ -6,7 +6,7 @@
   --hl-text-soft: color-mix(in srgb, var(--hl-text) 65%, white); --hl-text-dark: color-mix(in srgb, var(--hl-text) 88%, #3a9af0);
   --hl-pale: color-mix(in srgb, var(--hl) 14%, white); --hl-pale-2: color-mix(in srgb, var(--hl) 28%, white);
   --hl-mid: color-mix(in srgb, var(--hl) 55%, white);
-  --hl-tint: color-mix(in srgb, var(--hl) 20%, transparent); --hl-fade: color-mix(in srgb, var(--hl) 25%, transparent);
+  --hl-tint: color-mix(in srgb, var(--hl) 20%, transparent);
   font-family: "Apple SD Gothic Neo", "NanumBarunGothic", "Malgun Gothic", sans-serif; color: var(--hl-text); font-synthesis: none; }
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 :root[data-theme="darkcloud"] {
@@ -14,7 +14,7 @@ html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --hl: #4d7fab; --hl-dark: #6393be; --hl-soft: #3b5878;
   --hl-text: #d0dfed; --hl-text-soft: #a0b4c9; --hl-text-dark: #ecf3fa;
   --hl-pale: #293a50; --hl-pale-2: #344a63; --hl-mid: #3c536e;
-  --hl-tint: #4d7fab30; --hl-fade: #0f1722cc;
+  --hl-tint: #4d7fab30;
   --sky: #101925; --surface: #233145; --on-accent: #eef5fb; --droplet: #27374c; --error-text: #f39b9b;
   /* 먹구름의 구름은 그라데이션 없이 단색으로 그린다. */
   --cloud-top: #27374c; --cloud-base: #27374c; --cloud-bottom: #27374c;
@@ -153,10 +153,7 @@ button { border: 0; cursor: pointer; }
 .settings-scroll-thumb { position: absolute; left: 0; top: 0; width: 8px; min-height: 28px; border-radius: 5px; background: var(--hl-pale-2); cursor: pointer; touch-action: none; transition: background .12s ease; }
 .settings-scrollbar:hover .settings-scroll-thumb, .settings-scroll-thumb:hover, .settings-scroll-thumb:active { background: var(--hl-soft); }
 .settings-fades { position: absolute; z-index: 2; left: 296px; top: 137px; width: 566px; height: 504px; overflow: hidden; pointer-events: none; }
-.settings-fades i { position: absolute; display: block; opacity: 0; transition: opacity .12s ease; }
-.settings-fades .fade-top { left: 0; top: 0; width: 100%; height: 34px; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to bottom, #000 0%, transparent 100%); mask-composite: intersect; }
-.settings-fades .fade-bottom { left: 0; bottom: 0; width: 100%; height: 34px; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to top, #000 0%, transparent 100%); mask-composite: intersect; }
-.settings-fades.has-top-overflow .fade-top, .settings-fades.has-bottom-overflow .fade-bottom { opacity: 1; }
+.settings-fades i { display: none; }
 .settings-inner { position: relative; width: 550px; min-height: 1px; }
 .heading { position: absolute; left: 9px; margin: 0; color: var(--hl-text); font-size: 26px; line-height: 32px; font-weight: 700; }
 .volume-label { position: absolute; left: 16px; width: 300px; height: 26px; color: var(--hl-text); font-size: 18px; line-height: 26px; }
@@ -316,10 +313,7 @@ button { border: 0; cursor: pointer; }
 .scroll-body { height: 100%; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; }
 .scroll-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .edge-fades { position: absolute; z-index: 2; inset: 0; overflow: hidden; pointer-events: none; }
-.edge-fades i { position: absolute; display: block; opacity: 0; transition: opacity .12s ease; }
-.edge-fades .fade-top { left: 0; top: 0; width: 100%; height: 34px; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to bottom, #000 0%, transparent 100%); mask-composite: intersect; }
-.edge-fades .fade-bottom { left: 0; bottom: 0; width: 100%; height: 34px; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%), linear-gradient(to top, #000 0%, transparent 100%); mask-composite: intersect; }
-.edge-fades.has-top-overflow .fade-top, .edge-fades.has-bottom-overflow .fade-bottom { opacity: 1; }
+.edge-fades i { display: none; }
 .members-area { left: 190px; top: calc(120px + var(--session-cloud-dy)); width: 572px; height: 417px; }
 .members-area.single { width: 274px; }
 .members-area.single .members { grid-template-columns: 274px; }
@@ -405,10 +399,7 @@ button { border: 0; cursor: pointer; }
 .cl-body { padding: 0 28px 24px; }
 .cl-body:empty { padding-bottom: 0; }
 .cl-release:not(:has(.cl-head)) .cl-body { padding-top: 22px; }
-.cl-fade { position: absolute; z-index: 2; left: 0; right: 0; height: 34px; pointer-events: none; opacity: 0; background: var(--hl-fade); mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent); }
-.cl-fade-top { top: var(--cl-head-bottom, 0px); mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent), linear-gradient(to bottom, #000, transparent); mask-composite: intersect; }
-.cl-fade-bottom { bottom: 0; mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent), linear-gradient(to top, #000, transparent); mask-composite: intersect; }
-.cl-top-overflow .cl-fade-top, .cl-bottom-overflow .cl-fade-bottom { opacity: 1; }
+.cl-fade { display: none; }
 .modal-card.changelog .cl-close { position: absolute; z-index: 5; top: 15px; right: 16px; min-width: 0; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: transparent; color: var(--hl); }
 .cl-close:hover, .cl-close:focus-visible { background: var(--hl-pale-2); outline: none; }
 .cl-close svg { display: block; width: 36px; height: 36px; }
@@ -500,3 +491,15 @@ button { border: 0; cursor: pointer; }
 .cl-hint.visible { opacity: 1; transform: translate(-50%, 0); }
 .cl-hint-down { bottom: 14px; }
 .cl-hint-up { top: 14px; }
+
+/* 스크롤 가장자리: 내용 자체의 투명도를 가장자리로 갈수록 낮춰 뚝 끊기지 않고 사라지게 한다. */
+.scroll-area { --ft: 0px; --fb: 0px; }
+.scroll-area:has(.has-top-overflow) { --ft: 27px; }
+.scroll-area:has(.has-bottom-overflow) { --fb: 27px; }
+.scroll-body { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
+.settings-content { --ft: 0px; --fb: 0px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
+.settings-content.has-top-overflow { --ft: 27px; }
+.settings-content.has-bottom-overflow { --fb: 27px; }
+.cl-scroll-wrap.cl-top-overflow .cl-scroll { --ft: 27px; }
+.cl-scroll-wrap.cl-bottom-overflow .cl-scroll { --fb: 27px; }
+.cl-scroll { --hb: var(--cl-head-bottom, 0px); --ft: 0px; --fb: 0px; -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); }
