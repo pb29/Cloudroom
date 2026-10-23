@@ -1042,13 +1042,19 @@ async function applySavedPending() {
     const text = String(message.text || "");
     if (!text || !item.code) continue;
     const cached = chatCache[item.code] || (chatCache[item.code] = { log: [], leftAt: Date.now() });
-    cached.log.push({ slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text, time: Number(message.time) || Date.now() });
+    const time = Number(message.time) || Date.now();
+    // 파일은 화면이 저장을 마칠 때까지 남아 있어 같은 채팅을 다시 받을 수 있으므로 이미 있는 채팅은 건너뛴다.
+    if (cached.log.some(entry => entry.time === time && entry.cid === message.cid && entry.text === text)) continue;
+    cached.log.push({ slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text, time });
     if (cached.log.length > CHAT_LOG_MAX) cached.log.splice(0, cached.log.length - CHAT_LOG_MAX);
     changed = true;
   }
   if (changed) storeChatCache();
+  if (saved?.chats?.length || saved?.ticket) diagnosticLog(`pending: applied chats=${saved?.chats?.length || 0} new=${changed} ticket=${!!saved?.ticket}`);
   let ticket; try { ticket = saved?.ticket ? JSON.parse(saved.ticket.text) : null; } catch { ticket = null; }
   if (ticket && typeof ticket.ticket === "string" && ticket.code) { settings.roomTicket = { code: ticket.code, token: ticket.ticket }; await persist(); }
+  // 저장소에 반영될 시간을 준 뒤 파일을 지운다. 그 전에 앱이 꺼지면 다음에 켤 때 다시 반영한다.
+  if (changed || ticket) setTimeout(() => { void invoke("ack_saved_pending").catch(() => {}); }, 15000);
 }
 
 function pruneChatCache() {

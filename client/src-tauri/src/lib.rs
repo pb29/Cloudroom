@@ -86,7 +86,7 @@ fn save_pending_message(text: &str) {
     let Some(path) = pending_saved_path() else { return };
     let mut saved: PendingSaved = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
     let code = if kind == "ticket" { value.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned() } else { CURRENT_ROOM.lock().map(|room| room.clone()).unwrap_or_default() };
-    if code.is_empty() { return; }
+    if code.is_empty() { diagnostic_log(format!("pending: {kind} not saved (no room code)")); return; }
     let item = PendingSavedMessage { code, text: text.to_owned() };
     if kind == "ticket" {
         saved.ticket = Some(item);
@@ -96,18 +96,37 @@ fn save_pending_message(text: &str) {
         saved.chats.drain(..excess);
     }
     if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
-    if let Ok(raw) = serde_json::to_string(&saved) { let _ = fs::write(&path, raw); }
+    match serde_json::to_string(&saved).map(|raw| fs::write(&path, raw)) {
+        Ok(Ok(())) => diagnostic_log(format!("pending: saved {kind} room={} (chats={}, ticket={})", saved.chats.last().map(|c| c.code.as_str()).unwrap_or("-"), saved.chats.len(), saved.ticket.is_some())),
+        Ok(Err(error)) => diagnostic_log(format!("pending: write failed: {error}")),
+        Err(error) => diagnostic_log(format!("pending: serialize failed: {error}")),
+    }
 }
 
 fn clear_saved_pending() {
     if let Some(path) = pending_saved_path() { let _ = fs::remove_file(path); }
 }
 
+// 화면이 받아 간 파일 내용. 화면이 저장을 마친 뒤 그대로인 경우에만 지운다.
+static TAKEN_PENDING_RAW: Mutex<String> = Mutex::new(String::new());
+
+// 파일은 지우지 않는다. 화면이 채팅 기록을 안전하게 저장했다고 알려 올 때(ack_saved_pending) 지운다.
+// 그 전에 앱이 꺼져도 다음에 켤 때 다시 받는다.
 #[tauri::command]
 fn take_pending_messages() -> PendingSaved {
-    let saved = pending_saved_path().and_then(|path| fs::read_to_string(path).ok()).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-    clear_saved_pending();
+    let raw = pending_saved_path().and_then(|path| fs::read_to_string(path).ok()).unwrap_or_default();
+    if let Ok(mut taken) = TAKEN_PENDING_RAW.lock() { *taken = raw.clone(); }
+    let saved: PendingSaved = serde_json::from_str(&raw).unwrap_or_default();
+    diagnostic_log(format!("pending: take chats={} ticket={} (file {} bytes)", saved.chats.len(), saved.ticket.is_some(), raw.len()));
     saved
+}
+
+#[tauri::command]
+fn ack_saved_pending() {
+    let Some(path) = pending_saved_path() else { return };
+    let Ok(taken) = TAKEN_PENDING_RAW.lock() else { return };
+    if taken.is_empty() { return; }
+    if fs::read_to_string(&path).ok().as_deref() == Some(taken.as_str()) { let _ = fs::remove_file(path); }
 }
 
 fn deliver_session_message(app: &tauri::AppHandle, payload: serde_json::Value, deferrable: bool) {
@@ -120,14 +139,12 @@ fn deliver_session_message(app: &tauri::AppHandle, payload: serde_json::Value, d
         pending.push(payload);
         return;
     }
-    if !pending.is_empty() { clear_saved_pending(); }
     for old in pending.drain(..) { let _ = app.emit("session-message", old); }
     let _ = app.emit("session-message", payload);
 }
 
 pub(crate) fn flush_pending_messages<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Ok(mut pending) = PENDING_MESSAGES.lock() {
-        if !pending.is_empty() { clear_saved_pending(); }
         for old in pending.drain(..) { let _ = app.emit("session-message", old); }
     }
     flush_unreachable(app);
@@ -150,7 +167,6 @@ fn flush_unreachable<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
 fn clear_pending_messages() {
     if let Ok(mut pending) = PENDING_MESSAGES.lock() { pending.clear(); }
-    clear_saved_pending();
 }
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -772,6 +788,8 @@ async fn connect_session(
     })
     .await
     .map_err(|_| "websocket_join_timeout".to_owned())??;
+    // 입장 응답(joined)은 여기서 먼저 읽히므로 읽기 루프를 거치지 않는다. 숨겨진 동안 받은 채팅을 저장할 때 쓸 구름 코드를 여기서 기억한다.
+    for text in &initial_messages { remember_room(text); }
     {
         let mut guard = session.writer.lock().await;
         if session.generation.load(Ordering::Relaxed) != generation {
@@ -884,6 +902,7 @@ async fn disconnect_session(session: State<'_, SessionState>, leave: Option<bool
     session.generation.fetch_add(1, Ordering::Relaxed);
     if let Some(mut writer) = guard.take() {
         if leave.unwrap_or(false) {
+            clear_saved_pending();
             let _ = writer.send(Message::Text("{\"t\":\"leave\"}".into())).await;
         }
         writer.send(Message::Close(None)).await.map_err(|e| format!("websocket_send: {e}"))?;
@@ -1533,7 +1552,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, take_pending_messages, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, take_pending_messages, ack_saved_pending, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());
