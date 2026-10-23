@@ -745,7 +745,8 @@ function setUserVolume(member, value) {
 }
 
 // 먼저 들어온 사람부터(1열 1번, 2열 1번, 1열 2번 ...) 보여준다. 슬롯은 재사용되므로 입장 순서(order)로 정렬한다.
-function orderedMembers() { return [...sessionMembers].sort((a, b) => (a.order ?? a.slot) - (b.order ?? b.slot)); }
+// 오프라인 사용자는 목록의 맨 아래로 보낸다.
+function orderedMembers() { return [...sessionMembers].sort((a, b) => !!a.offline - !!b.offline || (a.order ?? a.slot) - (b.order ?? b.slot)); }
 
 function memberTip(member) {
   const parts = [];
