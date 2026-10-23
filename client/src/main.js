@@ -754,8 +754,27 @@ function memberTip(member) {
   return parts.length ? `<span class="tip">${parts.join(" · ")}</span>` : "";
 }
 
+const MEMBER_ROWS_CAP = 8;
+let shownMembers = new Set();
+// 멤버 목록의 세로 위치를 정하는 줄 수. 줄이 적으면 가운데에 모이고, 8줄부터는 위치가 고정된다.
+function memberRows() { return Math.max(1, Math.min(MEMBER_ROWS_CAP, roomChat ? sessionMembers.length : Math.ceil(sessionMembers.length / 2))); }
+function setMembersHtml(el) {
+  const before = new Map([...el.querySelectorAll(".member")].map(row => [row.dataset.slot, row.offsetTop]));
+  el.innerHTML = membersMarkup();
+  // 순서가 바뀐 줄은 이전 위치에서 새 위치로 부드럽게 움직인다.
+  if (typeof Element.prototype.animate === "function") {
+    for (const row of el.querySelectorAll(".member:not(.entering)")) {
+      const delta = before.has(row.dataset.slot) ? before.get(row.dataset.slot) - row.offsetTop : 0;
+      if (delta) row.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }], { duration: 300, easing: "ease" });
+    }
+  }
+  el.style.setProperty("--rows", memberRows());
+}
 function membersMarkup() {
-  return orderedMembers().map(member => `<div class="member${member.offline ? " offline" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
+  const ordered = orderedMembers();
+  const entering = new Set(shownMembers.size ? ordered.filter(member => !shownMembers.has(memberMuteKey(member))) : []);
+  shownMembers = new Set(ordered.map(memberMuteKey));
+  return ordered.map(member => `<div class="member${member.offline ? " offline" : ""}${entering.has(member) ? " entering" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
 }
 
 const leaveArrowSvg = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`;
@@ -852,7 +871,7 @@ function chatPanelMarkup() {
 // 채팅이 꺼져 있으면 1열·2열이 하나의 스크롤 영역이고, 켜지면 1열(멤버)과 2열(채팅)이 각각 스크롤된다.
 function sessionMarkup() {
   return `${sessionCloudSvg}
-    <div class="scroll-area members-area${roomChat ? " single" : ""}" id="members-area"><div class="scroll-body"><div class="members">${membersMarkup()}</div></div>${edgeFadesMarkup()}</div>
+    <div class="scroll-area members-area${roomChat ? " single" : ""}" id="members-area"><div class="scroll-body"><div class="members" style="--rows:${memberRows()}">${membersMarkup()}</div></div>${edgeFadesMarkup()}</div>
     ${roomChat ? chatPanelMarkup() : ""}`;
 }
 
@@ -1273,7 +1292,7 @@ function updateSessionView() {
   const chatToggle = document.querySelector("#chat-toggle");
   if (!membersEl || !toggle || !chatToggle) return false;
   if (!!document.querySelector("#chat-panel") !== roomChat) return false; // 레이아웃이 바뀌면 전체를 다시 그린다.
-  membersEl.innerHTML = membersMarkup();
+  setMembersHtml(membersEl);
   syncSessionOptions();
   updateEdgeFades(document.querySelector("#members-area"));
   return true;
@@ -1586,7 +1605,7 @@ function refreshMembers() {
   const mine = sessionMembers.find(member => member.slot === mySlot);
   if (mine) mine.emoji = effectiveEmoji();
   const membersEl = document.querySelector(".members");
-  if (membersEl) { membersEl.innerHTML = membersMarkup(); updateEdgeFades(document.querySelector("#members-area")); }
+  if (membersEl) { setMembersHtml(membersEl); updateEdgeFades(document.querySelector("#members-area")); }
 }
 
 // 자리비움 판단(마지막 입력 시각과 시간 경과)은 입력을 감지하는 Rust가 하고, 상태가 바뀔 때만 여기로 알려 준다.
@@ -2265,7 +2284,7 @@ function handleSessionClosed(reason) {
     reconnecting = true; showOffline(); return;
   }
   sessionVolumes.clear();
-  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
+  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
   syncSoundState();
   if (view === "session") { view = "home"; render(); }
   if (wasJoined) showToast("서버 연결이 종료되었습니다.");
@@ -2290,7 +2309,7 @@ function leaveSession(keepSeat = false) {
   syncSoundState();
   const leave = sessionJoined;
   sessionDisconnect = sessionDisconnect.then(() => invoke("disconnect_session", { leave })).catch(error => diagnosticLog(`session disconnect failed: ${String(error)}`));
-  sessionConnected = false; sessionJoined = false; sessionMembers = []; mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
+  sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
   syncSoundState();
 }
 

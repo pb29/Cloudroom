@@ -97,7 +97,10 @@ button { border: 0; cursor: pointer; }
 .session-cloud-shadow { position: absolute; background: var(--cloud-mid); box-shadow: 0 6px 18px rgba(47,111,153,.14); }
 .session-cloud-shadow.round { border-radius: 50%; }
 .session-cloud { position: absolute; inset: 0; width: 951px; height: 692px; pointer-events: none; }
-.members { display: grid; grid-template-columns: repeat(2, 274px); column-gap: 24px; grid-auto-rows: 49px; padding: 39px 0; }
+/* 멤버가 적을 때는 세로 가운데에 모이고, 8줄부터는 위치를 고정한 채 아래로 늘어난다. (--rows는 min(줄 수, 8)) */
+.members { display: grid; grid-template-columns: repeat(2, 274px); column-gap: 24px; grid-auto-rows: 49px; padding: calc((463px - var(--rows, 1) * 49px) / 2) 0 36px; transition: padding-top .3s ease; }
+.member.entering { animation: member-enter .3s ease both; }
+@keyframes member-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .member { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 47px; margin: 1px 0; padding: 0 12px 0 6px; border-radius: 14px; cursor: pointer; transition: background .12s ease; }
 .member:hover { background: var(--hl-tint); }
 .emoji-ring { position: relative; flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; }
@@ -314,7 +317,7 @@ button { border: 0; cursor: pointer; }
 .scroll-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .edge-fades { position: absolute; z-index: 2; inset: 0; overflow: hidden; pointer-events: none; }
 .edge-fades i { display: none; }
-.members-area { left: 190px; top: calc(120px + var(--session-cloud-dy)); width: 572px; height: 417px; }
+.members-area { left: 190px; top: calc(74px + var(--session-cloud-dy)); width: 572px; height: 463px; }
 .members-area.single { width: 274px; }
 .members-area.single .members { grid-template-columns: 274px; }
 
