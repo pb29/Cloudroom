@@ -94,7 +94,7 @@ function defaultSoundPack(category) {
 }
 // 설정을 바꾸지 않았을 때의 기본값. (토글은 따로 적어두지 않은 항목은 모두 꺼짐)
 const defaultSoundSettings = () => ({
-  volume: 50, keyboardVolume: 50, mouseVolume: 80, tabletVolume: 80,
+  volume: 30, keyboardVolume: 100, mouseVolume: 80, tabletVolume: 80,
   speakerDevice: null, speakerDeviceName: null,
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
   listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
