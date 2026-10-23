@@ -101,7 +101,7 @@ button { border: 0; cursor: pointer; }
 .member { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 47px; margin: 1px 0; padding: 0 12px 0 6px; border-radius: 14px; cursor: pointer; transition: background .12s ease; }
 .member:hover { background: var(--hl-tint); }
 .emoji-ring { position: relative; flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; }
-.emoji-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hl); opacity: 0; transform: scale(.82); transition: opacity .1s ease, transform .1s ease; }
+.emoji-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hl); opacity: 0; transform: scale(.82); will-change: transform, opacity; transition: opacity .1s ease, transform .1s ease; }
 .emoji-ring .emoji { position: relative; width: 36px; height: 36px; }
 .emoji-ring.on::before { opacity: 1; transform: none; }
 .member-name { min-width: 0; overflow: hidden; color: var(--hl-text); font-size: 21px; font-weight: 700; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
@@ -496,10 +496,12 @@ button { border: 0; cursor: pointer; }
 .scroll-area { --ft: 0px; --fb: 0px; }
 .scroll-area:has(.has-top-overflow) { --ft: 27px; }
 .scroll-area:has(.has-bottom-overflow) { --fb: 27px; }
-.scroll-body { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
-.settings-content { --ft: 0px; --fb: 0px; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
+.scroll-area:has(.has-top-overflow, .has-bottom-overflow) .scroll-body { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
+.settings-content { --ft: 0px; --fb: 0px; }
+.settings-content:is(.has-top-overflow, .has-bottom-overflow) { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
 .settings-content.has-top-overflow { --ft: 27px; }
 .settings-content.has-bottom-overflow { --fb: 27px; }
 .cl-scroll-wrap.cl-top-overflow .cl-scroll { --ft: 27px; }
 .cl-scroll-wrap.cl-bottom-overflow .cl-scroll { --fb: 27px; }
-.cl-scroll { --hb: var(--cl-head-bottom, 0px); --ft: 0px; --fb: 0px; -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); }
+.cl-scroll { --hb: var(--cl-head-bottom, 0px); --ft: 0px; --fb: 0px; }
+.cl-scroll-wrap:is(.cl-top-overflow, .cl-bottom-overflow) .cl-scroll { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); }
