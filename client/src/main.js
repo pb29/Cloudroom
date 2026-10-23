@@ -12,14 +12,16 @@ const H = 692;
 // 이모지는 폴더로 용도를 나눈다.
 //  - emoji_system : 시스템이 쓰는 이모지(음소거 1f507, 자리비움 1f634 등). 프로필 피커에 나오지 않는다.
 //  - emoji_profile: 프로필 이모지 피커에 나오는 이모지 전체.
+//  - emoji_profile_custom: 이모지 ID가 아닌 직접 만든 이모지. 프로필에 쓰이고 피커의 맨 아래에 나온다.
 const emojiIdMap = urls => new Map(Object.entries(urls).map(([path, url]) => [path.split("/").pop().replace(/\.(png|svg)$/i, ""), url]));
 const emojiSystem = emojiIdMap(import.meta.glob("../assets/emoji_system/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
 const emojiProfile = emojiIdMap(import.meta.glob("../assets/emoji_profile/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
+const emojiCustom = emojiIdMap(import.meta.glob("../assets/emoji_profile_custom/*.{png,svg}", { eager: true, query: "?url", import: "default" }));
 const changelogFiles = import.meta.glob("../changelog.{yaml,yml}", { eager: true, query: "?raw", import: "default" });
 const DEFAULT_EMOJI = "1f4a7";
 const MUTED_EMOJI = "1f507"; // 내 클라이언트에서 음소거한 사용자에게만 보이는 이모지
-const emojiIds = [...emojiProfile.keys()].sort(); // 프로필 이모지 피커
-function emojiSrc(id) { return emojiSystem.get(id) || emojiProfile.get(id) || emojiProfile.get(DEFAULT_EMOJI) || ""; }
+const emojiIds = [...[...emojiProfile.keys()].sort(), ...[...emojiCustom.keys()].filter(id => !emojiProfile.has(id)).sort()]; // 프로필 이모지 피커(직접 만든 이모지는 맨 아래)
+function emojiSrc(id) { return emojiSystem.get(id) || emojiProfile.get(id) || emojiCustom.get(id) || emojiProfile.get(DEFAULT_EMOJI) || ""; }
 function emojiImg(id) { return `<img class="emoji" src="${emojiSrc(id)}" alt="" draggable="false">`; }
 const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager: true, query: "?url", import: "default" });
 const soundPackManifests = import.meta.glob("../resources/sounds/**/pack.json", { eager: true, import: "default" });
@@ -929,7 +931,8 @@ function refreshChatList() {
 async function emojiPng(id) {
   try {
     // 크기 속성이 없는 SVG는 캔버스에 그려지지 않을 수 있어 크기를 넣은 사본으로 불러온다.
-    const svg = (await (await fetch(emojiSrc(id))).text()).replace("<svg ", '<svg width="128" height="128" ');
+    // 직접 만든 이모지처럼 크기 속성이 이미 있는 SVG도 있으므로 기존 값은 지우고 정사각형 크기로 맞춘다(그림은 비율을 유지한다).
+    const svg = (await (await fetch(emojiSrc(id))).text()).replace(/<svg\b[^>]*>/, tag => tag.replace(/\s(?:width|height)=("[^"]*"|'[^']*')/g, "").replace("<svg", '<svg width="128" height="128"'));
     const image = new Image();
     image.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     await image.decode();

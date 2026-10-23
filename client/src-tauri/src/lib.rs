@@ -1246,6 +1246,14 @@ fn start_minimized<R: tauri::Runtime>(app: &tauri::AppHandle<R>, to_tray: bool) 
 #[tauri::command]
 fn flash_taskbar(app: tauri::AppHandle, on: bool) {
     if let Some(window) = app.get_webview_window("main") {
+        // Windows: 창 제목 표시줄은 건드리지 않고 작업표시줄 버튼만 점멸한다(창이 앞으로 오면 멈춘다).
+        #[cfg(windows)]
+        if let Ok(hwnd) = window.hwnd() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{FlashWindowEx, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY};
+            let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: hwnd.0 as _, dwFlags: if on { FLASHW_TRAY | FLASHW_TIMERNOFG } else { FLASHW_STOP }, uCount: u32::MAX, dwTimeout: 0 };
+            unsafe { FlashWindowEx(&info) };
+            return;
+        }
         let kind = if on { Some(tauri::UserAttentionType::Critical) } else { None };
         let _ = window.request_user_attention(kind);
     }
