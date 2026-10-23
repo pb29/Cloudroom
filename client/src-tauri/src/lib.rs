@@ -68,7 +68,7 @@ const PENDING_SAVED_CHAT_MAX: usize = 300;
 static CURRENT_ROOM: Mutex<String> = Mutex::new(String::new());
 
 fn pending_saved_path() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("pending-messages.json"))
+    cache_dir().map(|dir| dir.join("pending-messages.json"))
 }
 
 fn remember_room(text: &str) {
@@ -638,10 +638,50 @@ fn get_diagnostic_log_path() -> Result<String, String> {
     diagnostic_log_path().map(|path| path.to_string_lossy().into_owned())
 }
 
+// 구름에 있는 동안 저절로 바뀌는 값(재입장 키, 입장권, 복귀 정보)은 settings.json이 아니라 session.json에 둔다.
+// 사용자가 바꾸는 설정 파일이 자주 다시 쓰이지 않게 하려는 것이다. 화면(JS)에서는 하나의 설정으로 보인다.
+const SESSION_KEYS: [&str; 5] = ["resumeCode", "resumeKey", "roomTicket", "leftAt", "seatReturns"];
+
+fn session_path() -> Result<PathBuf, String> {
+    settings_path().map(|path| path.with_file_name("session.json"))
+}
+
+// 설정과 세션 값을 하나로 합친다. session.json이 있으면 그 값이 우선하고, 없으면(예전 버전) settings.json에 있던 값을 그대로 쓴다.
+fn merge_session(settings: serde_json::Value, session: Option<serde_json::Value>) -> serde_json::Value {
+    let mut merged = settings;
+    if let (Some(target), Some(serde_json::Value::Object(session))) = (merged.as_object_mut(), session) {
+        for key in SESSION_KEYS {
+            if let Some(value) = session.get(key) { target.insert(key.to_owned(), value.clone()); }
+        }
+    }
+    merged
+}
+
+// 저장할 설정을 settings.json에 쓸 것과 session.json에 쓸 것으로 나눈다.
+fn split_session(all: serde_json::Value) -> (serde_json::Value, serde_json::Value) {
+    let mut settings = all;
+    let mut session = serde_json::Map::new();
+    if let Some(object) = settings.as_object_mut() {
+        for key in SESSION_KEYS {
+            if let Some(value) = object.remove(key) { session.insert(key.to_owned(), value); }
+        }
+    }
+    (settings, serde_json::Value::Object(session))
+}
+
+// 내용이 같으면 다시 쓰지 않는다. 쓸 때는 임시 파일에 쓴 뒤 바꿔치기해서 도중에 꺼져도 파일이 깨지지 않게 한다.
+fn write_if_changed(path: &std::path::Path, text: &str) -> Result<(), String> {
+    if fs::read_to_string(path).map(|current| current == text).unwrap_or(false) { return Ok(()); }
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text).map_err(|e| e.to_string())?;
+    fs::rename(&temp, path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn load_settings() -> Preferences {
-    settings_path().ok().and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+    let read = |path: Result<PathBuf, String>| path.ok().and_then(|path| fs::read_to_string(path).ok()).and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+    let Some(settings) = read(settings_path()) else { return Preferences::default() };
+    serde_json::from_value(merge_session(settings, read(session_path()))).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -649,8 +689,9 @@ fn save_settings(settings: Preferences) -> Result<(), String> {
     let path = settings_path()?;
     let parent = path.parent().ok_or_else(|| "설정 폴더 경로가 올바르지 않습니다.".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    let (settings_value, session_value) = split_session(serde_json::to_value(&settings).map_err(|e| e.to_string())?);
+    write_if_changed(&path, &serde_json::to_string_pretty(&settings_value).map_err(|e| e.to_string())?)?;
+    write_if_changed(&session_path()?, &serde_json::to_string_pretty(&session_value).map_err(|e| e.to_string())?)
 }
 
 #[tauri::command]
@@ -1084,8 +1125,41 @@ fn set_minimize_to_tray(app: tauri::AppHandle, enabled: bool) {
 
 // 채팅 알림 아이콘(이모지 PNG)은 화면(JS)이 한 번 만들어 저장해 두고, Rust는 이모지 ID로 그 파일을 찾아 쓴다.
 // 그래서 WebView가 잠들어 있어도 알림에 보낸 사람의 아바타를 붙일 수 있다.
+// 다시 만들 수 있는 파일(알림 아이콘)은 앱 폴더 바로 아래가 아니라 cache 폴더에 둔다. 지워도 앱이 다시 만든다.
+fn cache_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("cache"))
+}
+
+// 예전 버전이 앱 폴더 바로 아래에 만들던 알림 아이콘을 지우고, 채팅 임시 파일은 cache로 옮긴다.
+fn remove_legacy_cache_files() {
+    let Some(dir) = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")) else { return };
+    // 알림 아이콘은 다시 만들지 않도록 새 위치(cache\emoji_profile)로 옮긴다. 새 위치에 이미 있으면 예전 것을 지운다.
+    if let Some(target) = chat_icon_dir() {
+        for old in [dir.join("chat-icons"), dir.join("cache").join("chat-icons")] {
+            if !old.is_dir() { continue; }
+            if !target.exists() {
+                if let Some(parent) = target.parent() { let _ = std::fs::create_dir_all(parent); }
+                if std::fs::rename(&old, &target).is_ok() { continue; }
+            }
+            let _ = std::fs::remove_dir_all(&old);
+        }
+    }
+    let _ = std::fs::remove_file(dir.join("toast-icon.png"));
+    // 숨겨진 동안 받은 채팅 파일은 지우지 않고 cache 폴더로 옮긴다. (새 위치에 이미 있으면 새 것을 둔다)
+    let legacy = dir.join("pending-messages.json");
+    if legacy.is_file() {
+        match pending_saved_path() {
+            Some(target) if !target.exists() => {
+                if let Some(parent) = target.parent() { let _ = std::fs::create_dir_all(parent); }
+                if std::fs::rename(&legacy, &target).is_err() { let _ = std::fs::remove_file(&legacy); }
+            }
+            _ => { let _ = std::fs::remove_file(&legacy); }
+        }
+    }
+}
+
 fn chat_icon_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("chat-icons"))
+    cache_dir().map(|dir| dir.join("emoji_profile"))
 }
 
 fn chat_icon_valid(id: &str) -> bool {
@@ -1163,9 +1237,10 @@ fn register_toast_app_id() {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let Some(dir) = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")) else { return };
+    let Some(dir) = cache_dir() else { return };
     let icon = dir.join("toast-icon.png");
-    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&icon, TRAY_ICON_PNG).is_err() {
+    let up_to_date = std::fs::read(&icon).map(|bytes| bytes == TRAY_ICON_PNG).unwrap_or(false);
+    if !up_to_date && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&icon, TRAY_ICON_PNG).is_err()) {
         return;
     }
     let key = wide(std::ffi::OsStr::new(&format!(r"Software\Classes\AppUserModelId\{TOAST_APP_ID}")));
@@ -1532,6 +1607,7 @@ pub fn run() {
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
     migrate_settings_location();
+    remove_legacy_cache_files();
 
     updater::startup_housekeeping();
     let startup_settings = load_settings();
@@ -1708,5 +1784,32 @@ mod deferral_tests {
         }
         assert!(!deferrable_message("not json"));
         assert!(!deferrable_message("{}"));
+    }
+}
+
+#[cfg(test)]
+mod session_split_tests {
+    use super::*;
+
+    #[test]
+    fn session_values_move_to_their_own_file_and_merge_back() {
+        let mut all = serde_json::to_value(Preferences::default()).unwrap();
+        all["resumeCode"] = "ABCDEF".into();
+        all["resumeKey"] = "key".into();
+        all["roomTicket"] = serde_json::json!({ "code": "ABCDEF", "token": "t" });
+        all["volume"] = 33.into();
+        let (settings, session) = split_session(all.clone());
+        for key in SESSION_KEYS { assert!(settings.get(key).is_none() && session.get(key).is_some(), "{key}"); }
+        assert_eq!(settings["volume"], 33);
+        assert_eq!(merge_session(settings, Some(session)), all);
+    }
+
+    #[test]
+    fn old_settings_file_keeps_its_session_values_until_a_session_file_exists() {
+        let mut old = serde_json::to_value(Preferences::default()).unwrap();
+        old["resumeKey"] = "old-key".into();
+        assert_eq!(merge_session(old.clone(), None)["resumeKey"], "old-key");
+        let session = serde_json::json!({ "resumeKey": "new-key" });
+        assert_eq!(merge_session(old, Some(session))["resumeKey"], "new-key");
     }
 }

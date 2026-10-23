@@ -18,6 +18,8 @@ test("explicit leave and connection loss use the server's different grace period
   const settings = preferences();
   rememberSeat(settings, "ABCDEF", "left", true, true, 1000);
   rememberSeat(settings, "GHJKLM", "offline", true, false, 1000);
+  assert.equal(findReturnSeat(settings, "ABCDEF", 1000 + LEFT_GRACE_MS - 1).key, "left");
+  assert.equal(findReturnSeat(settings, "GHJKLM", 1000 + OFFLINE_GRACE_MS - 1).key, "offline");
   assert.equal(findReturnSeat(settings, "ABCDEF", 1000 + LEFT_GRACE_MS), undefined);
   assert.equal(findReturnSeat(settings, "GHJKLM", 1000 + LEFT_GRACE_MS).key, "offline");
   assert.equal(findReturnSeat(settings, "GHJKLM", 1000 + OFFLINE_GRACE_MS), undefined);

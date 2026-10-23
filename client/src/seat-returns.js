@@ -1,5 +1,6 @@
-export const LEFT_GRACE_MS = 3 * 60 * 1000;
-export const OFFLINE_GRACE_MS = 10 * 60 * 1000;
+// 서버가 자리를 맡아 두는 시간(server/src/main.rs의 LEAVE_GRACE, OFFLINE_GRACE)과 같아야 한다.
+export const LEFT_GRACE_MS = 5 * 60 * 1000;
+export const OFFLINE_GRACE_MS = 15 * 60 * 1000;
 
 function scope(settings) {
   const address = settings.serverUrl.trim();

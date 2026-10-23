@@ -31,13 +31,15 @@ const CLIENT_EVENT_SIZE: usize = 2;
 const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
-const OFFLINE_GRACE: Duration = Duration::from_secs(600);
+// 자리를 맡아 두는 시간. 연결이 끊긴 경우(OFFLINE_GRACE)와 직접 나간 경우(LEAVE_GRACE)는 client/src/seat-returns.js와 같은 값이어야 한다.
+const OFFLINE_GRACE: Duration = Duration::from_secs(15 * 60);
 // 방 정보는 서버에 저장하지 않는다. 대신 접속 중인 멤버에게 서명한 입장권(JWT)을 주기적으로 보내고,
 // 서버가 다시 켜진 뒤 클라이언트가 그 입장권을 보내면 검증해서 방과 자리를 다시 만든다.
-const TICKET_LIFETIME: i64 = 900;
-const TICKET_REFRESH: Duration = Duration::from_secs(60);
+// 입장권은 발급한 때부터 이 시간 안에만 유효하다. 서버가 켜진 뒤부터 세지 않는다.
+const TICKET_LIFETIME: i64 = 30 * 60;
+const TICKET_REFRESH: Duration = Duration::from_secs(5 * 60);
 const CHAT_UNLOCK: i64 = 300; // 채팅을 켠 뒤 이 시간(초) 안에는 다시 끌 수 있다.
-const LEAVE_GRACE: Duration = Duration::from_secs(180);
+const LEAVE_GRACE: Duration = Duration::from_secs(5 * 60);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const PBKDF2_ITERATIONS: u32 = 120_000;
@@ -155,13 +157,46 @@ impl Room {
 }
 fn stat_key(member: &Member) -> String { member.uid.clone().unwrap_or_else(|| member.cid.clone()) }
 
-fn write_accounts(data_dir: &Path, data: &AccountData) -> Result<(), String> {
-    let path = data_dir.join("accounts.json");
-    let temp = data_dir.join("accounts.json.tmp");
-    let mut text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    text.push('\n');
+// 맵을 주어진 순서대로 JSON 객체로 쓴다. (BTreeMap은 키 순으로만 나온다)
+struct Ordered<'a, T>(Vec<(&'a String, &'a T)>);
+impl<T: Serialize> Serialize for Ordered<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 { map.serialize_entry(key, value)?; }
+        map.end()
+    }
+}
+#[derive(Serialize)]
+struct AccountsFile<'a> { accounts: Ordered<'a, Account> }
+#[derive(Serialize)]
+struct TokensFile<'a> { tokens: Ordered<'a, TokenRecord> }
+#[derive(Deserialize, Default)]
+struct TokensFileData { #[serde(default)] tokens: BTreeMap<String, TokenRecord> }
+
+// accounts.json은 만든 순서(created)대로, tokens.json은 사용자별 만료 순서대로 쓴다.
+fn render_accounts(data: &AccountData) -> Result<(String, String), String> {
+    let mut accounts: Vec<(&String, &Account)> = data.accounts.iter().collect();
+    accounts.sort_by(|a, b| a.1.created.cmp(&b.1.created).then_with(|| a.0.cmp(b.0)));
+    let mut tokens: Vec<(&String, &TokenRecord)> = data.tokens.iter().collect();
+    tokens.sort_by(|a, b| a.1.user.cmp(&b.1.user).then_with(|| a.1.expires.cmp(&b.1.expires)).then_with(|| a.0.cmp(b.0)));
+    let mut accounts_text = serde_json::to_string_pretty(&AccountsFile { accounts: Ordered(accounts) }).map_err(|e| e.to_string())?;
+    let mut tokens_text = serde_json::to_string_pretty(&TokensFile { tokens: Ordered(tokens) }).map_err(|e| e.to_string())?;
+    accounts_text.push('\n');
+    tokens_text.push('\n');
+    Ok((accounts_text, tokens_text))
+}
+
+fn write_file_atomic(data_dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    let temp = data_dir.join(format!("{name}.tmp"));
     std::fs::write(&temp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &path).map_err(|e| e.to_string())
+    std::fs::rename(&temp, data_dir.join(name)).map_err(|e| e.to_string())
+}
+
+fn write_accounts(data_dir: &Path, data: &AccountData) -> Result<(), String> {
+    let (accounts_text, tokens_text) = render_accounts(data)?;
+    write_file_atomic(data_dir, "accounts.json", &accounts_text)?;
+    write_file_atomic(data_dir, "tokens.json", &tokens_text)
 }
 
 impl AppState {
@@ -170,14 +205,10 @@ impl AppState {
             .unwrap_or_else(|| std::env::current_exe().unwrap_or_default().parent().unwrap_or(Path::new("." )).join("data"));
         let _ = std::fs::create_dir_all(data_dir.join("downloads"));
         let accounts_path = data_dir.join("accounts.json");
-        let mut needs_migration = false;
-        let accounts = match std::fs::read(&accounts_path) {
+        let tokens_path = data_dir.join("tokens.json");
+        let mut accounts = match std::fs::read(&accounts_path) {
             Ok(bytes) => match serde_json::from_slice::<AccountData>(&bytes) {
-                Ok(data) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    needs_migration = !text.trim().contains('\n') || text.contains("\"Accounts\"") || text.contains("\"Tokens\"");
-                    data
-                }
+                Ok(data) => data,
                 Err(_) => {
                     let backup = data_dir.join(format!("accounts.json.corrupt-{}", unix_now()));
                     let _ = std::fs::copy(&accounts_path, backup);
@@ -186,10 +217,21 @@ impl AppState {
             },
             Err(_) => AccountData::default(),
         };
-        if needs_migration {
-            match write_accounts(&data_dir, &accounts) {
-                Ok(()) => eprintln!("accounts.json rewritten (join order, lowercase handles)"),
-                Err(e) => eprintln!("accounts.json migration failed: {e}"),
+        // 예전에는 토큰도 accounts.json에 있었다. 그 토큰을 이어받고, tokens.json에 있는 것을 합친다.
+        if let Ok(bytes) = std::fs::read(&tokens_path) {
+            match serde_json::from_slice::<TokensFileData>(&bytes) {
+                Ok(file) => accounts.tokens.extend(file.tokens),
+                Err(_) => { let _ = std::fs::copy(&tokens_path, data_dir.join(format!("tokens.json.corrupt-{}", unix_now()))); }
+            }
+        }
+        // 파일이 정해진 모양(만든 순서, 토큰 분리)과 다르면 다시 쓴다.
+        if let Ok((accounts_text, tokens_text)) = render_accounts(&accounts) {
+            let same = |path: &Path, text: &str| std::fs::read_to_string(path).map(|current| current == text).unwrap_or(false);
+            if !same(&accounts_path, &accounts_text) || !same(&tokens_path, &tokens_text) {
+                match write_accounts(&data_dir, &accounts) {
+                    Ok(()) => eprintln!("accounts.json / tokens.json rewritten (created order, tokens split)"),
+                    Err(e) => eprintln!("accounts.json migration failed: {e}"),
+                }
             }
         }
         Self(Arc::new(Inner {
@@ -1101,5 +1143,35 @@ mod tests {
         init_keys();
         // 방 입장권(JWT)과 서명 방식이 겹치지 않는다.
         assert_eq!(verify_gid("a.b.c"), None);
+    }
+}
+
+#[cfg(test)]
+mod account_file_tests {
+    use super::*;
+
+    #[test]
+    fn accounts_are_ordered_by_created_and_tokens_live_in_their_own_file() {
+        let dir = std::env::temp_dir().join(format!("cloudroom-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"{
+  "accounts": {
+    "alice": { "hash": "h", "created": 300, "nickname": null },
+    "bob": { "hash": "h", "created": 100, "nickname": null },
+    "carol": { "hash": "h", "created": 200, "nickname": null }
+  },
+  "tokens": { "t1": { "user": "alice", "expires": 4102444800 } }
+}
+"#;
+        std::fs::write(dir.join("accounts.json"), legacy).unwrap();
+        std::env::set_var("CLOUDROOM_DATA", &dir);
+        let state = AppState::new();
+        let accounts = std::fs::read_to_string(dir.join("accounts.json")).unwrap();
+        let tokens = std::fs::read_to_string(dir.join("tokens.json")).unwrap();
+        assert!(!accounts.contains("tokens") && accounts.find("bob") < accounts.find("carol") && accounts.find("carol") < accounts.find("alice"));
+        assert!(tokens.contains("\"t1\"") && !tokens.contains("accounts"));
+        assert_eq!(state.0.accounts.lock().unwrap().tokens.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

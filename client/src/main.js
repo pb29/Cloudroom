@@ -2305,7 +2305,7 @@ function leaveSession(keepSeat = false) {
     rememberSeat(settings, roomCode, settings.resumeKey, roomPublic);
     void persist();
   }
-  // 정상적으로 나가면 서버가 3분 동안 자리를 오프라인으로 남겨 두므로, 그 안에 같은 코드로 들어오면 같은 자리로 돌아온다.
+  // 정상적으로 나가면 서버가 5분 동안 자리를 오프라인으로 남겨 두므로, 그 안에 같은 코드로 들어오면 같은 자리로 돌아온다.
   if (keepSeat && sessionJoined && settings.resumeCode && settings.resumeKey) { settings.leftAt = Date.now(); settings.roomTicket = null; void persist(); }
   else clearResume();
   if (reconnecting) clearOffline();
