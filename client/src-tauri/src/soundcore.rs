@@ -88,6 +88,12 @@ pub struct SoundState {
     /// 내가 고른 이모지(16진 코드). 자리비움일 때는 잠자는 이모지로 바꿔서 서버에 알린다.
     #[serde(default)]
     pub emoji: String,
+    /// 다른 참가자의 입력 소리를 모두 끈다.
+    #[serde(default)]
+    pub mute_others: bool,
+    /// 자리비움 상태일 때 모든 사운드를 음소거한다.
+    #[serde(default)]
+    pub mute_on_idle: bool,
 }
 
 fn default_idle_minutes() -> u32 { 30 }
@@ -401,6 +407,7 @@ fn play(app: &AppHandle, who: Who, kind: u8, velocity: u8) {
         let Ok(mut core) = CORE.lock() else { return };
         if core.rng == 0 { core.rng = seed(); }
         let (Some(catalog), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return };
+        if state.mute_on_idle && core.idle.sleeping { return; }
         let mut rng = Rng(core.rng);
         let picked = select(catalog, state, who, kind, &mut rng);
         let gain = gain_for(state, who, kind, velocity);
@@ -421,6 +428,7 @@ fn play_notification(app: &AppHandle, id: &str) {
     let (url, gain) = {
         let Ok(core) = CORE.lock() else { return };
         let (Some(catalog), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return };
+        if state.mute_on_idle && core.idle.sleeping { return; }
         if state.notification_sounds.get(id) == Some(&false) {
             return;
         }
@@ -452,9 +460,10 @@ fn worker() -> &'static mpsc::Sender<Job> {
                             let who = {
                                 let Ok(core) = CORE.lock() else { continue };
                                 let Some(state) = core.state.as_ref() else { continue };
+                                if state.mute_on_idle && core.idle.sleeping { continue; }
                                 let member = state.members.iter().find(|member| member.slot == slot as i64);
                                 if member.is_some_and(|member| member.volume <= 0.0) { continue; }
-                                if slot as i64 == state.my_slot { if state.listen_self { Who::Local } else { continue } } else { Who::Slot(slot as i64) }
+                                if slot as i64 == state.my_slot { if state.listen_self { Who::Local } else { continue } } else if state.mute_others { continue } else { Who::Slot(slot as i64) }
                             };
                             play(&app, who, kind, velocity);
                         }

@@ -97,7 +97,7 @@ const defaultSoundSettings = () => ({
   volume: 30, keyboardVolume: 100, mouseVolume: 80, tabletVolume: 80,
   speakerDevice: null, speakerDeviceName: null,
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-  listenSelf: false, othersUseMySounds: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
+  listenSelf: false, othersUseMySounds: false, muteOnIdle: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
 });
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
@@ -775,7 +775,25 @@ function membersMarkup() {
   const ordered = orderedMembers();
   const entering = new Set(shownMembers.size ? ordered.filter(member => !shownMembers.has(memberMuteKey(member))) : []);
   shownMembers = new Set(ordered.map(memberMuteKey));
-  return ordered.map(member => `<div class="member${member.offline ? " offline" : ""}${entering.has(member) ? " entering" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
+  return voiceBarMarkup() + ordered.map(member => `<div class="member${member.offline ? " offline" : ""}${entering.has(member) ? " entering" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
+}
+
+// 멤버 목록 위의 작은 버튼. 모든 유저 음소거(다른 참가자 소리 끄기).
+// 목록과 함께 다시 그려지므로 클릭은 .members에서 위임해 받는다.
+const speakerSvg = off => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/>${off ? '<path d="M16 9.5l5 5M21 9.5l-5 5"/>' : '<path d="M15.5 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>'}</svg>`;
+function voiceBarMarkup() {
+  const muteOthers = !!settings.muteOthers;
+  const tip = muteOthers ? "모든 유저 음소거 해제" : "모든 유저 음소거";
+  return `<div class="voice-bar" role="toolbar" aria-label="소리 제어">
+    <button type="button" class="voice-btn${muteOthers ? " off" : ""}" id="mute-others" aria-pressed="${muteOthers}" aria-label="${tip}">${speakerSvg(muteOthers)}<span class="tip">${tip}</span></button>
+  </div>`;
+}
+function toggleMuteOthers() {
+  settings.muteOthers = !settings.muteOthers;
+  void persist();
+  const bar = document.querySelector(".voice-bar");
+  if (bar) bar.outerHTML = voiceBarMarkup();
+  showToast(settings.muteOthers ? "다른 사람들의 소리를 껐어요." : "다른 사람들의 소리를 다시 들어요.");
 }
 
 const leaveArrowSvg = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`;
@@ -1510,7 +1528,8 @@ function settingsContent() {
     <h2 class="heading" style="top:167px">장치</h2>
     <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
-    ${SHOW_EFFECTS ? effectsMarkup(tabletShift) : ""}`;
+    <div class="toggle-row" style="top:${528 - tabletShift}px"><span>자리비움 상태 시 모든 사운드 음소거</span><input data-pref="muteOnIdle" type="checkbox" ${settings.muteOnIdle ? "checked" : ""}></div>
+    ${SHOW_EFFECTS ? effectsMarkup(tabletShift - 52) : ""}`;
 }
 
 function balanceLabel() {
@@ -1912,6 +1931,8 @@ function bindSession() {
   }));
   const membersEl = document.querySelector(".members");
   membersEl?.addEventListener("click", event => {
+    const voice = event.target.closest("#mute-others");
+    if (voice) { toggleMuteOthers(); return; }
     const member = event.target.closest(".member");
     if (member) requestProfile(Number(member.dataset.slot));
   });
@@ -2236,6 +2257,7 @@ function placementFor(slot) {
 }
 
 function playNotification(id, force) {
+  if (!force && settings.muteOnIdle && sleeping) return;
   const url = notificationUrl(id);
   if (!url) return;
   if (!force && settings.notificationSounds?.[id] === false) return;
@@ -2328,6 +2350,8 @@ function receiveSoundEvents(data, played = false) {
     flashSpeaking(bytes[i]);
     if (played) continue; // 소리는 Rust가 이미 재생했다.
     if (bytes[i] === mySlot && !settings.listenSelf) continue;
+    if (bytes[i] !== mySlot && settings.muteOthers) continue;
+    if (settings.muteOnIdle && sleeping) continue;
     playSound(bytes[i] === mySlot ? "local" : bytes[i], bytes[i + 1], bytes[i + 2]);
   }
 }
@@ -2337,6 +2361,7 @@ function soundKindName(kind) {
 }
 
 function playSound(slot, kind, velocity) {
+  if (settings.muteOnIdle && sleeping) return;
   let name = soundKindName(kind); if (!name) return;
   const local = slot === "local";
   const category = name === "alpha_fallback" || (kind >= 40 && kind <= 49) ? "Key" : kind < 16 ? "Mouse" : kind < 32 ? "Key" : "Pen";
@@ -2885,6 +2910,8 @@ function syncSoundState() {
       keyboardSound: settings.keyboardSound || "", mouseSound: settings.mouseSound || "", tabletSound: settings.tabletSound || "",
       joined: !!sessionJoined, idleMinutes: sleepAfterMs() / 60000, members,
       emoji: settings.emoji || DEFAULT_EMOJI,
+      muteOthers: !!settings.muteOthers,
+      muteOnIdle: !!settings.muteOnIdle,
       notificationSounds: settings.notificationSounds || {}, serverUrl: settings.serverUrl || "",
     };
     void invoke("set_sound_state", { state }).catch(() => {});

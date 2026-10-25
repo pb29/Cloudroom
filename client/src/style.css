@@ -108,6 +108,17 @@ button { border: 0; cursor: pointer; }
 .emoji-ring .emoji { position: relative; width: 36px; height: 36px; }
 .emoji-ring.on::before { opacity: 1; transform: none; }
 .member-name { min-width: 0; overflow: hidden; color: var(--hl-text); font-size: 21px; font-weight: 700; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
+/* 멤버 목록 위의 소리 버튼(모든 유저 음소거). 목록의 첫 줄 바로 위에 붙어 함께 오르내린다. */
+.members { position: relative; }
+.voice-bar { position: absolute; z-index: 2; left: 14px; top: calc((463px - var(--rows, 1) * 49px) / 2 - 34px); display: flex; gap: 6px; transition: top .3s ease; }
+.voice-btn { position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%; background: var(--surface); color: var(--hl-text); box-shadow: 0 1px 4px rgba(46,100,140,.14); cursor: pointer; transition: transform .14s ease, background .15s ease, color .15s ease; }
+.voice-btn:hover { transform: scale(1.08); color: var(--hl-text-dark); }
+.voice-btn:active { transform: scale(.94); }
+.voice-btn.off { background: var(--hl); color: var(--on-accent); }
+.voice-btn.off:hover { background: var(--hl-dark); color: var(--on-accent); }
+.voice-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.voice-btn .tip { left: 0; bottom: auto; top: calc(100% + 6px); background: var(--surface); color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); font-size: 15px; transform: translate(0, -4px); }
+.voice-btn:hover > .tip { transform: translate(0, 0); }
 .balance-control .person { width: 46px; height: 62px; }
 .balance-control .person i { left: 9px; top: 0; width: 28px; height: 28px; }
 .balance-control .person b { left: 0; bottom: 0; width: 46px; height: 37px; border-radius: 23px 23px 4px 4px; }

@@ -324,6 +324,10 @@ struct Preferences {
     chat_tray_notify: bool,
     chat_taskbar_flash: bool,
     start_with_system: bool,
+    // 다른 참가자 소리를 모두 끈다.
+    mute_others: bool,
+    // 자리비움 상태일 때 모든 사운드를 음소거한다.
+    mute_on_idle: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -357,6 +361,8 @@ impl Default for Preferences {
             seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(), room_ticket: None, gid: None,
             public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true, start_with_system: false,
+            mute_others: false,
+            mute_on_idle: false,
         }
     }
 }
