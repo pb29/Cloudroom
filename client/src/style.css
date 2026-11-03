@@ -337,11 +337,12 @@ button { border: 0; cursor: pointer; }
 /* 채팅 (2열 자리: 멤버 목록 오른쪽으로 넓게, 위아래로 길게) */
 .chat-panel { --input-h: 42px; --row: 0px; position: absolute; left: var(--c-left, calc(190px + 219px / var(--k, 1))); top: var(--c-top, calc(81px + var(--session-cloud-dy))); width: var(--c-iw, calc(635px * var(--k, 1) - 219px)); height: var(--c-ih, calc(456px * var(--k, 1))); transform: scale(calc(1 / var(--k, 1))); transform-origin: 0 0; }
 .chat-area { left: 0; top: 0; width: 100%; height: calc(100% - 10px - var(--input-h) - var(--row)); }
-/* 예시 상자는 가장 크게(채팅 메시지 크기 150%, 두 줄) 보일 때의 높이로 고정하고, 안의 글자 크기만 바뀐다. 슬라이더 위치가 움직이지 않게 하려는 것이다. */
-.chat-sample { position: absolute; left: 8px; width: 336px; height: calc(150px / var(--k, 1)); overflow: hidden; border-radius: 14px; background: color-mix(in srgb, var(--hl) 10%, transparent); pointer-events: none; user-select: none; }
+/* 예시 상자는 가장 크게(채팅 메시지 크기 150%, 한 줄) 보일 때의 크기로 고정하고, 안의 글자 크기만 바뀐다. 슬라이더 위치가 움직이지 않게 하려는 것이다. 화면 픽셀 기준이라 창 배율로 나눈다. */
+.chat-sample { position: absolute; left: 8px; width: calc(420px / var(--k, 1)); height: calc(116px / var(--k, 1)); overflow: hidden; border-radius: 14px; background: color-mix(in srgb, var(--hl) 10%, transparent); pointer-events: none; user-select: none; }
 /* 설정 화면은 창에 맞춰 확대되지만 실제 채팅은 확대되지 않으므로, 예시도 --k만큼 되돌려 실제 채팅과 같은 크기로 보여 준다. */
 .chat-sample-zoom { zoom: calc(1 / var(--k, 1)); }
 .chat-sample .chat-list { padding: 14px 18px; }
+.chat-sample .chat-text { white-space: nowrap; }
 /* 예시 아래에 크기 슬라이더를 이어 붙인다. 예시 높이는 창 크기에 따라 달라지므로 위에서부터 차례로 쌓는다. */
 .chat-size-block { position: absolute; left: 0; width: 100%; }
 .chat-size-block .chat-sample { position: relative; left: 8px; }
