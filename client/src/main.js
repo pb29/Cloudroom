@@ -81,6 +81,9 @@ function discoverNotifications() {
 
 const notificationSounds = discoverNotifications();
 const notificationUrl = id => notificationSounds.find(item => item.id === id)?.url || null;
+// System 폴더의 소리(음소거/음소거 해제 안내음). 알림음 목록과 설정에는 나오지 않는다.
+const SYSTEM_FOLDER = "System";
+const systemSoundUrl = id => Object.entries(soundAssetUrls).find(([path]) => new RegExp(`/sounds/${SYSTEM_FOLDER}/${id}\\.wav$`, "i").test(path.replaceAll("\\", "/")))?.[1] || null;
 function soundPackHasAudio(category, id) {
   const pack = (soundPacks[category] || []).find(candidate => candidate.id === id);
   if (!pack) return false;
@@ -197,6 +200,7 @@ let roomHost = -1;
 const seatBySlot = new Map();
 const SEAT_X = [-1, -1 / 3, 1 / 3, 1];
 let optionsOpen = false;
+let mutePopupOpen = false; // 음소거 버튼의 음량 슬라이더 팝업이 열려 있는지
 let leaveDialogOpen = false;
 let emojiPickerOpen = false;
 let profileEmojiPicker = false; // 구름에서 내 프로필을 보다가 아이콘을 바꾸는 중
@@ -338,6 +342,8 @@ function resizeStage() {
 window.addEventListener("resize", resizeStage);
 
 function render() {
+  // 음소거는 구름 안에서만 유효하다. 구름을 나가거나 메인 메뉴로 오면(앱을 켠 직후 포함) 풀린다.
+  if (view !== "session" && settings.muteOthers) { settings.muteOthers = false; void persist(); }
   changelogCleanup?.();
   changelogCleanup = null;
   if (!settingsOpen) emojiPickerOpen = false;
@@ -774,25 +780,88 @@ function membersMarkup() {
   const ordered = orderedMembers();
   const entering = new Set(shownMembers.size ? ordered.filter(member => !shownMembers.has(memberMuteKey(member))) : []);
   shownMembers = new Set(ordered.map(memberMuteKey));
-  return voiceBarMarkup() + ordered.map(member => `<div class="member${member.offline ? " offline" : ""}${entering.has(member) ? " entering" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
+  return ordered.map(member => `<div class="member${member.offline ? " offline" : ""}${entering.has(member) ? " entering" : ""}${member.slot === mySlot ? " me" : ""}" data-slot="${member.slot}"><span class="emoji-ring${isSpeaking(member.slot) ? " on" : ""}">${emojiImg(isMuted(member) ? MUTED_EMOJI : (member.emoji || DEFAULT_EMOJI))}</span><span class="member-name">${escapeHtml(member.nick || "게스트")}</span>${memberTip(member)}</div>`).join("");
 }
 
-// 멤버 목록 위의 작은 버튼. 모든 유저 음소거(다른 참가자 소리 끄기).
-// 목록과 함께 다시 그려지므로 클릭은 .members에서 위임해 받는다.
-const speakerSvg = off => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/>${off ? '<path d="M16 9.5l5 5M21 9.5l-5 5"/>' : '<path d="M15.5 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>'}</svg>`;
-function voiceBarMarkup() {
-  const muteOthers = !!settings.muteOthers;
-  const tip = muteOthers ? "모든 유저 음소거 해제" : "모든 유저 음소거";
-  return `<div class="voice-bar" role="toolbar" aria-label="소리 제어">
-    <button type="button" class="voice-btn${muteOthers ? " off" : ""}" id="mute-others" aria-pressed="${muteOthers}" aria-label="${tip}">${speakerSvg(muteOthers)}<span class="tip">${tip}</span></button>
-  </div>`;
+// 음소거 버튼의 스피커 아이콘. 소리 크기 단계에 따라 스피커 위치와 오른쪽 물결 수가 바뀌고, 음소거하면 물결이 사라지며 빗금이 그어진다.
+const SPEAKER_BODY = "M2.6,9 H5.6 L10.3,5.1 C10.9,4.6 11.8,5 11.8,5.8 V18.2 C11.8,19 10.9,19.4 10.3,18.9 L5.6,15 H2.6 C2,15 1.5,14.5 1.5,13.9 V10.1 C1.5,9.5 2,9 2.6,9 Z";
+const SPEAKER_WAVES = ["M14.6,9.2 C15.6,10.9 15.6,13.1 14.6,14.8", "M17.6,6.6 C19.8,9.9 19.8,14.1 17.6,17.4", "M21.3,4.2 C24.3,8.8 24.3,15.2 21.3,19.8"];
+const SPEAKER_SLASH = "M3.2,4.6 L17,18.6";
+const SPEAKER_SLASH_LEN = 21; // 빗금을 그리는 데 쓰는 점선 길이(획 두께 2.1의 10배)
+const SPEAKER_MUTED_SHIFT = 2.5; // 음소거하면 스피커가 오른쪽으로 옮겨 가 물결 자리를 채운다.
+const SPEAKER_LEVEL_SHIFT = [0, 3.05, 1.1, -1.4]; // 물결 수(0~3)에 따라 스피커와 물결을 가운데로 맞추는 이동량
+const SPEAKER_EASE = "cubic-bezier(.65,.05,.36,1)";
+const SPEAKER_EASE_OUT = "cubic-bezier(.215,.61,.355,1)";
+let speakerLevel = -1; // 아이콘이 지금 보여 주는 단계. 음소거 중에는 음소거하기 직전 단계를 유지한다.
+let speakerMuted = false;
+
+const speakerLevelFor = volume => volume <= 0 ? 0 : volume < 34 ? 1 : volume < 67 ? 2 : 3;
+
+function speakerParts(level, muted) {
+  return {
+    waves: [0, 1, 2].map(i => ((muted ? 0 : level) > i ? 1 : 0)),
+    body: muted ? SPEAKER_MUTED_SHIFT : 0,
+    group: muted ? 0 : SPEAKER_LEVEL_SHIFT[Math.min(3, Math.max(1, level))],
+    slash: muted ? 0 : SPEAKER_SLASH_LEN,
+    slashOpacity: muted ? 1 : 0,
+  };
 }
+
+function speakerIconMarkup() {
+  speakerMuted = !!settings.muteOthers;
+  if (speakerLevel < 0 || !speakerMuted) speakerLevel = speakerLevelFor(settings.volume);
+  const part = speakerParts(speakerLevel, speakerMuted);
+  return `<svg class="speaker-icon" viewBox="0 0 24 24" aria-hidden="true"><g class="spk-group" style="transform:translateX(${part.group}px)"><g class="spk-body" style="transform:translateX(${part.body}px)"><path class="spk-fill" d="${SPEAKER_BODY}"/><path class="spk-line spk-slash" d="${SPEAKER_SLASH}" style="stroke-dasharray:${SPEAKER_SLASH_LEN};stroke-dashoffset:${part.slash};opacity:${part.slashOpacity}"/></g>${SPEAKER_WAVES.map((d, i) => `<path class="spk-line spk-wave" d="${d}" style="opacity:${part.waves[i]}"/>`).join("")}</g></svg>`;
+}
+
+// 소리 크기나 음소거가 바뀌면 아이콘을 다시 그리지 않고 움직여서 바꾼다.
+function syncSpeakerIcon() {
+  const icon = document.querySelector("#mute-others .speaker-icon");
+  if (!icon) return;
+  const muted = !!settings.muteOthers;
+  const level = muted && speakerLevel >= 0 ? speakerLevel : speakerLevelFor(settings.volume);
+  if (level === speakerLevel && muted === speakerMuted) return;
+  const unmuting = speakerMuted && !muted;
+  speakerLevel = level; speakerMuted = muted;
+  const part = speakerParts(level, muted);
+  const move = (el, transitions, styles) => {
+    el.style.transition = transitions.map(([prop, ms, delay, ease = SPEAKER_EASE]) => `${prop} ${ms}ms ${ease} ${delay}ms`).join(",");
+    Object.assign(el.style, styles);
+  };
+  icon.querySelectorAll(".spk-wave").forEach((wave, i) => {
+    const on = part.waves[i];
+    move(wave, [["opacity", 160, on ? (unmuting ? 160 : 0) + i * 60 : (2 - i) * 50]], { opacity: String(on) });
+  });
+  move(icon.querySelector(".spk-body"), [["transform", muted ? 200 : 260, 0]], { transform: `translateX(${part.body}px)` });
+  move(icon.querySelector(".spk-group"), [["transform", 200, 0]], { transform: `translateX(${part.group}px)` });
+  move(icon.querySelector(".spk-slash"), [["stroke-dashoffset", muted ? 140 : 250, 0, SPEAKER_EASE_OUT], ["opacity", muted ? 30 : 250, 0]], { strokeDashoffset: String(part.slash), opacity: String(part.slashOpacity) });
+}
+
+const muteLabel = () => settings.muteOthers ? "음소거 해제" : "음소거";
+
+// 다른 사용자의 장치 소리만 끈다. 내 소리와 알림음은 그대로다.
 function toggleMuteOthers() {
   settings.muteOthers = !settings.muteOthers;
   void persist();
-  const bar = document.querySelector(".voice-bar");
-  if (bar) bar.outerHTML = voiceBarMarkup();
-  showToast(settings.muteOthers ? "다른 사람들의 소리를 껐어요." : "다른 사람들의 소리를 다시 들어요.");
+  const button = document.querySelector("#mute-others");
+  if (button) {
+    const label = muteLabel();
+    button.setAttribute("aria-pressed", String(!!settings.muteOthers));
+    button.setAttribute("aria-label", label);
+    const tip = button.querySelector(".tip");
+    if (tip) tip.textContent = label;
+  }
+  // 음소거하면 다른 사용자의 말하는 중 표시를 숨기고 아바타를 작고 흑백으로 보여 준다.
+  document.querySelector(".members")?.classList.toggle("mute-others", !!settings.muteOthers);
+  syncSpeakerIcon();
+  playSystemSound(settings.muteOthers ? "mute" : "unmute");
+}
+
+function setMutePopupOpen(open) {
+  mutePopupOpen = open;
+  document.querySelector("#mute-popup")?.classList.toggle("open", open);
+  document.querySelector("#mute-others")?.setAttribute("aria-expanded", String(open));
+  if (open) setOptionsOpen(false);
 }
 
 const leaveArrowSvg = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>`;
@@ -902,7 +971,7 @@ function chatPanelMarkup() {
 // 채팅이 꺼져 있으면 1열·2열이 하나의 스크롤 영역이고, 켜지면 1열(멤버)과 2열(채팅)이 각각 스크롤된다.
 function sessionMarkup() {
   return `${sessionCloudSvg}
-    <div class="scroll-area members-area${roomChat ? " single" : ""}" id="members-area"><div class="scroll-body"><div class="members" style="--rows:${memberRows()}">${membersMarkup()}</div></div>${edgeFadesMarkup()}</div>
+    <div class="scroll-area members-area${roomChat ? " single" : ""}" id="members-area"><div class="scroll-body"><div class="members${settings.muteOthers ? " mute-others" : ""}" style="--rows:${memberRows()}">${membersMarkup()}</div></div>${edgeFadesMarkup()}</div>
     ${roomChat ? chatPanelMarkup() : ""}`;
 }
 
@@ -1260,6 +1329,8 @@ function sessionControlsMarkup() {
       <div class="option-row${isHost ? "" : " locked"}" id="public-row"><span>공개 구름</span><label class="switch${isHost ? "" : " disabled"}${settings.pinPublic ? " pinned" : ""}" data-pin="public"><input type="checkbox" id="public-toggle" ${roomPublic ? "checked" : ""} ${isHost ? "" : "disabled"}><span class="tip pin-tip">${switchTipText("public")}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
       <div class="option-row${isHost ? "" : " locked"}" id="chat-row"><span>채팅</span><label class="switch${isHost && !chatLocked() ? "" : " disabled"}${settings.pinChat ? " pinned" : ""}" data-pin="chat"><input type="checkbox" id="chat-toggle" ${roomChat ? "checked" : ""} ${isHost ? "" : "disabled"}><span class="tip pin-tip">${switchTipText("chat")}</span></label><span class="tip host-tip">호스트만 조작할 수 있습니다.</span></div>
     </div>
+    <div class="mute-popup${mutePopupOpen ? " open" : ""}" id="mute-popup"><output id="mute-volume-value">${settings.volume}%</output><input class="volume-slider mute-slider" id="mute-volume" style="--percent:${settings.volume}%" type="range" min="0" max="100" value="${settings.volume}" aria-label="스피커 음량"></div>
+    <button class="session-fab mute-button" id="mute-others" aria-label="${muteLabel()}" aria-pressed="${!!settings.muteOthers}" aria-expanded="${mutePopupOpen}">${speakerIconMarkup()}<span class="tip">${muteLabel()}</span></button>
     <button class="session-fab more-button" id="more-options" aria-label="더보기" aria-expanded="${optionsOpen}"><i></i><i></i><i></i><span class="tip">더보기</span></button>
 `;
 }
@@ -1483,7 +1554,7 @@ function settingsContent() {
     <h2 class="heading" style="top:167px">장치</h2>
     <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:${528 - tabletShift}px"><span>자리비움 상태 시 모든 사운드 음소거</span><input data-pref="muteOnIdle" type="checkbox" ${settings.muteOnIdle ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${528 - tabletShift}px"><span>자리비움 상태일 때 음소거 전환</span><input data-pref="muteOnIdle" type="checkbox" ${settings.muteOnIdle ? "checked" : ""}></div>
     ${SHOW_EFFECTS ? effectsMarkup(tabletShift - 52) : ""}`;
 }
 
@@ -1749,6 +1820,7 @@ function showCopyTip(message) {
 
 function setOptionsOpen(open) {
   optionsOpen = open;
+  if (open && mutePopupOpen) setMutePopupOpen(false);
   document.querySelector("#session-options")?.classList.toggle("open", open);
   document.querySelector("#more-options")?.setAttribute("aria-expanded", String(open));
 }
@@ -1810,6 +1882,20 @@ function bindSession() {
   // 설정 창이 열려 있으면 떠나기/더보기 버튼이 그려지지 않으므로 없는 경우를 허용한다.
   document.querySelector("#leave-room")?.addEventListener("click", () => { setOptionsOpen(false); leaveDialogOpen = true; render(); });
   document.querySelector("#more-options")?.addEventListener("click", () => setOptionsOpen(!optionsOpen));
+  // 좌클릭은 음소거 전환, 우클릭은 스피커 음량 슬라이더를 연다.
+  const muteButton = document.querySelector("#mute-others");
+  muteButton?.addEventListener("click", toggleMuteOthers);
+  muteButton?.addEventListener("contextmenu", event => { event.preventDefault(); setMutePopupOpen(!mutePopupOpen); });
+  const muteSlider = document.querySelector("#mute-volume");
+  muteSlider?.addEventListener("input", () => {
+    settings.volume = Number(muteSlider.value);
+    muteSlider.style.setProperty("--percent", `${muteSlider.value}%`);
+    const value = document.querySelector("#mute-volume-value");
+    if (value) value.textContent = `${muteSlider.value}%`;
+    syncSoundState();
+    syncSpeakerIcon();
+  });
+  muteSlider?.addEventListener("change", () => { void persist(); });
   bindEdgeFades(document.querySelector("#members-area"));
   bindEdgeFades(document.querySelector("#chat-area"));
   const chatBody = chatScrollBody();
@@ -1887,8 +1973,6 @@ function bindSession() {
   }));
   const membersEl = document.querySelector(".members");
   membersEl?.addEventListener("click", event => {
-    const voice = event.target.closest("#mute-others");
-    if (voice) { toggleMuteOthers(); return; }
     const member = event.target.closest(".member");
     if (member) requestProfile(Number(member.dataset.slot));
   });
@@ -1986,11 +2070,13 @@ function openMemberMenu(slot, x, y) {
 document.addEventListener("pointerdown", event => {
   // 안내 팝업의 버튼을 눌러도 더보기 메뉴는 그대로 둔다.
   if (optionsOpen && !event.target.closest?.("#session-options, #more-options, .modal-backdrop")) setOptionsOpen(false);
+  if (mutePopupOpen && !event.target.closest?.("#mute-popup, #mute-others")) setMutePopupOpen(false);
   if (!event.target.closest?.("#member-menu")) closeMemberMenu();
 });
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || inputAccessDialog) return;
   closeMemberMenu();
+  if (mutePopupOpen) { setMutePopupOpen(false); return; }
   if (changelogDialog) { changelogDialog = null; render(); return; }
   if (profileEmojiPicker) { profileEmojiPicker = false; render(); return; }
   if (!settingsOpen) return;
@@ -2078,7 +2164,7 @@ function handleSessionMessage(raw, notified = false, toasted = false) {
     const draft = reconnecting && roomCode === message.code ? chatDraft : "";
     if (reconnecting) diagnosticLog("session: reconnected after connection loss");
     clearOffline();
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode, message.history); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode, message.history); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false; mutePopupOpen = false;
     sleeping = false;
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
@@ -2226,6 +2312,18 @@ function playNotification(id, force) {
   playWebAudio(url, gain, id, null);
 }
 
+// 안내음은 음소거나 알림음 설정과 상관없이 스피커 음량으로 재생한다. 스피커 음량이 0이면 재생하지 않는다.
+function playSystemSound(id) {
+  const url = systemSoundUrl(id);
+  const gain = Math.max(0, Math.min(1, settings.volume / 100));
+  if (!url || gain <= 0) return;
+  if (nativeAudio) {
+    invoke("play_sound", { url, gain }).catch(() => playWebAudio(url, gain, id, null));
+    return;
+  }
+  playWebAudio(url, gain, id, null);
+}
+
 function playCloudEnter() { playNotification("cloud_enter"); }
 
 function announceEntries(previous, next) {
@@ -2264,11 +2362,11 @@ function handleSessionClosed(reason) {
     // 화면은 그대로 두고(멤버·채팅 유지) 연결 끊김 팝업을 띄운 채 같은 자리로 다시 연결한다.
     clearSpeaking(); closeMemberMenu();
     sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false;
-    profileData = null; leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; optionsOpen = false;
+    profileData = null; leaveDialogOpen = false; chatDialogOpen = false; publicDialogOpen = false; optionsOpen = false; mutePopupOpen = false;
     reconnecting = true; showOffline(); return;
   }
   sessionVolumes.clear();
-  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false;
+  sessionAttempting = false; sessionAttemptId++; sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLog = []; chatDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; mutePopupOpen = false;
   syncSoundState();
   if (view === "session") { view = "home"; render(); }
   if (wasJoined) showToast("서버 연결이 종료되었습니다.");
@@ -2292,7 +2390,7 @@ function leaveSession(keepSeat = false) {
   syncSoundState();
   const leave = sessionJoined;
   sessionDisconnect = sessionDisconnect.then(() => invoke("disconnect_session", { leave })).catch(error => diagnosticLog(`session disconnect failed: ${String(error)}`));
-  sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; view = "home"; render();
+  sessionConnected = false; sessionJoined = false; sessionMembers = []; shownMembers.clear(); mySlot = -1; roomPublic = false; roomChat = false; chatLockAt = 0; clearTimeout(chatLockTimer); chatLog = []; chatDialogOpen = false; publicDialogOpen = false; chatDraft = ""; roomHost = -1; optionsOpen = false; mutePopupOpen = false; view = "home"; render();
   syncSoundState();
 }
 
@@ -2303,7 +2401,7 @@ function receiveSoundEvents(data, played = false) {
     if (sender && isMuted(sender)) continue;
     flashSpeaking(bytes[i]);
     if (played) continue; // 소리는 Rust가 이미 재생했다.
-    if (bytes[i] === mySlot && !settings.listenSelf) continue;
+    if (bytes[i] === mySlot && (!settings.listenSelf || settings.muteOthers)) continue;
     if (bytes[i] !== mySlot && settings.muteOthers) continue;
     if (settings.muteOnIdle && sleeping) continue;
     playSound(bytes[i] === mySlot ? "local" : bytes[i], bytes[i + 1], bytes[i + 2]);
@@ -2431,7 +2529,7 @@ async function installGlobalInputListener() {
       if (!Number.isInteger(kind)) return;
       if (settings.inputLogEnabled) inputLog(`frontend received global input: kind=${kind}; listenSelf=${settings.listenSelf}; sessionConnected=${sessionConnected}; focused=${document.hasFocus()}; visibility=${document.visibilityState}`, `frontend-input-${kind}`, 100);
       // 소리 재생과 서버 전송은 Rust가 먼저 처리했다. (soundDone/sendDone) 아직 못 맡는 상황이면 예전처럼 여기서 처리한다.
-      if (settings.listenSelf && !soundDone) playSound("local", kind, velocity || 255);
+      if (settings.listenSelf && !settings.muteOthers && !soundDone) playSound("local", kind, velocity || 255);
       if (!sessionConnected) return;
       const now = Date.now(); if (now - lastInputSent < 100) return;
       lastInputSent = now;

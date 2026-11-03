@@ -107,18 +107,10 @@ button { border: 0; cursor: pointer; }
 .emoji-ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hl); opacity: 0; transform: scale(.82); will-change: transform, opacity; transition: opacity .1s ease, transform .1s ease; }
 .emoji-ring .emoji { position: relative; width: 36px; height: 36px; }
 .emoji-ring.on::before { opacity: 1; transform: none; }
+.emoji-ring { transition: transform .2s ease, filter .2s ease; }
+.members.mute-others .emoji-ring { transform: scale(.8); filter: grayscale(1); }
+.members.mute-others .emoji-ring.on::before { opacity: 0; }
 .member-name { min-width: 0; overflow: hidden; color: var(--hl-text); font-size: 21px; font-weight: 700; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
-/* 멤버 목록 위의 소리 버튼(모든 유저 음소거). 목록의 첫 줄 바로 위에 붙어 함께 오르내린다. */
-.members { position: relative; }
-.voice-bar { position: absolute; z-index: 2; left: 14px; top: calc((463px - var(--rows, 1) * 49px) / 2 - 34px); display: flex; gap: 6px; transition: top .3s ease; }
-.voice-btn { position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%; background: var(--surface); color: var(--hl-text); box-shadow: 0 1px 4px rgba(46,100,140,.14); cursor: pointer; transition: transform .14s ease, background .15s ease, color .15s ease; }
-.voice-btn:hover { transform: scale(1.08); color: var(--hl-text-dark); }
-.voice-btn:active { transform: scale(.94); }
-.voice-btn.off { background: var(--hl); color: var(--on-accent); }
-.voice-btn.off:hover { background: var(--hl-dark); color: var(--on-accent); }
-.voice-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-.voice-btn .tip { left: 0; bottom: auto; top: calc(100% + 6px); background: var(--surface); color: var(--hl-text); box-shadow: 0 2px 8px rgba(46,100,140,.2); font-size: 15px; transform: translate(0, -4px); }
-.voice-btn:hover > .tip { transform: translate(0, 0); }
 .balance-control .person { width: 46px; height: 62px; }
 .balance-control .person i { left: 9px; top: 0; width: 28px; height: 28px; }
 .balance-control .person b { left: 0; bottom: 0; width: 46px; height: 37px; border-radius: 23px 23px 4px 4px; }
@@ -126,12 +118,19 @@ button { border: 0; cursor: pointer; }
 .pill { position: absolute; bottom: 32px; height: 42px; border-radius: 21px; background: rgba(243,248,254,.96); color: var(--hl-text); font-size: 21px; font-weight: 700; transition: background .15s ease, transform .14s ease; }
 .pill:hover { background: var(--surface); transform: scale(1.05); }
 .session-fab { position: fixed; z-index: 21; bottom: 18px; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border-radius: 50%; background: var(--surface); color: var(--hl-text-soft); box-shadow: 0 2px 8px rgba(46,100,140,.16); transition: color .15s ease, transform .14s ease; }
-.session-fab:hover { color: var(--hl-text); transform: scale(1.08); }
+.session-fab:hover { z-index: 23; color: var(--hl-text); transform: scale(1.08); }
 .leave-cloud { left: 18px; }
 .leave-cloud svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.mute-button { right: 68px; }
+.speaker-icon { width: 24px; height: 24px; overflow: visible; }
+.speaker-icon .spk-fill { fill: currentColor; stroke: none; }
+.speaker-icon .spk-line { fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+.mute-popup { position: fixed; z-index: 22; right: 12px; bottom: 72px; box-sizing: border-box; width: 200px; display: flex; align-items: center; gap: 8px; padding: 14px; border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px rgba(46,120,170,.22); opacity: 0; pointer-events: none; transform: translateY(6px); transition: opacity .14s ease, transform .14s ease; }
+.mute-popup.open { opacity: 1; pointer-events: auto; transform: none; }
+.mute-popup .volume-slider { position: static; flex: 1; min-width: 0; width: auto; }
+.mute-popup output { min-width: 42px; color: var(--hl-text); font-size: 16px; font-weight: 700; line-height: 22px; text-align: left; }
 .more-button { right: 18px; display: flex; align-items: center; justify-content: center; gap: 4px; }
-.more-button i { display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--hl); transition: background .15s ease; }
-.more-button:hover i { background: var(--hl-dark); }
+.more-button i { display: block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .session-options { position: fixed; z-index: 22; right: 12px; bottom: 72px; width: 251px; padding: 24px 25px 24px; border-radius: 14px; background: var(--surface); box-shadow: 0 4px 16px rgba(46,120,170,.22); opacity: 0; pointer-events: none; transform: translateY(6px); transition: opacity .14s ease, transform .14s ease; }
 .session-options.open { opacity: 1; pointer-events: auto; transform: none; }
 .option-row { display: flex; align-items: center; justify-content: space-between; height: 41px; color: var(--hl-text); font-size: 20px; font-weight: 700; }
@@ -272,6 +271,7 @@ button { border: 0; cursor: pointer; }
 .more-button .tip { left: auto; right: 0; transform: translate(0, 4px); }
 .more-button:hover > .tip { transform: translate(0, 0); }
 .more-button[aria-expanded="true"] .tip { display: none; }
+.mute-button[aria-expanded="true"] .tip { display: none; }
 .code-wrap:hover > .tip.hint { opacity: 1; }
 .code-wrap.copied > .tip.hint, .code-wrap.copied:hover > .tip.hint, .code-wrap.hint-muted > .tip.hint, .code-wrap.hint-muted:hover > .tip.hint { opacity: 0; }
 .option-row { position: relative; }
@@ -520,3 +520,5 @@ button { border: 0; cursor: pointer; }
 .cl-scroll-wrap.cl-bottom-overflow .cl-scroll { --fb: 27px; }
 .cl-scroll { --hb: var(--cl-head-bottom, 0px); --ft: 0px; --fb: 0px; }
 .cl-scroll-wrap:is(.cl-top-overflow, .cl-bottom-overflow) .cl-scroll { -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); mask-image: linear-gradient(to bottom, #000 0, #000 var(--hb), transparent var(--hb), #000 calc(var(--hb) + var(--ft)), #000 calc(100% - var(--fb)), transparent 100%); }
+/* 음소거 중에는 스피커 버튼이 붉게 바뀐다. 먹구름 테마의 버튼 배경보다 우선한다. */
+:root .session-fab.mute-button[aria-pressed="true"], :root .session-fab.mute-button[aria-pressed="true"]:hover { background: #fa5462; color: #fff; }

@@ -463,7 +463,7 @@ fn worker() -> &'static mpsc::Sender<Job> {
                                 if state.mute_on_idle && core.idle.sleeping { continue; }
                                 let member = state.members.iter().find(|member| member.slot == slot as i64);
                                 if member.is_some_and(|member| member.volume <= 0.0) { continue; }
-                                if slot as i64 == state.my_slot { if state.listen_self { Who::Local } else { continue } } else if state.mute_others { continue } else { Who::Slot(slot as i64) }
+                                if slot as i64 == state.my_slot { if state.listen_self && !state.mute_others { Who::Local } else { continue } } else if state.mute_others { continue } else { Who::Slot(slot as i64) }
                             };
                             play(&app, who, kind, velocity);
                         }
@@ -500,7 +500,8 @@ pub fn on_local_input(app: &AppHandle, kind: u8, velocity: u8) -> LocalFlags {
     let (listen, connected_state) = {
         let Ok(core) = CORE.lock() else { return LocalFlags::default() };
         let (Some(_), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return LocalFlags::default() };
-        (state.listen_self, true)
+        // 음소거 중에는 "내 입력 소리 듣기"를 켜 두어도 내 입력 소리를 내지 않는다.
+        (state.listen_self && !state.mute_others, true)
     };
     let engine_ready = app.state::<AudioEngine>().is_ready();
     // 소리를 내야 하는데 오디오를 쓸 수 없으면 JS가 대신(WebAudio) 낸다.
