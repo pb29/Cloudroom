@@ -14,6 +14,7 @@ mod updater;
 mod mixer;
 mod audio;
 mod soundcore;
+mod cachefile;
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
@@ -49,24 +50,14 @@ fn deferrable_message(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-// 숨겨진 동안 받은 채팅과 재입장 티켓은 메모리에만 두면 앱이 꺼질 때 사라지므로 파일에도 남긴다.
-// 다음에 앱을 켜면 화면(JS)이 take_pending_messages로 받아 채팅 기록과 티켓에 반영한다. 화면에 전달되면 파일은 지운다.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct PendingSaved {
-    chats: Vec<PendingSavedMessage>,
-    ticket: Option<PendingSavedMessage>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct PendingSavedMessage {
-    code: String,
-    text: String,
-}
-
-const PENDING_SAVED_CHAT_MAX: usize = 300;
-// 지금 들어와 있는 구름의 코드. 저장한 채팅이 어느 구름의 것인지 알기 위해 "joined" 메시지에서 기억한다.
+// 지금 들어와 있는 구름의 코드. 받은 채팅이 어느 구름의 것인지 알기 위해 "joined" 메시지에서 기억한다.
 static CURRENT_ROOM: Mutex<String> = Mutex::new(String::new());
 
+fn current_room() -> String {
+    CURRENT_ROOM.lock().map(|room| room.clone()).unwrap_or_default()
+}
+
+// 예전 버전이 숨겨진 동안 받은 채팅과 티켓을 남기던 파일. 이제는 cachefile이 대신 기록하고, 이 파일이 남아 있으면 cachefile이 옮겨 담은 뒤 지운다.
 fn pending_saved_path() -> Option<PathBuf> {
     cache_dir().map(|dir| dir.join("pending-messages.json"))
 }
@@ -79,63 +70,13 @@ fn remember_room(text: &str) {
     }
 }
 
-fn save_pending_message(text: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return };
-    let kind = value.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
-    if kind != "chat" && kind != "ticket" { return; }
-    let Some(path) = pending_saved_path() else { return };
-    let mut saved: PendingSaved = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-    let code = if kind == "ticket" { value.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned() } else { CURRENT_ROOM.lock().map(|room| room.clone()).unwrap_or_default() };
-    if code.is_empty() { diagnostic_log(format!("pending: {kind} not saved (no room code)")); return; }
-    let item = PendingSavedMessage { code, text: text.to_owned() };
-    if kind == "ticket" {
-        saved.ticket = Some(item);
-    } else {
-        saved.chats.push(item);
-        let excess = saved.chats.len().saturating_sub(PENDING_SAVED_CHAT_MAX);
-        saved.chats.drain(..excess);
-    }
-    if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
-    match serde_json::to_string(&saved).map(|raw| fs::write(&path, raw)) {
-        Ok(Ok(())) => diagnostic_log(format!("pending: saved {kind} room={} (chats={}, ticket={})", saved.chats.last().map(|c| c.code.as_str()).unwrap_or("-"), saved.chats.len(), saved.ticket.is_some())),
-        Ok(Err(error)) => diagnostic_log(format!("pending: write failed: {error}")),
-        Err(error) => diagnostic_log(format!("pending: serialize failed: {error}")),
-    }
-}
-
-fn clear_saved_pending() {
-    if let Some(path) = pending_saved_path() { let _ = fs::remove_file(path); }
-}
-
-// 화면이 받아 간 파일 내용. 화면이 저장을 마친 뒤 그대로인 경우에만 지운다.
-static TAKEN_PENDING_RAW: Mutex<String> = Mutex::new(String::new());
-
-// 파일은 지우지 않는다. 화면이 채팅 기록을 안전하게 저장했다고 알려 올 때(ack_saved_pending) 지운다.
-// 그 전에 앱이 꺼져도 다음에 켤 때 다시 받는다.
-#[tauri::command]
-fn take_pending_messages() -> PendingSaved {
-    let raw = pending_saved_path().and_then(|path| fs::read_to_string(path).ok()).unwrap_or_default();
-    if let Ok(mut taken) = TAKEN_PENDING_RAW.lock() { *taken = raw.clone(); }
-    let saved: PendingSaved = serde_json::from_str(&raw).unwrap_or_default();
-    diagnostic_log(format!("pending: take chats={} ticket={} (file {} bytes)", saved.chats.len(), saved.ticket.is_some(), raw.len()));
-    saved
-}
-
-#[tauri::command]
-fn ack_saved_pending() {
-    let Some(path) = pending_saved_path() else { return };
-    let Ok(taken) = TAKEN_PENDING_RAW.lock() else { return };
-    if taken.is_empty() { return; }
-    if fs::read_to_string(&path).ok().as_deref() == Some(taken.as_str()) { let _ = fs::remove_file(path); }
-}
-
 fn deliver_session_message(app: &tauri::AppHandle, payload: serde_json::Value, deferrable: bool) {
     let Ok(mut pending) = PENDING_MESSAGES.lock() else {
         let _ = app.emit("session-message", payload);
         return;
     };
     if deferrable && !window_shown() {
-        if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) { save_pending_message(text); }
+        if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) { cachefile::record_ticket(text); }
         pending.push(payload);
         return;
     }
@@ -687,7 +628,7 @@ fn write_if_changed(path: &std::path::Path, text: &str) -> Result<(), String> {
 fn load_settings() -> Preferences {
     let read = |path: Result<PathBuf, String>| path.ok().and_then(|path| fs::read_to_string(path).ok()).and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
     let Some(settings) = read(settings_path()) else { return Preferences::default() };
-    serde_json::from_value(merge_session(settings, read(session_path()))).unwrap_or_default()
+    serde_json::from_value(merge_session(settings, Some(cachefile::session_values()))).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -697,7 +638,7 @@ fn save_settings(settings: Preferences) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let (settings_value, session_value) = split_session(serde_json::to_value(&settings).map_err(|e| e.to_string())?);
     write_if_changed(&path, &serde_json::to_string_pretty(&settings_value).map_err(|e| e.to_string())?)?;
-    write_if_changed(&session_path()?, &serde_json::to_string_pretty(&session_value).map_err(|e| e.to_string())?)
+    cachefile::set_session_values(session_value)
 }
 
 #[tauri::command]
@@ -837,6 +778,7 @@ async fn connect_session(
     .map_err(|_| "websocket_join_timeout".to_owned())??;
     // 입장 응답(joined)은 여기서 먼저 읽히므로 읽기 루프를 거치지 않는다. 숨겨진 동안 받은 채팅을 저장할 때 쓸 구름 코드를 여기서 기억한다.
     for text in &initial_messages { remember_room(text); }
+    let initial_messages: Vec<String> = initial_messages.iter().map(|text| cachefile::attach_history(text)).collect();
     {
         let mut guard = session.writer.lock().await;
         if session.generation.load(Ordering::Relaxed) != generation {
@@ -857,6 +799,7 @@ async fn connect_session(
                     // 채팅 알림음과 입장 알림음은 Rust가 바로 재생하고, JS에는 화면 갱신용으로만 알린다.
                     let notified = soundcore::on_session_text(&app_for_reader, text.as_str());
                     remember_room(text.as_str());
+                    cachefile::record_chat(&current_room(), text.as_str());
                     let deferrable = deferrable_message(text.as_str());
                     let toasted = alert_hidden_chat(&app_for_reader, text.as_str());
                     deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}), deferrable);
@@ -885,6 +828,7 @@ async fn connect_session(
         let mut guard = state.writer.lock().await;
         if state.generation.load(Ordering::Relaxed) == generation {
             soundcore::reset_session();
+            cachefile::mark_left(&current_room());
             flush_pending_messages(&app_for_reader);
             diagnostic_log(format!("session socket closed: {close_reason}"));
             let _ = app_for_reader.emit("session-closed", serde_json::json!({"connectionId":connection_id, "reason":close_reason}));
@@ -948,8 +892,8 @@ async fn disconnect_session(session: State<'_, SessionState>, leave: Option<bool
     let mut guard = session.writer.lock().await;
     session.generation.fetch_add(1, Ordering::Relaxed);
     if let Some(mut writer) = guard.take() {
+        cachefile::mark_left(&current_room());
         if leave.unwrap_or(false) {
-            clear_saved_pending();
             let _ = writer.send(Message::Text("{\"t\":\"leave\"}".into())).await;
         }
         writer.send(Message::Close(None)).await.map_err(|e| format!("websocket_send: {e}"))?;
@@ -1634,7 +1578,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, take_pending_messages, ack_saved_pending, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, cachefile::clear_chat_cache, cachefile::import_chat_cache, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

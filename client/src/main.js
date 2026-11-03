@@ -157,9 +157,9 @@ let returnDialogOpen = false;
 let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은 메시지만 가진다.
 let chatDialogOpen = false;
 let chatDraft = "";
-const CHAT_LOG_MAX = 300;
+const CHAT_LOG_MAX = 1000;
+const CHAT_PAGE = 100; // 한 번에 그리는 채팅 수. 위로 스크롤하면 이만큼씩 더 그린다.
 const CHAT_GROUP_MS = 5 * 60 * 1000;
-const CHAT_CACHE_TTL = 12 * 60 * 60 * 1000;
 const CHAT_CACHE_KEY = "cloudroom.chatCache";
 // 한 번만 보여 주는 안내("public", "chat", "pinTip")를 이미 봤는지. settings.json이 아니라 webview 저장소에 이름만 남긴다.
 // 저장소를 쓸 수 없으면 이번 실행 동안만 기억한다.
@@ -191,8 +191,7 @@ let chatBlockResetTimer = 0;
 let chatCooldownTimer = 0;
 let chatScrollState = { stick: true, top: 0 };
 let chatSuppressUntil = 0;
-let chatCache = {};
-let chatCacheTimer;
+let chatShown = CHAT_PAGE; // chatLog 끝에서부터 화면에 그리고 있는 채팅 수
 let chatInputScroll = null;
 let roomHost = -1;
 const seatBySlot = new Map();
@@ -854,8 +853,21 @@ function chatMessageMarkup(entry, prev) {
   return `${divider}<div class="chat-msg"><div class="chat-head">${emojiImg(entry.emoji || DEFAULT_EMOJI)}<b class="chat-nick" data-full="${escapeHtml(entry.nick || "게스트")}">${escapeHtml(entry.nick || "게스트")}</b><span class="chat-time">${formatChatTime(entry.time)}</span></div><p class="chat-text">${chatTextMarkup(entry.text)}</p></div>`;
 }
 
+// 채팅 기록 전체를 그리지 않고 최근 chatShown개만 그린다. 위로 스크롤하면 showOlderChat이 이전 기록을 더 그린다.
 function chatListMarkup() {
-  return chatLog.map((entry, index) => chatMessageMarkup(entry, chatLog[index - 1])).join("");
+  const start = Math.max(0, chatLog.length - chatShown);
+  return chatLog.slice(start).map((entry, index) => chatMessageMarkup(entry, index ? chatLog[start + index - 1] : undefined)).join("");
+}
+
+function showOlderChat(body) {
+  const list = body.querySelector(".chat-list");
+  if (!list || chatShown >= chatLog.length) return;
+  const height = body.scrollHeight;
+  const top = body.scrollTop;
+  chatShown = Math.min(chatLog.length, chatShown + CHAT_PAGE);
+  list.innerHTML = chatListMarkup();
+  fitChatNicks(list);
+  setChatScroll(body, top + body.scrollHeight - height);
 }
 
 function fitChatNicks(root) {
@@ -1024,9 +1036,9 @@ function receiveChat(message, notified = false, toasted = false) {
   if (inactive && !mine && !toasted) notifyChat(entry);
   const prev = chatLog[chatLog.length - 1];
   chatLog.push(entry);
+  chatShown++;
   const overflow = chatLog.length > CHAT_LOG_MAX;
   if (overflow) chatLog.shift();
-  scheduleChatCacheSave();
   const body = chatScrollBody();
   const list = body?.querySelector(".chat-list");
   if (!list || view !== "session") return;
@@ -1042,83 +1054,26 @@ function receiveChat(message, notified = false, toasted = false) {
   setChatScroll(body, Math.min(bottom, Math.max(body.scrollTop, limit)));
 }
 
-function loadChatCache() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(CHAT_CACHE_KEY) || "{}");
-    chatCache = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch { chatCache = {}; }
-  pruneChatCache();
-}
-
-// 앱이 꺼지기 전에 창이 숨겨져 있어 화면에 전달되지 못한 채팅과 재입장 티켓을 Rust가 파일에 남겨 둔다. 켤 때 채팅 기록과 설정에 합친다.
-async function applySavedPending() {
-  let saved;
-  try { saved = await invoke("take_pending_messages"); } catch { return; }
-  let changed = false;
-  for (const item of saved?.chats || []) {
-    let message; try { message = JSON.parse(item.text); } catch { continue; }
-    const text = String(message.text || "");
-    if (!text || !item.code) continue;
-    const cached = chatCache[item.code] || (chatCache[item.code] = { log: [], leftAt: Date.now() });
-    const time = Number(message.time) || Date.now();
-    // 파일은 화면이 저장을 마칠 때까지 남아 있어 같은 채팅을 다시 받을 수 있으므로 이미 있는 채팅은 건너뛴다.
-    if (cached.log.some(entry => entry.time === time && entry.cid === message.cid && entry.text === text)) continue;
-    cached.log.push({ slot: message.slot, cid: message.cid, nick: String(message.nick || ""), emoji: message.emoji, text, time });
-    if (cached.log.length > CHAT_LOG_MAX) cached.log.splice(0, cached.log.length - CHAT_LOG_MAX);
-    changed = true;
-  }
-  if (changed) storeChatCache();
-  if (saved?.chats?.length || saved?.ticket) diagnosticLog(`pending: applied chats=${saved?.chats?.length || 0} new=${changed} ticket=${!!saved?.ticket}`);
-  let ticket; try { ticket = saved?.ticket ? JSON.parse(saved.ticket.text) : null; } catch { ticket = null; }
-  if (ticket && typeof ticket.ticket === "string" && ticket.code) { settings.roomTicket = { code: ticket.code, token: ticket.ticket }; await persist(); }
-  // 저장소에 반영될 시간을 준 뒤 파일을 지운다. 그 전에 앱이 꺼지면 다음에 켤 때 다시 반영한다.
-  if (changed || ticket) setTimeout(() => { void invoke("ack_saved_pending").catch(() => {}); }, 15000);
-}
-
-function pruneChatCache() {
-  const now = Date.now();
-  let changed = false;
-  for (const [code, item] of Object.entries(chatCache)) {
-    if (!item || !Array.isArray(item.log) || (item.leftAt && now - item.leftAt > CHAT_CACHE_TTL)) { delete chatCache[code]; changed = true; }
-  }
-  return changed;
-}
-
-function storeChatCache() {
-  try { localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(chatCache)); } catch { }
-}
-
-function scheduleChatCacheSave() {
-  if (!roomCode) return;
-  clearTimeout(chatCacheTimer);
-  chatCacheTimer = setTimeout(() => {
-    if (!roomCode || !sessionJoined) return;
-    chatCache[roomCode] = { log: chatLog, leftAt: null };
-    storeChatCache();
-  }, 400);
-}
-
-function restoreChat(code) {
-  pruneChatCache();
-  const cached = code ? chatCache[code] : null;
-  chatLog = cached ? cached.log.map(entry => { const copy = { ...entry }; delete copy.unread; return copy; }) : [];
-  if (cached) cached.leftAt = null;
+// 채팅 기록은 Rust가 소켓에서 받는 대로 cache 파일에 남기고, 구름에 들어올 때 입장 응답(joined)에 실어 보낸다(history).
+// 화면은 그 기록으로 시작해 이후 채팅만 이어 붙인다.
+function restoreChat(code, history) {
+  chatLog = Array.isArray(history) ? history.map(entry => { const copy = { ...entry }; delete copy.unread; return copy; }) : [];
   chatScrollState = { stick: true, top: 0 };
-  storeChatCache();
-}
-
-function stashChat() {
-  clearTimeout(chatCacheTimer);
-  if (roomCode && chatLog.length) {
-    chatCache[roomCode] = { log: chatLog.map(entry => { const copy = { ...entry }; delete copy.unread; return copy; }), leftAt: Date.now() };
-    storeChatCache();
-  }
+  chatShown = CHAT_PAGE;
 }
 
 function clearChatCache() {
-  clearTimeout(chatCacheTimer);
-  chatCache = {};
-  storeChatCache();
+  void invoke("clear_chat_cache").catch(() => {});
+}
+
+// 예전 버전이 WebView 저장소(localStorage)에 남긴 채팅 기록 중 보관 시간이 남은 것을 Rust의 cache 파일로 옮기고, 예전 항목은 지운다.
+function migrateLegacyChatCache() {
+  let legacy = null;
+  try { legacy = localStorage.getItem(CHAT_CACHE_KEY); } catch { }
+  if (!legacy) return;
+  invoke("import_chat_cache", { cache: legacy })
+    .then(() => { try { localStorage.removeItem(CHAT_CACHE_KEY); } catch { } })
+    .catch(error => diagnosticLog(`chatCache: import failed: ${error}`));
 }
 
 function showLinkTip(link, event) {
@@ -1870,6 +1825,7 @@ function bindSession() {
     chatBody.addEventListener("scroll", () => {
       chatScrollState = { stick: nearChatBottom(chatBody), top: chatBody.scrollTop };
       if (performance.now() >= chatSuppressUntil) chatSeen();
+      if (chatBody.scrollTop < 60) showOlderChat(chatBody);
     }, { passive: true });
     chatBody.addEventListener("wheel", () => chatSeen(), { passive: true });
     bindChatLinks(chatBody);
@@ -2122,7 +2078,7 @@ function handleSessionMessage(raw, notified = false, toasted = false) {
     const draft = reconnecting && roomCode === message.code ? chatDraft : "";
     if (reconnecting) diagnosticLog("session: reconnected after connection loss");
     clearOffline();
-    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
+    sessionJoined = true; roomCode = message.code || roomCode; mySlot = message.me ?? -1; sessionMembers = message.members || []; seatBySlot.clear(); syncSeats(); roomPublic = !!message.public; roomChat = !!message.chat; setChatLock(message); restoreChat(roomCode, message.history); chatDialogOpen = false; chatDraft = draft; roomHost = message.host ?? -1; optionsOpen = false;
     sleeping = false;
     view = "session"; render();
     if (sessionIntent !== "resume") playNotification("cloud_enter");
@@ -2303,7 +2259,6 @@ function handleSessionClosed(reason) {
   clearTimeout(roomAckTimer);
   const wasJoined = sessionJoined;
   if (wasJoined && settings.resumeKey) { rememberSeat(settings, roomCode, settings.resumeKey, roomPublic, false); void persist(); }
-  if (wasJoined) stashChat();
   if (reconnecting && !wasJoined) { sessionAttempting = false; sessionAttemptId++; sessionConnected = false; showOffline(); return; }
   if (wasJoined && settings.resumeKey) {
     // 화면은 그대로 두고(멤버·채팅 유지) 연결 끊김 팝업을 띄운 채 같은 자리로 다시 연결한다.
@@ -2322,7 +2277,6 @@ function handleSessionClosed(reason) {
 
 function leaveSession(keepSeat = false) {
   diagnosticLog(`session: leaving (joined=${sessionJoined}, keepSeat=${keepSeat})`);
-  if (sessionJoined) stashChat();
   if (sessionJoined && settings.resumeKey && settings.resumeCode === roomCode) {
     rememberSeat(settings, roomCode, settings.resumeKey, roomPublic);
     void persist();
@@ -3028,8 +2982,7 @@ async function initialize() {
     // Migrate a still-valid return key from older clients without extending its grace period.
     if (Date.now() - settings.leftAt < LEFT_GRACE_MS) rememberSeat(settings, settings.resumeCode, settings.resumeKey, false, true, settings.leftAt);
   }
-  loadChatCache();
-  await applySavedPending();
+  migrateLegacyChatCache();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   applyTheme();
   // 시스템의 라이트/다크 모드가 바뀌면 "시스템 연동 테마"를 켠 경우에 바로 따라간다.
