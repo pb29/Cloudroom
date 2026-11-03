@@ -98,7 +98,7 @@ button { border: 0; cursor: pointer; }
 .session-cloud-shadow.round { border-radius: 50%; }
 .session-cloud { position: absolute; inset: 0; width: 951px; height: 692px; pointer-events: none; }
 /* 멤버가 적을 때는 세로 가운데에 모이고, 8줄부터는 위치를 고정한 채 아래로 늘어난다. (--rows는 min(줄 수, 8)) */
-.members { display: grid; grid-template-columns: repeat(2, 274px); column-gap: 24px; grid-auto-rows: 49px; padding: calc((463px - var(--rows, 1) * 49px) / 2) 0 36px; transition: padding-top .3s ease; }
+.members { display: grid; grid-template-columns: repeat(2, 274px); column-gap: 24px; grid-auto-rows: 49px; padding: calc((var(--m-ih, calc(463px * var(--k, 1))) - var(--rows, 1) * 49px) / 2) 0 36px; transition: padding-top .3s ease; }
 .member.entering { animation: member-enter .3s ease both; }
 @keyframes member-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .member { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; height: 47px; margin: 1px 0; padding: 0 12px 0 6px; border-radius: 14px; cursor: pointer; transition: background .12s ease; }
@@ -328,14 +328,25 @@ button { border: 0; cursor: pointer; }
 .scroll-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .edge-fades { position: absolute; z-index: 2; inset: 0; overflow: hidden; pointer-events: none; }
 .edge-fades i { display: none; }
-.members-area { left: 190px; top: calc(74px + var(--session-cloud-dy)); width: 572px; height: 463px; }
-.members-area.single { width: 274px; }
-.members-area.single .members { grid-template-columns: 274px; }
+/* 구름 안 영역은 구름 그림(창에 맞춰 커짐)이 차지하는 자리만큼 커지지만, 안의 내용은 창 크기와 상관없이 그대로다.
+   --k는 창 배율이다. 영역을 --k배로 만들고 1/--k로 줄여 그리면 화면에서 원래 크기가 된다. */
+.members-area { left: var(--m-left, calc(476px - 286px / var(--k, 1))); top: var(--m-top, calc(74px + var(--session-cloud-dy))); width: 572px; height: var(--m-ih, calc(463px * var(--k, 1))); transform: scale(calc(1 / var(--k, 1))); transform-origin: 0 0; }
+.members-area.single { left: var(--m-left-single, calc(190px - 16px / var(--k, 1))); width: 227px; }
+.members-area.single .members { grid-template-columns: 227px; }
 
 /* 채팅 (2열 자리: 멤버 목록 오른쪽으로 넓게, 위아래로 길게) */
-.chat-panel { --input-h: 42px; --row: 0px; position: absolute; left: 485px; top: calc(81px + var(--session-cloud-dy)); width: 340px; height: 456px; }
-.chat-area { left: 0; top: 0; width: 100%; height: calc(446px - var(--input-h) - var(--row)); }
-.chat-list { display: flex; flex-direction: column; gap: 14px; padding: 24px 21px 24px 17px; }
+.chat-panel { --input-h: 42px; --row: 0px; position: absolute; left: var(--c-left, calc(190px + 219px / var(--k, 1))); top: var(--c-top, calc(81px + var(--session-cloud-dy))); width: var(--c-iw, calc(635px * var(--k, 1) - 219px)); height: var(--c-ih, calc(456px * var(--k, 1))); transform: scale(calc(1 / var(--k, 1))); transform-origin: 0 0; }
+.chat-area { left: 0; top: 0; width: 100%; height: calc(100% - 10px - var(--input-h) - var(--row)); }
+.chat-sample { position: absolute; left: 8px; width: 336px; border-radius: 14px; background: color-mix(in srgb, var(--hl) 10%, transparent); pointer-events: none; user-select: none; }
+/* 설정 화면은 창에 맞춰 확대되지만 실제 채팅은 확대되지 않으므로, 예시도 --k만큼 되돌려 실제 채팅과 같은 크기로 보여 준다. */
+.chat-sample-zoom { zoom: calc(1 / var(--k, 1)); }
+.chat-sample .chat-list { padding: 14px 18px; }
+/* 예시 아래에 크기 슬라이더를 이어 붙인다. 예시 높이는 창 크기에 따라 달라지므로 위에서부터 차례로 쌓는다. */
+.chat-size-block { position: absolute; left: 0; width: 100%; }
+.chat-size-block .chat-sample { position: relative; left: 8px; }
+.chat-size-block .volume-label { position: relative; left: 0; top: auto; width: auto; margin: 14px 0 8px 16px; }
+.chat-size-block .volume-slider { position: relative; left: 16px; top: auto; display: block; }
+.chat-list { zoom: var(--chat-zoom, 1); display: flex; flex-direction: column; gap: 14px; padding: 24px 21px 24px 17px; }
 .chat-head { display: flex; align-items: center; gap: 7px; height: 25px; }
 .chat-head .emoji { flex: 0 0 auto; width: 25px; height: 25px; }
 .chat-nick { min-width: 0; overflow: hidden; color: var(--hl-text); font-size: 15px; line-height: 20px; text-overflow: clip; white-space: nowrap; }
@@ -347,7 +358,7 @@ button { border: 0; cursor: pointer; }
 .chat-unread { display: flex; align-items: center; gap: 10px; height: 20px; color: var(--hl-text); font-size: 14px; font-weight: 700; line-height: 20px; white-space: nowrap; user-select: none; }
 .chat-unread i { display: block; flex: 1 1 0; height: 2px; border-radius: 1px; background: var(--hl-pale-2); }
 .chat-text { margin: 2px 0 0; color: var(--hl-text); font-size: 17px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.chat-compose { position: absolute; left: 5px; bottom: calc(4px + var(--row)); width: 329px; height: var(--input-h); transition: transform .15s ease; }
+.chat-compose { position: absolute; left: 5px; bottom: calc(4px + var(--row)); right: 6px; width: auto; height: var(--input-h); transition: transform .15s ease; }
 /* 입력 중에는 다른 요소의 호버 효과보다 훨씬 작게, 아주 약간만 커진다. */
 .chat-compose:focus-within { transform: scale(1.012); }
 .chat-input { display: block; width: 100%; height: 100%; padding: 10px 36px 10px 17px; border: 0; border-radius: 8px; outline: 0; background: var(--hl-mid); color: var(--on-accent); font-family: inherit; font-size: 17px; line-height: 22px; resize: none; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; scrollbar-width: none; -ms-overflow-style: none; user-select: text; }
@@ -363,7 +374,7 @@ button { border: 0; cursor: pointer; }
 
 /* 더보기 팝업: 옵션 구분선 */
 .option-divider { height: 2px; margin: 5px 0; border-radius: 1px; background: var(--hl-pale-2); }
-.chat-send-anchor { position: absolute; z-index: 3; left: 298px; bottom: 10px; width: 30px; height: 30px; transition: bottom .24s cubic-bezier(.22,.9,.3,1); }
+.chat-send-anchor { position: absolute; z-index: 3; right: 12px; bottom: 10px; width: 30px; height: 30px; transition: bottom .24s cubic-bezier(.22,.9,.3,1); }
 .chat-send { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--surface); color: var(--hl-text); transition: transform .14s ease, opacity .15s ease, background .15s ease, color .15s ease; }
 .chat-send:hover { transform: scale(1.08); }
 /* 보낼 메시지가 없으면 흐리게 */

@@ -265,6 +265,8 @@ struct Preferences {
     chat_tray_notify: bool,
     chat_taskbar_flash: bool,
     start_with_system: bool,
+    // 채팅 메시지 크기(%).
+    chat_scale: u32,
     // 다른 참가자 소리를 모두 끈다.
     mute_others: bool,
     // 자리비움 상태일 때 모든 사운드를 음소거한다.
@@ -302,6 +304,7 @@ impl Default for Preferences {
             seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
             muted_users: Vec::new(), room_ticket: None, gid: None,
             public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true, start_with_system: false,
+            chat_scale: 100,
             mute_others: false,
             mute_on_idle: false,
         }
@@ -454,6 +457,20 @@ async fn play_sound(app: tauri::AppHandle, engine: State<'_, audio::AudioEngine>
         eq: eq.unwrap_or(false),
     };
     engine.play(&url, gain, placement, || load_sound_bytes(&app, &url))
+}
+
+// 구름 안 목록과 채팅이 들어갈 자리가 필요하므로 화면(JS)이 계산한 최소 창 크기를 적용한다.
+// 지금 창이 그보다 작으면 최소 크기까지 키운다. (논리 픽셀)
+#[tauri::command]
+fn set_min_window_size(app: tauri::AppHandle, width: f64, height: f64) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let _ = window.set_min_size(Some(tauri::LogicalSize::new(width, height)));
+    if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+        let current = size.to_logical::<f64>(scale);
+        if current.width < width || current.height < height {
+            let _ = window.set_size(tauri::LogicalSize::new(current.width.max(width), current.height.max(height)));
+        }
+    }
 }
 
 #[tauri::command]
@@ -1578,7 +1595,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(SessionState::default())
         .manage(audio::AudioEngine::new())
-        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, cachefile::clear_chat_cache, cachefile::import_chat_cache, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
+        .invoke_handler(tauri::generate_handler![soundcore::set_sound_catalog, soundcore::set_sound_state, load_settings, save_settings, api_request, set_minimize_to_tray, cachefile::clear_chat_cache, cachefile::import_chat_cache, show_chat_notification, missing_chat_icons, save_chat_icon, set_chat_alerts, clear_chat_notifications, set_start_with_system, flash_taskbar, set_split_clicks, set_menu_bar_only_on_close, set_sleep_on_minimize, set_random_alpha_rows, set_min_window_size, set_logging, set_input_logging, list_output_devices, set_output_device, play_sound, open_log_folder, open_external_url, ping_server, app_version, app_build, check_update, apply_update, update_state, connect_session, send_session_text, send_session_binary, disconnect_session, write_diagnostic_log, get_diagnostic_log_path, input_access, request_input_access, open_devtools])
         .setup(move |app| {
             diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
             input::start(app.handle().clone());

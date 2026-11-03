@@ -27,6 +27,8 @@ const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager:
 const soundPackManifests = import.meta.glob("../resources/sounds/**/pack.json", { eager: true, import: "default" });
 
 const DEVICE_FOLDERS = { Key: "Device_Keyboard", Mouse: "Device_Mouse", Pen: "Device_Pen" };
+const CHAT_SCALE_MIN = 80;
+const CHAT_SCALE_MAX = 150;
 // 채널 밸런스 비율의 범위(내 쪽 : 반대쪽). 55:45 아래로 내리면 밸런스를 쓰지 않는 상태와 거의 같아지므로 막는다.
 const BALANCE_MIN = 55;
 const BALANCE_MAX = 90;
@@ -108,7 +110,7 @@ const defaultSoundSettings = () => ({
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
   theme: "cloudroom", systemTheme: false, lightTheme: "cloudroom", darkTheme: "darkcloud", ...defaultSoundSettings(),
-  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, chatTrayNotify: true, chatTaskbarFlash: true, startWithSystem: false, idleMinutes: 30, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
+  minimizeToTray: true, menuBarOnlyOnClose: false, sleepOnMinimize: true, notificationSounds: {}, chatTrayNotify: true, chatTaskbarFlash: true, startWithSystem: false, idleMinutes: 30, chatScale: 100, use24h: false, randomAlphaRows: true, logEnabled: false, inputLogEnabled: false,
 });
 const initialSettings = {
   serverUrl: "https://cr.nanliburusu.com/", username: null, token: null, isGuest: false,
@@ -164,6 +166,7 @@ let chatLog = []; // 서버에 저장되지 않으므로 들어온 뒤에 받은
 let chatDialogOpen = false;
 let chatDraft = "";
 const CHAT_LOG_MAX = 1000;
+const UNREAD_MARKER_RATIO = 0.2; // 읽지 않은 메시지 표시가 채팅창 위에서 이 비율 위치에 올 때까지만 자동으로 스크롤한다.
 const CHAT_PAGE = 100; // 한 번에 그리는 채팅 수. 위로 스크롤하면 이만큼씩 더 그린다.
 const CHAT_GROUP_MS = 5 * 60 * 1000;
 const CHAT_CACHE_KEY = "cloudroom.chatCache";
@@ -338,11 +341,66 @@ function displayName() {
   return settings.handle ? `@${settings.handle}` : "게스트";
 }
 
+const chatScalePercent = () => Math.max(CHAT_SCALE_MIN, Math.min(CHAT_SCALE_MAX, Number(settings.chatScale) || 100));
+
+// 구름 그림과 홈 화면은 창에 맞춰 가로세로 비율을 지킨 채 커진다(--scale). 구름 안의 목록과 채팅은 영역만 창을 따라 커지고,
+// 글자와 사용자 크기는 창과 상관없이 그대로다(채팅 글자만 설정의 채팅 메시지 크기를 따른다).
+// --k는 창 배율이다. 영역을 --k배 크기로 만들고 1/--k로 줄여 그리면 화면에서 원래 크기가 된다.
 function resizeStage() {
-  const scale = Math.max(window.innerWidth / W, window.innerHeight / H);
-  document.querySelector("#stage")?.style.setProperty("--scale", scale);
+  const fit = Math.max(window.innerWidth / W, window.innerHeight / H);
+  document.querySelector("#stage")?.style.setProperty("--scale", fit);
+  const root = document.querySelector("#app");
+  root?.style.setProperty("--k", fit);
+  root?.style.setProperty("--chat-zoom", chatScalePercent() / 100);
+  layoutSession(root, fit);
 }
-window.addEventListener("resize", resizeStage);
+
+// 구름 안 영역(참가자 목록, 채팅)의 자리를 구한다. 구름 그림은 창을 덮도록 커지므로 창 비율에 따라 위아래나 좌우가 잘린다.
+// 영역이 잘려 나간 쪽으로 밀려나지 않도록, 설계 자리와 창에 실제로 보이는 범위(스테이지 좌표) 안쪽을 비교해 더 안쪽으로 맞춘다.
+// 길이는 화면 픽셀 기준으로(--k배) 넘기고 CSS가 1/--k로 줄여 그린다.
+// 채팅이 켜진 구름의 참가자 목록은 기준 자리에서 왼쪽으로 MEMBERS_LEFT_EXTRA만큼 더 쓰고, 폭은 227px이다(style.css의 .members-area.single).
+// 채팅은 기준 자리에서 MEMBERS_CHAT_OFFSET 떨어진 곳에서 시작한다. (모두 px)
+const MEMBERS_LEFT_EXTRA = 16;
+const MEMBERS_CHAT_OFFSET = 219;
+const CHAT_MIN_WIDTH = 250;
+function layoutSession(root, k) {
+  if (!root) return;
+  const visW = window.innerWidth / k;
+  const visH = window.innerHeight / k;
+  const visLeft = W / 2 - visW / 2;
+  const visRight = W / 2 + visW / 2;
+  const visTop = H / 2 - visH / 2;
+  const visBottom = H / 2 + visH / 2;
+  const top = Math.max(74 + SESSION_CLOUD_DY, visTop + 20);
+  const bottom = Math.max(top + 140 / k, Math.min(537 + SESSION_CLOUD_DY, visBottom - 74 / k));
+  const left = Math.max(190, visLeft + 20);
+  const right = Math.max(left + (MEMBERS_CHAT_OFFSET + CHAT_MIN_WIDTH) / k, Math.min(825, visRight - 20));
+  const set = (name, value) => root.style.setProperty(name, `${value}px`);
+  set("--m-top", top);
+  set("--m-ih", (bottom - top) * k);
+  set("--m-left-single", left - MEMBERS_LEFT_EXTRA / k);
+  set("--m-left", (left + Math.min(762, right)) / 2 - 286 / k); // 채팅이 꺼진 2열 목록은 보이는 범위의 가운데에 둔다.
+  set("--c-top", top + 7);
+  set("--c-ih", (bottom - top - 7) * k);
+  set("--c-left", left + MEMBERS_CHAT_OFFSET / k);
+  set("--c-iw", Math.max(CHAT_MIN_WIDTH, (right - left) * k - MEMBERS_CHAT_OFFSET));
+}
+
+// 목록과 채팅이 들어갈 만큼의 구름 크기(창 배율)를 요구하는 최소 창 크기.
+const MIN_FIT = 0.75;
+async function applyMinWindowSize() {
+  const width = Math.max(517, Math.ceil(W * MIN_FIT));
+  const height = Math.max(450, Math.ceil(H * MIN_FIT));
+  try { await invoke("set_min_window_size", { width, height }); } catch (error) { diagnosticLog(`min window size failed: ${String(error)}`); }
+}
+window.addEventListener("resize", () => {
+  resizeStage();
+  const body = chatScrollBody();
+  if (!body) return;
+  fitChatNicks(body);
+  if (chatScrollState.stick) setChatScroll(body, body.scrollHeight);
+  else updateEdgeFades(body.parentElement);
+});
 
 function render() {
   // 음소거는 구름 안에서만 유효하다. 구름을 나가거나 메인 메뉴로 오면(앱을 켠 직후 포함) 풀린다.
@@ -1122,7 +1180,7 @@ function receiveChat(message, notified = false, toasted = false) {
   const marker = inactive ? list.querySelector(".chat-unread") : null;
   if (!marker) { setChatScroll(body, body.scrollHeight); return; }
   const bottom = body.scrollHeight - body.clientHeight;
-  const limit = contentTop(body, marker) - body.clientHeight / 2;
+  const limit = contentTop(body, marker) - body.clientHeight * UNREAD_MARKER_RATIO;
   setChatScroll(body, Math.min(bottom, Math.max(body.scrollTop, limit)));
 }
 
@@ -1499,23 +1557,43 @@ function settingsMarkup() {
   </div>`;
 }
 
+// 채팅 메시지 크기 설정 아래에 보이는 예시. 실제 채팅과 같은 마크업과 글자 크기를 쓰므로 슬라이더를 움직이면 --chat-zoom을 따라 함께 바뀐다.
+function chatSampleMarkup() {
+  const time = Date.now();
+  const base = { slot: 0, cid: "chat-sample", nick: displayName(), emoji: settings.emoji || DEFAULT_EMOJI, time };
+  const entries = [{ ...base, text: "채팅 메시지는 이런 크기로 보여요..." }];
+  return `<div class="chat-sample" aria-hidden="true"><div class="chat-sample-zoom"><div class="chat-list">${entries.map((entry, index) => chatMessageMarkup(entry, entries[index - 1])).join("")}</div></div></div>`;
+}
+
 function settingsContent() {
   if (settingsTab === "display") {
-    const dropdown = (key, label, top, value, ids, disabled = false) => `<div class="volume-label${disabled ? " disabled" : ""}" style="top:${top + 5}px">${label}</div>
-    <div class="dropdown${disabled ? " disabled" : ""}" data-dd="${key}" style="top:${top - 1}px">
-      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="${label} 선택"${disabled ? " disabled" : ""}><span>${escapeHtml(themeName(value))}</span></button>${disabled ? '<span class="tip">시스템 연동을 비활성화 해야\n일반 테마를 사용할 수 있습니다.</span>' : ""}
+    const dropdown = (key, label, top, value, ids) => `<div class="volume-label" style="top:${top + 5}px">${label}</div>
+    <div class="dropdown" data-dd="${key}" style="top:${top - 1}px">
+      <button type="button" class="dd-button" aria-haspopup="listbox" aria-label="${label} 선택"><span>${escapeHtml(themeName(value))}</span></button>
       <ul class="dd-list" role="listbox">${ids.map(id => `<li role="option" data-value="${id}" class="${id === value ? "selected" : ""}">${themeName(id)}</li>`).join("")}</ul>
     </div>`;
     const sync = !!settings.systemTheme;
-    const toggleTop = ROW_TOP + 56; // 시스템 연동은 일반 테마 바로 아래에 고정하고, 라이트/다크 테마는 그 아래에 나타난다.
-    const tight = 52; // 라이트 테마, 다크 테마, 시스템 연동 사이의 간격
-    // 라이트/다크 테마 옵션은 시스템 연동을 켰을 때만 보인다.
-    const modeRows = sync ? `${dropdown("lightTheme", "라이트 테마", toggleTop + tight, pickTheme(settings.lightTheme, LIGHT_THEMES, "cloudroom"), LIGHT_THEMES)}
-    ${dropdown("darkTheme", "다크 테마", toggleTop + tight * 2, pickTheme(settings.darkTheme, DARK_THEMES, "darkcloud"), DARK_THEMES)}` : "";
+    // 시스템 연동은 맨 위에 두고, 끄면 일반 테마, 켜면 라이트/다크 테마가 그 아래에 나타난다.
+    const rowStep = 52;
+    const themeRows = sync
+      ? `${dropdown("lightTheme", "라이트 테마", ROW_TOP + rowStep, pickTheme(settings.lightTheme, LIGHT_THEMES, "cloudroom"), LIGHT_THEMES)}
+    ${dropdown("darkTheme", "다크 테마", ROW_TOP + rowStep * 2, pickTheme(settings.darkTheme, DARK_THEMES, "darkcloud"), DARK_THEMES)}`
+      : dropdown("theme", "일반 테마", ROW_TOP + rowStep, pickTheme(settings.theme, THEMES.map(([id]) => id), "cloudroom"), THEMES.map(([id]) => id));
+    // 화면: 채팅 메시지 글자 크기
+    const screenHead = ROW_TOP + rowStep * (sync ? 2 : 1) + 62;
+    const chatTop = screenHead + ROW_TOP - 25;
+    const chatPercent = chatScalePercent();
+    const screenRows = `<h2 class="heading" style="top:${screenHead}px">채팅</h2>
+    <div class="chat-size-block" style="top:${chatTop}px">
+      ${chatSampleMarkup()}
+      <div class="volume-label">채팅 메시지 크기</div>
+      <input class="volume-slider" data-pref="chatScale" style="--percent:${(chatPercent - CHAT_SCALE_MIN) / (CHAT_SCALE_MAX - CHAT_SCALE_MIN) * 100}%" type="range" min="${CHAT_SCALE_MIN}" max="${CHAT_SCALE_MAX}" value="${chatPercent}" aria-label="채팅 메시지 크기">
+      <output class="volume-tooltip" data-volume-for="chatScale">${chatPercent}%</output>
+    </div>`;
     return `<h2 class="heading" style="top:25px">테마</h2>
-    ${dropdown("theme", "일반 테마", ROW_TOP, pickTheme(settings.theme, THEMES.map(([id]) => id), "cloudroom"), THEMES.map(([id]) => id), sync)}
-    <div class="toggle-row" style="top:${toggleTop}px"><span>시스템 연동</span><input data-pref="systemTheme" type="checkbox" ${sync ? "checked" : ""}></div>
-    ${modeRows}`;
+    <div class="toggle-row" style="top:${ROW_TOP}px"><span>시스템 연동</span><input data-pref="systemTheme" type="checkbox" ${sync ? "checked" : ""}></div>
+    ${themeRows}
+    ${screenRows}`;
   }
   if (settingsTab === "notify") {
     const states = settings.notificationSounds || {};
@@ -2656,7 +2734,8 @@ function bindSettings() {
     }
     if (input.dataset.pref === "channelBalanceEnabled") { updateBalanceState(); document.querySelector(".balance-title b").textContent = balanceLabel(); }
     if (input.dataset.pref === "use24h") refreshChatList();
-    if (input.type === "range" && input.dataset.pref !== "channelBalance") input.style.setProperty("--percent", `${input.value}%`);
+    if (input.type === "range" && input.dataset.pref !== "channelBalance") input.style.setProperty("--percent", `${(Number(input.value) - (Number(input.min) || 0)) / Math.max(1, (Number(input.max) || 100) - (Number(input.min) || 0)) * 100}%`);
+    if (input.dataset.pref === "chatScale") resizeStage();
     syncSoundState();
     const output = document.querySelector(`[data-volume-for="${input.dataset.pref}"]`);
     if (output) { output.textContent = `${input.value}%`; positionVolumeTooltip(input, output); }
@@ -3084,6 +3163,7 @@ async function initialize() {
     if (Date.now() - settings.leftAt < LEFT_GRACE_MS) rememberSeat(settings, settings.resumeCode, settings.resumeKey, false, true, settings.leftAt);
   }
   migrateLegacyChatCache();
+  void applyMinWindowSize();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
   settings.channelBalance = Math.max(BALANCE_MIN, Math.min(BALANCE_MAX, Number(settings.channelBalance) || 60));
   applyTheme();
