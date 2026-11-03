@@ -389,7 +389,7 @@ fn placement_for(state: &SoundState, who: Who) -> Option<Placement> {
     let depth = (seat / 4) as f32 / 3.0;
     let (mut left, mut right) = (1.0f32, 1.0f32);
     if state.channel_balance_enabled {
-        let balance = if state.channel_balance > 0.0 { state.channel_balance.clamp(50.0, 90.0) } else { 60.0 };
+        let balance = if state.channel_balance > 0.0 { state.channel_balance.clamp(55.0, 90.0) } else { 60.0 };
         let far = (100.0 - balance) / balance;
         let strength = if x.abs() > 0.5 { 1.0 } else { 0.5 };
         let far_gain = 1.0 - strength * (1.0 - far);

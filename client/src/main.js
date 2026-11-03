@@ -27,6 +27,9 @@ const soundAssetUrls = import.meta.glob("../resources/sounds/**/*.wav", { eager:
 const soundPackManifests = import.meta.glob("../resources/sounds/**/pack.json", { eager: true, import: "default" });
 
 const DEVICE_FOLDERS = { Key: "Device_Keyboard", Mouse: "Device_Mouse", Pen: "Device_Pen" };
+// 채널 밸런스 비율의 범위(내 쪽 : 반대쪽). 55:45 아래로 내리면 밸런스를 쓰지 않는 상태와 거의 같아지므로 막는다.
+const BALANCE_MIN = 55;
+const BALANCE_MAX = 90;
 const NOTIFICATION_FOLDER = "Notifications";
 const stripOrder = name => name.replace(/^\d+_/, "");
 
@@ -1568,7 +1571,7 @@ function effectsMarkup(shift = 0) {
     <div class="toggle-row" style="top:${581 - shift}px"><span>가상 서라운드</span><input data-pref="spatialAudio" type="checkbox" ${settings.spatialAudio ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${633 - shift}px"><span>채널 밸런스</span><input data-pref="channelBalanceEnabled" type="checkbox" ${on ? "checked" : ""}></div>
     <div class="balance-title${on ? "" : " disabled"}" style="top:${687 - shift}px"><span>밸런스 비율</span><b>${balanceLabel()}</b></div>
-    <div class="balance-control${on ? "" : " disabled"}" style="top:${725 - shift}px"><span class="person marked"><i></i><b><em>나</em></b></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-50)/40}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="50" max="90" value="${settings.channelBalance}" ${on ? "" : "disabled"}></div><span class="person thumb-person"><i></i><b></b></span></div>`;
+    <div class="balance-control${on ? "" : " disabled"}" style="top:${725 - shift}px"><span class="person marked"><i></i><b><em>나</em></b></span><div class="balance-slider" style="--ratio:${(settings.channelBalance-BALANCE_MIN)/(BALANCE_MAX-BALANCE_MIN)}"><span class="balance-rail"><i></i></span><input data-pref="channelBalance" type="range" min="${BALANCE_MIN}" max="${BALANCE_MAX}" value="${settings.channelBalance}" ${on ? "" : "disabled"}></div><span class="person thumb-person"><i></i><b></b></span></div>`;
 }
 
 function accountMarkup() {
@@ -2289,7 +2292,7 @@ function placementFor(slot) {
   let left = 1;
   let right = 1;
   if (settings.channelBalanceEnabled) {
-    const balance = Math.max(50, Math.min(90, Number(settings.channelBalance) || 60));
+    const balance = Math.max(BALANCE_MIN, Math.min(BALANCE_MAX, Number(settings.channelBalance) || 60));
     const far = (100 - balance) / balance;
     const strength = Math.abs(x) > 0.5 ? 1 : 0.5;
     const farGain = 1 - strength * (1 - far);
@@ -2649,7 +2652,7 @@ function bindSettings() {
     settings[input.dataset.pref] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
     if (input.dataset.pref === "channelBalance") {
       document.querySelector(".balance-title b").textContent = balanceLabel();
-      input.closest(".balance-slider")?.style.setProperty("--ratio", String((settings.channelBalance-50)/40));
+      input.closest(".balance-slider")?.style.setProperty("--ratio", String((settings.channelBalance-BALANCE_MIN)/(BALANCE_MAX-BALANCE_MIN)));
     }
     if (input.dataset.pref === "channelBalanceEnabled") { updateBalanceState(); document.querySelector(".balance-title b").textContent = balanceLabel(); }
     if (input.dataset.pref === "use24h") refreshChatList();
@@ -3082,6 +3085,7 @@ async function initialize() {
   }
   migrateLegacyChatCache();
   if (settings.channelBalance === 50 && !settings.channelBalanceEnabled) settings.channelBalance = 60;
+  settings.channelBalance = Math.max(BALANCE_MIN, Math.min(BALANCE_MAX, Number(settings.channelBalance) || 60));
   applyTheme();
   // 시스템의 라이트/다크 모드가 바뀌면 "시스템 연동 테마"를 켠 경우에 바로 따라간다.
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => { if (settings.systemTheme) applyTheme(); });
