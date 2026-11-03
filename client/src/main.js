@@ -955,11 +955,24 @@ function formatChatTime(ms) {
 
 const CHAT_URL = /https:\/\/[A-Za-z0-9][A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*/g;
 
+// 문장 부호가 링크 끝에 붙은 경우만 떼어 낸다. 닫는 괄호는 짝이 되는 여는 괄호가 링크 안에 있으면 링크의 일부로 둔다.
+// (예: https://namu.wiki/w/%EC%86%8C%EB%82%98%ED%8B%B0%EB%84%A4(%EC%98%81%ED%99%94) 의 마지막 ")")
+function trimUrlEnd(url) {
+  const opener = { ")": "(", "]": "[" };
+  while (url.length) {
+    const end = url[url.length - 1];
+    if (/[.,!?;:'*]/.test(end)) { url = url.slice(0, -1); continue; }
+    if (opener[end] && url.split(end).length > url.split(opener[end]).length) { url = url.slice(0, -1); continue; }
+    break;
+  }
+  return url;
+}
+
 function chatTextMarkup(text) {
   let out = "";
   let last = 0;
   for (const match of text.matchAll(CHAT_URL)) {
-    const url = match[0].replace(/[.,!?;:)\]'*]+$/, "");
+    const url = trimUrlEnd(match[0]);
     let valid = false;
     try { valid = new URL(url).protocol === "https:" && url.length > 8; } catch { valid = false; }
     if (!valid) continue;
@@ -1206,35 +1219,37 @@ function migrateLegacyChatCache() {
     .catch(error => diagnosticLog(`chatCache: import failed: ${error}`));
 }
 
-function showLinkTip(link, event) {
+// "링크 연결" 안내는 링크의 맨 위(여러 줄이면 전체 상자의 위) 가운데에만 띄운다. 커서를 따라 움직이지 않는다.
+let linkTipFor = null;
+function showLinkTip(link) {
+  if (linkTipFor === link) return;
   const panel = document.querySelector("#chat-panel");
   const tip = document.querySelector("#link-tip");
   if (!panel || !tip) return;
   const panelRect = panel.getBoundingClientRect();
   const scale = panelRect.width / panel.offsetWidth || 1;
-  const rects = [...link.getClientRects()];
-  const rect = rects.find(r => event.clientY >= r.top && event.clientY <= r.bottom) || rects[0];
-  if (!rect) return;
+  const rect = link.getBoundingClientRect();
   const width = tip.offsetWidth;
   const height = tip.offsetHeight;
-  const left = Math.max(4, Math.min((event.clientX - panelRect.left) / scale - width / 2, panel.offsetWidth - width - 4));
+  const left = Math.max(4, Math.min((rect.left + rect.width / 2 - panelRect.left) / scale - width / 2, panel.offsetWidth - width - 4));
   let top = (rect.top - panelRect.top) / scale - height - 6;
   if (top < 4) top = (rect.bottom - panelRect.top) / scale + 6;
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
   tip.classList.add("visible");
+  linkTipFor = link;
 }
 
-function hideLinkTip() { document.querySelector("#link-tip")?.classList.remove("visible"); }
+function hideLinkTip() { document.querySelector("#link-tip")?.classList.remove("visible"); linkTipFor = null; }
 
 function bindChatLinks(body) {
   body.addEventListener("mouseover", event => {
     const link = event.target.closest?.(".chat-link");
-    if (link) showLinkTip(link, event);
+    if (link) showLinkTip(link);
   });
   body.addEventListener("mousemove", event => {
     const link = event.target.closest?.(".chat-link");
-    if (link) showLinkTip(link, event); else hideLinkTip();
+    if (link) showLinkTip(link); else hideLinkTip();
   });
   body.addEventListener("mouseleave", hideLinkTip);
   body.addEventListener("scroll", hideLinkTip, { passive: true });
