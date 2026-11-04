@@ -1,13 +1,14 @@
 # Cloudroom
 
 여러 사람이 한 세션에 들어와 서로의 키보드·마우스 입력 소리를 공유하는 프로그램입니다.
-클라이언트와 서버 모두 Rust 기반이며, 데스크톱 UI는 Tauri를 사용합니다.
+서버와 데스크톱 클라이언트는 Rust 기반이며, 데스크톱 UI는 Tauri를 사용합니다. Android 클라이언트는 Kotlin + Jetpack Compose로 구현합니다.
 키보드의 입력은 열 단위만 인식하고 어떤 글자를 눌렀는지는 서버나 다른 사용자에게 전달되지 않습니다.
 
 ## 구성
 
 - `server` Rust HTTP/WebSocket 서버, 계정 관리 및 세션 중계
 - `client` Rust + Tauri 데스크톱 클라이언트와 소리·단어 리소스
+- `client-apk` Android 클라이언트, APK 빌드와 실기기 테스트. [사용법](client-apk/README.md) · [Windows 기능 이식 상태](client-apk/FEATURES.md)
 - `tools/make_sounds.py`, `tools/make_icon.py` 클라이언트 리소스 생성 도구
 
 ## 서버 실행
