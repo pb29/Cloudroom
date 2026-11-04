@@ -127,6 +127,7 @@ struct Member {
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
     limiter: Mutex<(f64, Instant)>,
+    guard: Mutex<InputGuard>,
     chat_flood: Mutex<(VecDeque<Instant>, Option<Instant>)>,
     room: Mutex<Option<Weak<Room>>>,
     joined_at: Mutex<i64>,
@@ -666,7 +667,7 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), guard: Mutex::new(InputGuard::new(Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -930,6 +931,8 @@ fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
     let slot = member.slot.lock().unwrap().unwrap_or(0).min(255) as u8;
     for event in bytes.chunks_exact(CLIENT_EVENT_SIZE) {
         if !KNOWN_KINDS.contains(&event[0]) { continue; }
+        // 입력 폭주로 막힌 사용자의 입력은 세지도, 다른 사람에게 전달하지도 않는다. (입력 중 표시도 뜨지 않는다)
+        if !member.guard.lock().unwrap().observe(Instant::now()) { continue; }
         member.events.fetch_add(1, Ordering::Relaxed); // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
         if !consume_event(member) { continue; }
         let slots = room.slots.lock().unwrap();
@@ -938,6 +941,45 @@ fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
         }
     }
 }
+// 입력 폭주 차단: 10초 넘게 1초에 8회 이상 계속 입력하는 사용자는, 1초에 5회 이하로 내려갈 때까지 입력이 막힌다.
+// 막힌 동안에도 도착하는 입력으로 속도를 계속 재므로, 계속 빠르게 입력하면 막힌 상태가 이어진다.
+const FLOOD_RATE: u32 = 8;
+const FLOOD_SECONDS: u32 = 10;
+const FLOOD_RELEASE_RATE: u32 = 5;
+
+struct InputGuard { second_start: Instant, count: u32, streak: u32, blocked: bool }
+
+impl InputGuard {
+    fn new(now: Instant) -> Self { InputGuard { second_start: now, count: 0, streak: 0, blocked: false } }
+
+    // 1초가 끝날 때마다 그 1초 동안의 입력 수로 상태를 바꾼다.
+    fn finish_second(&mut self, count: u32) {
+        if self.blocked {
+            if count <= FLOOD_RELEASE_RATE { self.blocked = false; self.streak = 0; }
+        } else if count >= FLOOD_RATE {
+            self.streak += 1;
+            if self.streak > FLOOD_SECONDS { self.blocked = true; }
+        } else {
+            self.streak = 0;
+        }
+    }
+
+    // 입력이 하나 도착할 때 부른다. 이 입력을 받아들여도 되면 true.
+    fn observe(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.second_start).as_secs();
+        if elapsed >= 1 {
+            let finished = self.count;
+            self.finish_second(finished);
+            // 입력이 없던 1초들은 0회로 센다. 오래 쉬었으면 상태가 풀린다.
+            for _ in 1..elapsed.min(FLOOD_SECONDS as u64 + 2) { self.finish_second(0); }
+            self.second_start += Duration::from_secs(elapsed);
+            self.count = 0;
+        }
+        self.count += 1;
+        !self.blocked
+    }
+}
+
 fn consume_event(member: &Arc<Member>) -> bool {
     let now = Instant::now(); let mut limiter = member.limiter.lock().unwrap();
     limiter.0 = (limiter.0 + now.duration_since(limiter.1).as_secs_f64() * 10.0).min(10.0); limiter.1 = now;
@@ -1121,6 +1163,60 @@ fn env_int(name: &str, fallback: i64, min: i64, max: i64) -> i64 { std::env::var
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 1초에 per_second회씩 seconds초 동안 입력한다. (start부터 시작해 끝난 시각을 돌려준다)
+    fn type_for(guard: &mut InputGuard, start: Instant, from_second: u64, seconds: u64, per_second: u64) -> (Instant, bool) {
+        let mut last_allowed = true;
+        for second in from_second..from_second + seconds {
+            for n in 0..per_second {
+                let at = start + Duration::from_millis(second * 1000 + n * (1000 / per_second.max(1)));
+                last_allowed = guard.observe(at);
+            }
+        }
+        (start + Duration::from_secs(from_second + seconds), last_allowed)
+    }
+
+    #[test]
+    fn input_guard_blocks_after_ten_seconds_of_fast_typing_and_releases_below_five_per_second() {
+        let start = Instant::now();
+        let mut guard = InputGuard::new(start);
+        // 1초에 8회로 10초 동안은 아직 막지 않는다.
+        let (_, allowed) = type_for(&mut guard, start, 0, 10, 8);
+        assert!(allowed, "10초까지는 막지 않는다");
+        // 10초를 넘기면(11번째 1초가 끝나는 순간) 막힌다.
+        let (_, allowed) = type_for(&mut guard, start, 10, 2, 8);
+        assert!(!allowed, "10초를 넘으면 막는다");
+        // 막힌 뒤에도 1초에 6회로 계속 입력하면 풀리지 않는다.
+        let (_, allowed) = type_for(&mut guard, start, 12, 3, 6);
+        assert!(!allowed, "5회를 넘게 계속 입력하면 계속 막는다");
+        // 1초에 5회 이하로 내려가면 풀린다.
+        let (_, allowed) = type_for(&mut guard, start, 15, 3, 5);
+        assert!(allowed, "1초에 5회 이하면 풀린다");
+    }
+
+    #[test]
+    fn input_guard_does_not_block_short_bursts_or_slower_typing() {
+        let start = Instant::now();
+        let mut guard = InputGuard::new(start);
+        // 7회/초는 오래 해도 막지 않는다.
+        let (_, allowed) = type_for(&mut guard, start, 0, 30, 7);
+        assert!(allowed);
+        // 8회/초를 9초 하고 잠깐 쉬면 연속이 끊겨서 다시 10초를 채워야 막힌다.
+        let mut guard = InputGuard::new(start);
+        let (_, allowed) = type_for(&mut guard, start, 0, 9, 8);
+        assert!(allowed);
+        let (_, allowed) = type_for(&mut guard, start, 10, 9, 8);
+        assert!(allowed, "중간에 1초 쉬면 연속 시간이 처음부터 다시 쌓인다");
+    }
+
+    #[test]
+    fn input_guard_releases_after_a_long_pause() {
+        let start = Instant::now();
+        let mut guard = InputGuard::new(start);
+        type_for(&mut guard, start, 0, 12, 8);
+        assert!(!guard.observe(start + Duration::from_millis(12_500)), "막힌 상태");
+        assert!(guard.observe(start + Duration::from_secs(40)), "오래 쉬면 풀린다");
+    }
 
     fn init_keys() { let _ = TICKET_KEYS.set(TicketKeys { secret: vec![7u8; 32], boot: "test".into() }); }
 

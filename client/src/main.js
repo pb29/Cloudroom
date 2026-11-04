@@ -1460,6 +1460,25 @@ function formatStay(seconds) {
   return parts.length ? parts.join(" ") : "1분 미만";
 }
 
+// 개발 빌드에서는 입력한 횟수 옆에 최근 10초 동안 입력한 횟수를 붙여 입력 속도를 보여 준다. 소리 이벤트를 받을 때마다 사용자별로 시각을 모은다.
+const INPUT_RATE_WINDOW_MS = 10000;
+const recentInputs = new Map(); // slot -> 최근 입력 시각 목록
+function recordRecentInput(slot) {
+  if (!buildHash) return;
+  const now = Date.now();
+  const times = recentInputs.get(slot) || [];
+  times.push(now);
+  while (times.length && now - times[0] > INPUT_RATE_WINDOW_MS) times.shift();
+  recentInputs.set(slot, times);
+}
+function inputCountText(data) {
+  const total = `${Number(data.events || 0).toLocaleString("ko-KR")}회`;
+  if (!buildHash) return total;
+  const now = Date.now();
+  const recent = (recentInputs.get(data.slot) || []).filter(time => now - time <= INPUT_RATE_WINDOW_MS).length;
+  return `${total} / ${recent}회`;
+}
+
 function profileDialogMarkup() {
   const data = profileData;
   const nick = String(data.nick || "게스트");
@@ -1472,7 +1491,7 @@ function profileDialogMarkup() {
   const rows = [];
   if (data.created) rows.push(["가입 시기:", formatDate(data.created)]);
   rows.push(["이 구름에서 머무른 시간:", formatStay(Number(data.stayed) || 0), "stayed"]);
-  rows.push(["이 구름에서 입력한 횟수:", `${Number(data.events || 0).toLocaleString("ko-KR")}회`, "events"]);
+  rows.push(["이 구름에서 입력한 횟수:", inputCountText(data), "events"]);
   const mine = data.slot === mySlot;
   const icon = mine
     ? `<button class="profile-emoji" id="profile-pick-emoji" type="button" aria-label="아이콘 변경">${emojiImg(data.emoji || DEFAULT_EMOJI)}<span class="tip">아이콘 변경</span></button>`
@@ -1498,7 +1517,7 @@ function updateProfileStats() {
     if (node && node.nodeValue !== ` ${value}`) node.nodeValue = ` ${value}`;
   };
   set("stayed", formatStay(Number(data.stayed) || 0));
-  set("events", `${Number(data.events || 0).toLocaleString("ko-KR")}회`);
+  set("events", inputCountText(data));
 }
 
 function bindProfileDialog() {
@@ -2493,6 +2512,7 @@ function leaveSession(keepSeat = false) {
 function receiveSoundEvents(data, played = false) {
   const bytes = new Uint8Array(data);
   for (let i = 0; i + 2 < bytes.length; i += 3) {
+    recordRecentInput(bytes[i]);
     const sender = sessionMembers.find(member => member.slot === bytes[i]);
     if (sender && isMuted(sender)) continue;
     flashSpeaking(bytes[i]);
