@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
 use tauri::{Emitter, Manager, State};
-use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message}, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL}, Message}, MaybeTlsStream, WebSocketStream};
 
 pub mod protocol;
 mod input;
@@ -15,6 +15,23 @@ mod mixer;
 mod audio;
 mod soundcore;
 mod cachefile;
+// 서버와 주고받는 입력 프레임 형식. 접속할 때 cloudroom-v2(세기 없는 형식)와 cloudroom-v1(옛 형식)을 함께 제안하고, 서버가 고른 쪽을 따른다.
+//  - v1: 보낼 때 [종류, 세기], 받을 때 [자리, 종류, 세기]
+//  - v2: 보낼 때 [종류], 받을 때 [자리, 종류]
+// 세기는 쓰이지 않는 값(항상 255)이다. 그 아래 소리·화면 코드는 계속 [자리, 종류, 세기]로 다루므로 연결 경계에서만 바꾼다.
+static COMPACT_EVENTS: AtomicBool = AtomicBool::new(false);
+const EVENT_VELOCITY: u8 = 255;
+
+// 서버가 v2로 보낸 [자리, 종류]들을 [자리, 종류, 세기]로 펼친다. (끝에 남는 한 바이트는 버린다)
+fn expand_compact_events(data: &[u8]) -> Vec<u8> {
+    data.chunks_exact(2).flat_map(|event| [event[0], event[1], EVENT_VELOCITY]).collect()
+}
+
+// 보낼 입력 [종류, 세기]들을 현재 연결의 형식으로 바꾼다. v2면 종류만 남긴다.
+fn wire_client_events(data: Vec<u8>) -> Vec<u8> {
+    if COMPACT_EVENTS.load(Ordering::Relaxed) { data.chunks(2).map(|event| event[0]).collect() } else { data }
+}
+
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
@@ -755,6 +772,8 @@ async fn connect_session(
         let value = format!("Bearer {token}");
         request.headers_mut().insert(AUTHORIZATION, value.parse().map_err(|_| "invalid_token".to_owned())?);
     }
+    // 두 형식을 함께 제안한다. 옛 서버는 v1만 알아서 v1을 고르고, 새 서버는 v2를 고른다. (제안했는데 하나도 고르지 않으면 연결이 실패하므로 v1도 함께 넣는다)
+    request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, "cloudroom-v2, cloudroom-v1".parse().map_err(|_| "invalid_protocol".to_owned())?);
 
     let (stream, response) = tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async_with_config(request, None, true))
         .await.map_err(|_| "websocket_timeout".to_owned())?
@@ -762,6 +781,8 @@ async fn connect_session(
             tokio_tungstenite::tungstenite::Error::Http(response) => format!("websocket_http_{}", response.status().as_u16()),
             other => format!("websocket_connect: {other}"),
         })?;
+    // 서버가 고른 형식. v2를 골랐으면 입력 프레임에서 세기를 빼고 주고받는다.
+    let compact = response.headers().get(SEC_WEBSOCKET_PROTOCOL).is_some_and(|protocol| protocol.as_bytes() == b"cloudroom-v2");
     let (mut writer, mut reader) = stream.split();
     let sounds = serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string();
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
@@ -803,6 +824,7 @@ async fn connect_session(
             return Err("session_cancelled".into());
         }
         *guard = Some(writer);
+        COMPACT_EVENTS.store(compact, Ordering::Relaxed);
         clear_pending_messages();
     }
 
@@ -822,11 +844,12 @@ async fn connect_session(
                     deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}), deferrable);
                 }
                 Ok(Message::Binary(data)) => {
+                    let data = if compact { expand_compact_events(&data) } else { data.to_vec() };
                     // 다른 참가자의 입력 소리는 Rust가 바로 재생하고, JS에는 화면 표시용으로만 알린다.
                     let played = soundcore::on_session_binary(&app_for_reader, &data);
                     // 소리를 Rust가 이미 재생했고 창이 보이지 않으면, 화면 표시용 이벤트로 WebView를 깨울 필요가 없다.
                     if played && !window_shown() { continue; }
-                    let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data.to_vec(), "played":played}));
+                    let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data, "played":played}));
                 }
                 Ok(Message::Close(frame)) => {
                     close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
@@ -883,7 +906,7 @@ async fn send_session_text(session: State<'_, SessionState>, text: String) -> Re
 async fn send_session_binary(session: State<'_, SessionState>, data: Vec<u8>) -> Result<(), String> {
     let mut guard = session.writer.lock().await;
     let writer = guard.as_mut().ok_or_else(|| "session_not_connected".to_owned())?;
-    writer.send(Message::Binary(data.into())).await.map_err(|e| format!("websocket_send: {e}"))
+    writer.send(Message::Binary(wire_client_events(data).into())).await.map_err(|e| format!("websocket_send: {e}"))
 }
 
 // Rust가 직접 서버로 보내는 텍스트 메시지. 연결되어 있지 않으면 조용히 무시한다.
@@ -900,7 +923,7 @@ pub(crate) async fn send_binary(app: &tauri::AppHandle, data: Vec<u8>) {
     let session = app.state::<SessionState>();
     let mut guard = session.writer.lock().await;
     if let Some(writer) = guard.as_mut() {
-        let _ = writer.send(Message::Binary(data.into())).await;
+        let _ = writer.send(Message::Binary(wire_client_events(data).into())).await;
     }
 }
 
@@ -1734,6 +1757,28 @@ mod migrate_tests {
         migrate_settings_file(&new2, &[legacy2.clone()]);
         assert_eq!(fs::read_to_string(&new2).unwrap(), "old");
         assert!(legacy2.parent().unwrap().join("other.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod event_format_tests {
+    use super::*;
+
+    #[test]
+    fn compact_frames_expand_to_the_three_byte_form_the_rest_of_the_app_uses() {
+        assert_eq!(expand_compact_events(&[3, 16, 5, 40]), vec![3, 16, 255, 5, 40, 255]);
+        assert_eq!(expand_compact_events(&[3, 16, 9]), vec![3, 16, 255], "끝에 남는 한 바이트는 버린다");
+        assert!(expand_compact_events(&[]).is_empty());
+    }
+
+    #[test]
+    fn outgoing_events_drop_the_velocity_only_on_compact_connections() {
+        // 이 테스트가 전역 값을 바꾸므로 같은 값을 쓰는 다른 테스트가 없어야 한다.
+        COMPACT_EVENTS.store(false, Ordering::Relaxed);
+        assert_eq!(wire_client_events(vec![16, 255]), vec![16, 255]);
+        COMPACT_EVENTS.store(true, Ordering::Relaxed);
+        assert_eq!(wire_client_events(vec![16, 255, 40, 255]), vec![16, 40]);
+        COMPACT_EVENTS.store(false, Ordering::Relaxed);
     }
 }
 
