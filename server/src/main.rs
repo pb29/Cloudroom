@@ -28,6 +28,13 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const KNOWN_KINDS: &[u8] = &[0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,32,33,40,41,42,43,44,45,46,47,48,49];
 const TEXT_LIMIT: usize = 1024;
 const CLIENT_EVENT_SIZE: usize = 2;
+// 입력 프레임 형식은 접속할 때 협상한 부 프로토콜에 따라 다르다.
+//  - cloudroom-v1(또는 협상 없음): 클라이언트 -> 서버 [종류, 세기]*, 서버 -> 클라이언트 [자리, 종류, 세기]*
+//  - cloudroom-v2(compact): 클라이언트 -> 서버 [종류]*, 서버 -> 클라이언트 [자리, 종류]*
+// 세기는 쓰이지 않는 값(항상 255)이라 v2에는 없다. v1과 v2 사이에서는 255로 채워 서로 호환한다.
+const PROTOCOL_COMPACT: &str = "cloudroom-v2";
+const PROTOCOL_LEGACY: &str = "cloudroom-v1";
+const DEFAULT_VELOCITY: u8 = 255;
 const MAX_FRAME_EVENTS: usize = 32;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
@@ -126,6 +133,7 @@ struct Member {
     sounds: Mutex<(Option<String>, Option<String>, Option<String>, Option<String>)>,
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
+    compact: bool,
     limiter: Mutex<(f64, Instant)>,
     guard: Mutex<InputGuard>,
     chat_flood: Mutex<(VecDeque<Instant>, Option<Instant>)>,
@@ -660,14 +668,15 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
     let token = bearer(&headers).or_else(|| requested_protocols(&headers).into_iter().find_map(|p| p.strip_prefix("cloudroom-auth.").map(str::to_owned)));
     let user = match token { Some(t) => match state.resolve_token(&t) { Some(u) => Some(u), None => return StatusCode::UNAUTHORIZED.into_response() }, None => None };
     let permit = match state.0.connections.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-    ws.max_message_size(TEXT_LIMIT).max_frame_size(TEXT_LIMIT).protocols(["cloudroom-v1".to_owned()])
+    ws.max_message_size(TEXT_LIMIT).max_frame_size(TEXT_LIMIT).protocols([PROTOCOL_COMPACT.to_owned(), PROTOCOL_LEGACY.to_owned()])
         .on_upgrade(move |socket| websocket(socket, state, q.nick.trim().to_owned(), user, permit)).into_response()
 }
 
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
+    let compact = socket.protocol().is_some_and(|protocol| protocol.as_bytes() == PROTOCOL_COMPACT.as_bytes());
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, limiter: Mutex::new((10.0, Instant::now())), guard: Mutex::new(InputGuard::new(Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
+    let member = Arc::new(Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(None), tx, compact, limiter: Mutex::new((10.0, Instant::now())), guard: Mutex::new(InputGuard::new(Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() });
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -691,7 +700,7 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
                     Outgoing::Event(..) => "event".to_owned(),
                     Outgoing::Close => String::new(),
                 };
-                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(vec![slot, kind, velocity].into()), Outgoing::Close => break };
+                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(encode_server_event(slot, kind, velocity, compact).into()), Outgoing::Close => break };
                 if sink.send(msg).await.is_err() {
                     eprintln!("WebSocket: failed to send {label} frame");
                     end_reason = "frame send failed";
@@ -923,21 +932,33 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
         _ => {}
     }
 }
+// 클라이언트가 보낸 입력 프레임을 (종류, 세기) 목록으로 푼다. 형식이 맞지 않으면 None.
+fn parse_client_events(bytes: &[u8], compact: bool) -> Option<Vec<(u8, u8)>> {
+    let size = if compact { 1 } else { CLIENT_EVENT_SIZE };
+    if bytes.len() < size || bytes.len() % size != 0 || bytes.len() / size > MAX_FRAME_EVENTS { return None; }
+    Some(bytes.chunks_exact(size).map(|event| (event[0], if compact { DEFAULT_VELOCITY } else { event[1] })).collect())
+}
+
+// 서버가 클라이언트에게 보낼 입력 프레임 하나를 만든다.
+fn encode_server_event(slot: u8, kind: u8, velocity: u8, compact: bool) -> Vec<u8> {
+    if compact { vec![slot, kind] } else { vec![slot, kind, velocity] }
+}
+
 fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
     if member.left.load(Ordering::Relaxed) { return; }
-    if bytes.len() < CLIENT_EVENT_SIZE || bytes.len() % CLIENT_EVENT_SIZE != 0 || bytes.len() / CLIENT_EVENT_SIZE > MAX_FRAME_EVENTS { return; }
+    let Some(events) = parse_client_events(bytes, member.compact) else { return };
     let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
     let Some(room) = room else { return; };
     let slot = member.slot.lock().unwrap().unwrap_or(0).min(255) as u8;
-    for event in bytes.chunks_exact(CLIENT_EVENT_SIZE) {
-        if !KNOWN_KINDS.contains(&event[0]) { continue; }
+    for (kind, velocity) in events {
+        if !KNOWN_KINDS.contains(&kind) { continue; }
         // 입력 폭주로 막힌 사용자의 입력은 세지도, 다른 사람에게 전달하지도 않는다. (입력 중 표시도 뜨지 않는다)
         if !member.guard.lock().unwrap().observe(Instant::now()) { continue; }
         member.events.fetch_add(1, Ordering::Relaxed); // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
         if !consume_event(member) { continue; }
         let slots = room.slots.lock().unwrap();
         for recipient in slots.iter().flatten() {
-            if !Arc::ptr_eq(recipient, member) && !recipient.offline.load(Ordering::Relaxed) { let _ = recipient.tx.try_send(Outgoing::Event(slot, event[0], event[1])); }
+            if !Arc::ptr_eq(recipient, member) && !recipient.offline.load(Ordering::Relaxed) { let _ = recipient.tx.try_send(Outgoing::Event(slot, kind, velocity)); }
         }
     }
 }
@@ -1163,6 +1184,24 @@ fn env_int(name: &str, fallback: i64, min: i64, max: i64) -> i64 { std::env::var
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_frames_follow_the_negotiated_protocol() {
+        // v1: [종류, 세기]를 그대로 푼다. 세기가 들어 있어야 한다.
+        assert_eq!(parse_client_events(&[16, 255, 40, 200], false), Some(vec![(16, 255), (40, 200)]));
+        assert_eq!(parse_client_events(&[16], false), None, "v1은 2바이트 단위");
+        // v2: 종류만 오고, 세기는 255로 채운다.
+        assert_eq!(parse_client_events(&[16, 40, 41], true), Some(vec![(16, 255), (40, 255), (41, 255)]));
+        assert_eq!(parse_client_events(&[], true), None);
+        // 한 프레임에 담을 수 있는 입력 수 한도는 두 형식 모두 같다.
+        assert!(parse_client_events(&vec![16; MAX_FRAME_EVENTS], true).is_some());
+        assert!(parse_client_events(&vec![16; MAX_FRAME_EVENTS + 1], true).is_none());
+        assert!(parse_client_events(&vec![16; MAX_FRAME_EVENTS * 2], false).is_some());
+        assert!(parse_client_events(&vec![16; MAX_FRAME_EVENTS * 2 + 2], false).is_none());
+        // 서버가 보내는 프레임: v1은 3바이트, v2는 2바이트.
+        assert_eq!(encode_server_event(3, 16, 255, false), vec![3, 16, 255]);
+        assert_eq!(encode_server_event(3, 16, 255, true), vec![3, 16]);
+    }
 
     // 1초에 per_second회씩 seconds초 동안 입력한다. (start부터 시작해 끝난 시각을 돌려준다)
     fn type_for(guard: &mut InputGuard, start: Instant, from_second: u64, seconds: u64, per_second: u64) -> (Instant, bool) {

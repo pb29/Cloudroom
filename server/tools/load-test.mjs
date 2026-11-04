@@ -13,6 +13,8 @@
 //   --active <수>     방마다 입력을 보낼 사용자 수. 기본 4
 //   --rate <회>       입력하는 사용자 한 명이 1초에 보낼 입력 수. 기본 5 (실제 앱은 최대 10)
 //   --duration <초>   입력을 보낼 시간. 기본 20
+//   --protocol <v1|v2|mixed>  입력 프레임 형식. v2(기본)는 세기 없는 새 형식, v1은 옛 형식, mixed는 사용자를 번갈아 두 형식으로 접속시킨다.
+//                     지연은 v1 사용자끼리만 잴 수 있다. (v2 프레임에는 입력을 구분할 번호를 실을 곳이 없다)
 //   주의: 서버는 한 사용자가 10초 넘게 1초에 8회 이상 입력하면 입력을 막는다. --rate 8 이상으로 10초가 넘게 재면 막힘 동작도 함께 보인다.
 //
 // 보고 내용
@@ -35,6 +37,8 @@ const clientsPerRoom = number("clients", 8);
 const activePerRoom = Math.min(number("active", 4), clientsPerRoom);
 const rate = number("rate", 5);
 const duration = number("duration", 20);
+const protocolOption = args.protocol && args.protocol !== "true" ? args.protocol : "v2";
+if (!["v1", "v2", "mixed"].includes(protocolOption)) { console.error("--protocol은 v1, v2, mixed 중 하나여야 합니다."); process.exit(2); }
 const KINDS = [16, 40, 41, 42, 43, 0, 44]; // 서버가 아는 입력 종류(키보드 글자·스페이스·마우스 왼쪽)
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,15 +80,18 @@ const sentAt = new Map(); // `${방}:${자리}:${번호}` -> 보낸 시각(ms). 
 let sent = 0;
 let received = 0;
 let connectFailures = 0;
+let badFrames = 0;
 
-function connect(name, room) {
+function connect(name, room, index) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`${baseUrl.replace(/^http/, "ws").replace(/\/?$/, "/")}ws?nick=${encodeURIComponent(name)}`, "cloudroom-v1");
+    const wantCompact = protocolOption === "v2" || (protocolOption === "mixed" && index % 2 === 0);
+    const socket = new WebSocket(`${baseUrl.replace(/^http/, "ws").replace(/\/?$/, "/")}ws?nick=${encodeURIComponent(name)}`, wantCompact ? ["cloudroom-v2", "cloudroom-v1"] : "cloudroom-v1");
     socket.binaryType = "arraybuffer";
-    const client = { name, room, socket, slot: -1, sender: false, seq: 0, timer: null };
+    const client = { name, room, socket, compact: false, slot: -1, sender: false, seq: 0, timer: null };
     const timer = setTimeout(() => reject(new Error(`${name}: 연결 시간 초과`)), 10000);
     socket.addEventListener("open", () => {
       clearTimeout(timer);
+      client.compact = socket.protocol === "cloudroom-v2"; // 서버가 고른 형식을 따른다.
       socket.send(JSON.stringify({ t: "sounds", key: "plastic", mouse: "plastic", pen: "paper", emoji: "1f4a7" }));
       resolve(client);
     });
@@ -92,10 +99,14 @@ function connect(name, room) {
     socket.addEventListener("message", event => {
       if (typeof event.data === "string") return;
       const bytes = new Uint8Array(event.data);
-      for (let i = 0; i + 2 < bytes.length; i += 3) {
+      const size = client.compact ? 2 : 3; // v2는 [자리, 종류], v1은 [자리, 종류, 세기]
+      if (bytes.length % size !== 0) badFrames += 1;
+      for (let i = 0; i + size <= bytes.length; i += size) {
         received += 1;
-        const sentTime = sentAt.get(`${room}:${bytes[i]}:${bytes[i + 2]}`);
-        if (sentTime !== undefined) latencies.push(performance.now() - sentTime);
+        if (!client.compact) {
+          const sentTime = sentAt.get(`${room}:${bytes[i]}:${bytes[i + 2]}`);
+          if (sentTime !== undefined) latencies.push(performance.now() - sentTime);
+        }
       }
     });
   });
@@ -121,12 +132,12 @@ function enter(client, request) {
 
 async function setupRoom(roomIndex) {
   const clients = [];
-  const first = await connect(`LT-${roomIndex}-0`, roomIndex);
+  const first = await connect(`LT-${roomIndex}-0`, roomIndex, 0);
   const code = await enter(first, { t: "create", public: false, chat: false });
   clients.push(first);
   for (let i = 1; i < clientsPerRoom; i++) {
     try {
-      const client = await connect(`LT-${roomIndex}-${i}`, roomIndex);
+      const client = await connect(`LT-${roomIndex}-${i}`, roomIndex, i);
       await enter(client, { t: "join", code });
       clients.push(client);
     } catch (error) { connectFailures += 1; console.error(error.message); }
@@ -143,8 +154,8 @@ function startSending(client) {
     client.timer = setInterval(() => {
       if (client.socket.readyState !== WebSocket.OPEN) return;
       client.seq = (client.seq + 1) & 0xff;
-      sentAt.set(`${client.room}:${client.slot}:${client.seq}`, performance.now());
-      client.socket.send(new Uint8Array([kind, client.seq]));
+      if (!client.compact) sentAt.set(`${client.room}:${client.slot}:${client.seq}`, performance.now());
+      client.socket.send(new Uint8Array(client.compact ? [kind] : [kind, client.seq]));
       sent += 1;
     }, period);
   }, Math.random() * period);
@@ -152,7 +163,7 @@ function startSending(client) {
 
 async function main() {
   if (args.server && args.server !== "true") await startServer(args.server);
-  console.log(`서버 ${baseUrl}  방 ${rooms}개 x 사용자 ${clientsPerRoom}명 (입력 ${activePerRoom}명 x 초당 ${rate}회), ${duration}초`);
+  console.log(`형식 ${protocolOption}  서버 ${baseUrl}  방 ${rooms}개 x 사용자 ${clientsPerRoom}명 (입력 ${activePerRoom}명 x 초당 ${rate}회), ${duration}초`);
 
   const all = [];
   const setupStart = performance.now();
@@ -185,6 +196,7 @@ async function main() {
   console.log(`  보낸 입력        ${sent}회 (초당 ${(sent / duration).toFixed(1)})`);
   console.log(`  전달받은 입력    ${received}회 (초당 ${(received / duration).toFixed(1)})`);
   console.log(`  전달 비율        ${expected ? ((received / expected) * 100).toFixed(1) : "-"}%  (기대 ${expected}회)`);
+  if (badFrames) console.log(`  형식이 맞지 않은 프레임  ${badFrames}개`);
   console.log(`  지연(ms)         p50 ${percentile(sorted, 0.5).toFixed(1)}  p95 ${percentile(sorted, 0.95).toFixed(1)}  p99 ${percentile(sorted, 0.99).toFixed(1)}  최대 ${(sorted[sorted.length - 1] ?? 0).toFixed(1)}`);
   if (statsBefore && statsAfter) {
     console.log(`  서버 CPU         ${(statsAfter.cpu - statsBefore.cpu).toFixed(2)}초 사용 / ${wallSeconds.toFixed(1)}초 (코어 1개 기준 약 ${(((statsAfter.cpu - statsBefore.cpu) / wallSeconds) * 100).toFixed(1)}%)`);
