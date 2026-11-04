@@ -1755,7 +1755,7 @@ function bindEmojiPicker() {
   document.querySelector("#emoji-backdrop")?.addEventListener("click", event => {
     const choice = event.target.closest?.("[data-emoji]");
     if (choice) {
-      settings.emoji = choice.dataset.emoji; void persist(); sendSounds();
+      settings.emoji = choice.dataset.emoji; void persist();
       if (profileData && profileData.slot === mySlot) profileData.emoji = settings.emoji;
       refreshMembers();
     }
@@ -1790,12 +1790,6 @@ function sendNick() {
 }
 
 function returnView() { return sessionJoined ? "session" : "home"; }
-
-function sendSounds() {
-  if (!sessionJoined) return;
-  const text = JSON.stringify({ t: "sounds", key: settings.keyboardSound, mouse: settings.mouseSound, pen: settings.tabletSound, emoji: effectiveEmoji() });
-  void invoke("send_session_text", { text }).catch(() => {});
-}
 
 function volumeMarkup(label, key, yLabel, ySlider, yField, index) {
   const deviceKey = index === 0 ? "speakerDevice" : ["", "keyboardSound", "mouseSound", "tabletSound"][index];
@@ -3122,7 +3116,6 @@ async function resetAllSettings() {
   }
   syncChatAlerts();
   await applyAudioOutput("");
-  sendSounds();
   await persist();
   render();
 }

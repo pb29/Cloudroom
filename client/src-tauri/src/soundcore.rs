@@ -630,6 +630,19 @@ fn sounds_message(state: &SoundState, sleeping: bool) -> String {
     serde_json::json!({ "t": "sounds", "key": state.keyboard_sound, "mouse": state.mouse_sound, "pen": state.tablet_sound, "emoji": emoji }).to_string()
 }
 
+/// 지금 상태로 서버에 보낼 sounds 메시지. 이모지(자리비움이면 잠자는 이모지)와 소리 팩은 화면(JS)의 값이 아니라 여기(Rust)의 상태로 정한다.
+/// 화면은 창이 숨겨진 동안 자리비움 상태를 받지 못해 오래된 값을 가질 수 있으므로, 접속할 때 이 메시지를 써서 서버의 이모지가 어긋나지 않게 한다.
+pub fn current_sounds_message() -> Option<String> {
+    let core = CORE.lock().ok()?;
+    let state = core.state.as_ref()?;
+    Some(sounds_message(state, core.idle.sleeping))
+}
+
+/// 서버가 아는 값(이모지, 소리 팩)이 바뀌었는지.
+fn sounds_changed(old: &SoundState, new: &SoundState) -> bool {
+    old.emoji != new.emoji || old.keyboard_sound != new.keyboard_sound || old.mouse_sound != new.mouse_sound || old.tablet_sound != new.tablet_sound
+}
+
 // 자리비움 상태가 바뀌면 Rust가 서버에 직접 알린다. 화면(JS)에는 창이 보일 때만 알리고, 숨겨져 있으면 창이 보일 때 알린다.
 fn emit_presence(app: &AppHandle, sleeping: bool) {
     let message = CORE.lock().ok().and_then(|core| core.state.as_ref().map(|state| sounds_message(state, sleeping)));
@@ -663,16 +676,38 @@ fn start_idle_timer(app: &AppHandle) {
 #[tauri::command]
 pub fn set_sound_state(app: AppHandle, state: SoundState) {
     start_idle_timer(&app);
+    let mut announce = None;
     if let Ok(mut core) = CORE.lock() {
         core.idle.set(state.joined, state.idle_minutes, Instant::now());
         if !state.joined { JS_SLEEPING.store(false, Ordering::Relaxed); }
+        // 구름에 들어와 있는 동안 이모지나 소리 팩을 바꾸면 Rust가 서버에 알린다. (처음 들어올 때는 접속 메시지에 이미 들어 있다)
+        if state.joined && core.state.as_ref().is_some_and(|old| old.joined && sounds_changed(old, &state)) {
+            announce = Some(sounds_message(&state, core.idle.sleeping));
+        }
         core.state = Some(state);
+    }
+    if let Some(message) = announce {
+        tauri::async_runtime::spawn(async move { crate::send_text(&app, message).await; });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_emoji_and_sound_pack_changes_are_announced_to_the_server() {
+        let old = SoundState::default();
+        let mut new = old.clone();
+        assert!(!sounds_changed(&old, &new));
+        new.volume = 10.0;
+        assert!(!sounds_changed(&old, &new), "음량은 서버가 모른다");
+        new.emoji = "1f600".into();
+        assert!(sounds_changed(&old, &new));
+        let mut pack = old.clone();
+        pack.keyboard_sound = "walnut".into();
+        assert!(sounds_changed(&old, &pack));
+    }
 
     fn catalog(files: &[&str]) -> Prepared {
         let mut packs = HashMap::new();
