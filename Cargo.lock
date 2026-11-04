@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom-server"
-version = "0.1.7"
+version = "0.1.10"
 dependencies = [
  "axum",
  "base64 0.22.1",

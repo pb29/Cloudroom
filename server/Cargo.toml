@@ -1,6 +1,6 @@
 [package]
 name = "cloudroom-server"
-version = "0.1.7"
+version = "0.1.10"
 edition = "2021"
 
 [dependencies]

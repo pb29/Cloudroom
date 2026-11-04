@@ -1,8 +1,14 @@
 changelog:
   - tagline: ""
+    date: "2026년 11월 04일"
+    version: "0.1.10"
+    versions:
+      - number: "변경 사항"
+        items:
+          - "음소거 시 알림 소리도 끄기 기능이 추가되었습니다."
+  - tagline: ""
     date: "2026년 11월 03일"
     version: "0.1.9"
-    showAfterLaunch: true
     versions:
       - number: "변경 사항"
         items:
