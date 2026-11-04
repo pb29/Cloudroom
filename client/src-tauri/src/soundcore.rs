@@ -94,6 +94,9 @@ pub struct SoundState {
     /// 자리비움 상태일 때 모든 사운드를 음소거한다.
     #[serde(default)]
     pub mute_on_idle: bool,
+    /// 음소거(다른 참가자 소리 끄기) 중에는 알림 소리도 끈다.
+    #[serde(default)]
+    pub mute_notifications: bool,
 }
 
 fn default_idle_minutes() -> u32 { 30 }
@@ -429,6 +432,7 @@ fn play_notification(app: &AppHandle, id: &str) {
         let Ok(core) = CORE.lock() else { return };
         let (Some(catalog), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return };
         if state.mute_on_idle && core.idle.sleeping { return; }
+        if state.mute_others && state.mute_notifications { return; }
         if state.notification_sounds.get(id) == Some(&false) {
             return;
         }

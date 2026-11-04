@@ -288,6 +288,8 @@ struct Preferences {
     mute_others: bool,
     // 자리비움 상태일 때 모든 사운드를 음소거한다.
     mute_on_idle: bool,
+    // 음소거 중에는 알림 소리도 끈다.
+    mute_notifications_on_mute: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -324,6 +326,7 @@ impl Default for Preferences {
             chat_scale: 100,
             mute_others: false,
             mute_on_idle: false,
+            mute_notifications_on_mute: false,
         }
     }
 }

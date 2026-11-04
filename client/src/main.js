@@ -105,7 +105,7 @@ const defaultSoundSettings = () => ({
   volume: 30, keyboardVolume: 100, mouseVolume: 80, tabletVolume: 80,
   speakerDevice: null, speakerDeviceName: null,
   keyboardSound: defaultSoundPack("Key"), mouseSound: defaultSoundPack("Mouse"), tabletSound: defaultSoundPack("Pen"),
-  listenSelf: false, othersUseMySounds: false, muteOnIdle: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
+  listenSelf: false, othersUseMySounds: false, muteOnIdle: false, muteNotificationsOnMute: false, spatialAudio: true, channelBalanceEnabled: true, channelBalance: 60,
 });
 // 설정 창에서 바꿀 수 있는 모든 값의 기본값. "설정 초기화"가 이 값으로 되돌린다. (계정, 구름 기록 같은 값은 포함하지 않는다)
 const defaultPreferences = () => ({
@@ -1669,8 +1669,9 @@ function settingsContent() {
     <h2 class="heading" style="top:167px">장치</h2>
     <div class="toggle-row" style="top:${424 - tabletShift}px"><span>내 입력 소리 듣기</span><input data-pref="listenSelf" type="checkbox" ${settings.listenSelf ? "checked" : ""}></div>
     <div class="toggle-row" style="top:${476 - tabletShift}px"><span>다른 사용자의 소리도 내가 선택한 소리로 듣기</span><input data-pref="othersUseMySounds" type="checkbox" ${settings.othersUseMySounds ? "checked" : ""}></div>
-    <div class="toggle-row" style="top:${528 - tabletShift}px"><span>자리비움 상태일 때 음소거 전환</span><input data-pref="muteOnIdle" type="checkbox" ${settings.muteOnIdle ? "checked" : ""}></div>
-    ${SHOW_EFFECTS ? effectsMarkup(tabletShift - 52) : ""}`;
+    <div class="toggle-row" style="top:${528 - tabletShift}px"><span>음소거 시 알림 소리도 끄기</span><input data-pref="muteNotificationsOnMute" type="checkbox" ${settings.muteNotificationsOnMute ? "checked" : ""}></div>
+    <div class="toggle-row" style="top:${580 - tabletShift}px"><span>자리비움 상태일 때 음소거 전환</span><input data-pref="muteOnIdle" type="checkbox" ${settings.muteOnIdle ? "checked" : ""}></div>
+    ${SHOW_EFFECTS ? effectsMarkup(tabletShift - 104) : ""}`;
 }
 
 function balanceLabel() {
@@ -2415,6 +2416,7 @@ function placementFor(slot) {
 
 function playNotification(id, force) {
   if (!force && settings.muteOnIdle && sleeping) return;
+  if (!force && settings.muteOthers && settings.muteNotificationsOnMute) return; // 음소거 중에는 알림 소리도 끈다.
   const url = notificationUrl(id);
   if (!url) return;
   if (!force && settings.notificationSounds?.[id] === false) return;
@@ -3081,6 +3083,7 @@ function syncSoundState() {
       emoji: settings.emoji || DEFAULT_EMOJI,
       muteOthers: !!settings.muteOthers,
       muteOnIdle: !!settings.muteOnIdle,
+      muteNotifications: !!settings.muteNotificationsOnMute,
       notificationSounds: settings.notificationSounds || {}, serverUrl: settings.serverUrl || "",
     };
     void invoke("set_sound_state", { state }).catch(() => {});
