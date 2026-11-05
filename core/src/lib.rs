@@ -1235,3 +1235,8 @@ pub fn set_window_shown(app: &AppHandle, shown: bool) {
     WINDOW_SHOWN.store(shown, Ordering::Relaxed);
     if shown { flush_pending_messages(app); }
 }
+
+/// 로컬 시간대의 UTC 오프셋(초).
+pub fn local_utc_offset_seconds() -> i64 {
+    chrono::Local::now().offset().local_minus_utc() as i64
+}

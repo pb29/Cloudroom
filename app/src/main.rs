@@ -1,15 +1,20 @@
-use gpui_kit::*;
+mod home;
+mod sky;
+mod svgpath;
+mod theme;
 
-struct Root0;
-impl Render for Root0 {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0x66ccff)).child("Cloudroom")
-    }
-}
+use gpui_kit::*;
 
 fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Root0)).expect("window");
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
+            titlebar: Some(TitlebarOptions { title: Some("Cloudroom".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |_, cx| {
+            cx.new(|_| home::Home { theme: theme::Theme::get(theme::ThemeId::Cloudroom), nickname: "게스트".into() })
+        }).expect("window");
     });
 }
