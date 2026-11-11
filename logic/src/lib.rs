@@ -12,5 +12,6 @@ pub mod palette;
 pub mod room;
 pub mod seat_returns;
 pub mod session;
+pub mod settings;
 pub mod sounds;
 pub mod startup;

@@ -4,6 +4,7 @@ version = "0.1.10"
 edition = "2024"
 
 [dependencies]
+cloudroom-logic = { path = "../logic" }
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

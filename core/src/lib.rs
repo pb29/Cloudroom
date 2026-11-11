@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
 use crate::shim::{Emitter, AppHandle};
@@ -143,120 +142,9 @@ pub struct SessionState {
     generation: AtomicU64,
 }
 
-pub fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Preferences {
-    pub server_url: String,
-    pub username: Option<String>,
-    pub token: Option<String>,
-    pub is_guest: bool,
-    pub nickname: String,
-    pub handle: Option<String>,
-    pub emoji: String,
-    pub theme: String,
-    pub system_theme: bool,
-    pub light_theme: String,
-    pub dark_theme: String,
-    pub volume: u8,
-    pub speaker_device: Option<String>,
-    pub speaker_device_name: Option<String>,
-    pub keyboard_volume: u8,
-    pub mouse_volume: u8,
-    pub tablet_volume: u8,
-    pub keyboard_sound: String,
-    pub mouse_sound: String,
-    pub tablet_sound: String,
-    pub listen_self: bool,
-    pub minimize_to_tray: bool,
-    pub menu_bar_only_on_close: bool,
-    pub sleep_on_minimize: bool,
-    pub idle_minutes: u32,
-    pub use_24h: bool,
-    pub random_alpha_rows: bool,
-    pub left_at: Option<i64>,
-    pub last_seen_version: Option<String>,
-    pub notification_sounds: std::collections::HashMap<String, bool>,
-    pub resume_code: Option<String>,
-    pub resume_key: Option<String>,
-    pub seat_returns: Vec<SeatReturn>,
-    pub user_volumes: std::collections::HashMap<String, u8>,
-    pub others_use_my_sounds: bool,
-    pub spatial_audio: bool,
-    pub channel_balance_enabled: bool,
-    pub channel_balance: u8,
-    pub window_width: u32,
-    pub window_height: u32,
-    pub log_enabled: bool,
-    pub input_log_enabled: bool,
-    pub muted_users: Vec<String>,
-    pub room_ticket: Option<RoomTicket>,
-    // 계정이 없는 사용자(게스트)를 서버가 알아보는 값. 서버가 서명해서 발급하므로 고쳐도 다른 게스트로 위장할 수 없다.
-    pub gid: Option<String>,
-    // 예전 버전이 settings.json에 저장하던 1회성 안내 기록. 이제는 webview 저장소에 두므로, 옛 값(true)만 한 번 프런트엔드로
-    // 넘겨 옮기고 다시 저장할 때 파일에서 사라지게 한다. 충분히 지난 뒤 지워도 된다.
-    #[serde(skip_serializing_if = "is_false")]
-    pub public_notice_seen: bool,
-    #[serde(skip_serializing_if = "is_false")]
-    pub chat_notice_seen: bool,
-    #[serde(skip_serializing_if = "is_false")]
-    pub pin_tip_seen: bool,
-    pub pin_public: bool,
-    pub pin_chat: bool,
-    pub chat_tray_notify: bool,
-    pub chat_taskbar_flash: bool,
-    pub start_with_system: bool,
-    // 채팅 메시지 크기(%).
-    pub chat_scale: u32,
-    // 다른 참가자 소리를 모두 끈다.
-    pub mute_others: bool,
-    // 자리비움 상태일 때 모든 사운드를 음소거한다.
-    pub mute_on_idle: bool,
-    // 음소거 중에는 알림 소리도 끈다.
-    pub mute_notifications_on_mute: bool,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoomTicket {
-    pub code: String,
-    pub token: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeatReturn {
-    pub server: String,
-    pub owner: String,
-    pub code: String,
-    pub key: String,
-    pub public: bool,
-    pub left_at: i64,
-    pub expires_at: i64,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            server_url: "https://cr.nanliburusu.com/".into(), username: None, token: None,
-            is_guest: false, nickname: String::new(), handle: None, emoji: "1f4a7".into(), theme: "cloudroom".into(), system_theme: false, light_theme: "cloudroom".into(), dark_theme: "darkcloud".into(), volume: 50,
-            speaker_device: None, speaker_device_name: None,
-            keyboard_volume: 50, mouse_volume: 80, tablet_volume: 80,
-            keyboard_sound: "plastic".into(), mouse_sound: "plastic".into(), tablet_sound: "paper".into(),
-            listen_self: false, minimize_to_tray: true, menu_bar_only_on_close: false, sleep_on_minimize: true, idle_minutes: 30, use_24h: false, random_alpha_rows: true, left_at: None, last_seen_version: None, notification_sounds: std::collections::HashMap::new(), resume_code: None, resume_key: None, user_volumes: std::collections::HashMap::new(), others_use_my_sounds: false, spatial_audio: true,
-            seat_returns: Vec::new(), channel_balance_enabled: true, channel_balance: 60, window_width: 951, window_height: 692, log_enabled: false, input_log_enabled: false,
-            muted_users: Vec::new(), room_ticket: None, gid: None,
-            public_notice_seen: false, chat_notice_seen: false, pin_tip_seen: false, pin_public: false, pin_chat: false, chat_tray_notify: true, chat_taskbar_flash: true, start_with_system: false,
-            chat_scale: 100,
-            mute_others: false,
-            mute_on_idle: false,
-            mute_notifications_on_mute: false,
-        }
-    }
-}
+// 설정 구조는 로직 크레이트와 함께 쓴다. settings.json의 키 이름은 예전 그대로다.
+pub use cloudroom_logic::seat_returns::SeatReturn;
+pub use cloudroom_logic::settings::{RoomTicket, Settings as Preferences};
 
 #[cfg(test)]
 mod seat_return_preferences_tests {
@@ -568,7 +456,8 @@ pub fn write_if_changed(path: &std::path::Path, text: &str) -> Result<(), String
 pub fn load_settings() -> Preferences {
     let read = |path: Result<PathBuf, String>| path.ok().and_then(|path| fs::read_to_string(path).ok()).and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
     let Some(settings) = read(settings_path()) else { return Preferences::default() };
-    serde_json::from_value(merge_session(settings, Some(cachefile::session_values()))).unwrap_or_default()
+    // 형식이 틀린 키만 기본값으로 두고 나머지는 살린다.
+    Preferences::from_json(merge_session(settings, Some(cachefile::session_values()))).0
 }
 
 pub fn save_settings(settings: Preferences) -> Result<(), String> {

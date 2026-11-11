@@ -1,7 +1,8 @@
 //! 구름에서 나간 자리를 서버가 맡아 두는 시간 동안 기억해 두었다가 되돌아갈 때 쓴다.
 
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+
+use crate::settings::Settings;
 
 /// 명시적으로 나갔을 때 서버가 자리를 맡아 두는 시간(ms). server/src/main.rs의 LEAVE_GRACE와 같아야 한다.
 pub const LEFT_GRACE_MS: i64 = 5 * 60 * 1000;
@@ -30,36 +31,6 @@ pub struct SeatReturn {
     pub expires_at: i64,
 }
 
-/// 자리 기억에 필요한 설정 값. 나머지 설정은 `other`에 그대로 담겨 다시 저장된다.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SeatSettings {
-    /// 접속할 서버 주소.
-    #[serde(rename = "serverUrl")]
-    pub server_url: String,
-    /// 게스트로 접속 중인지 여부.
-    #[serde(rename = "isGuest", default)]
-    pub is_guest: bool,
-    /// 로그인한 사용자 이름.
-    #[serde(default)]
-    pub username: Option<String>,
-    /// 기억해 둔 자리 목록.
-    #[serde(rename = "seatReturns", default, deserialize_with = "lenient_seats")]
-    pub seat_returns: Vec<SeatReturn>,
-    /// 이 모듈이 다루지 않는 나머지 설정 항목.
-    #[serde(flatten)]
-    pub other: Map<String, Value>,
-}
-
-/// 읽을 수 없는 항목은 버리고 나머지 자리만 읽는다.
-fn lenient_seats<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SeatReturn>, D::Error> {
-    let raw = Option::<Vec<Value>>::deserialize(deserializer)?;
-    Ok(raw
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|value| serde_json::from_value(value).ok())
-        .collect())
-}
-
 /// 현재 서버와 계정을 가리키는 구분 값.
 struct Scope {
     server: String,
@@ -79,7 +50,7 @@ fn is_js_space(c: char) -> bool {
 }
 
 /// 현재 설정의 서버 주소와 계정으로 구분 값을 만든다.
-fn scope(settings: &SeatSettings) -> Scope {
+fn scope(settings: &Settings) -> Scope {
     let address = settings.server_url.trim_matches(is_js_space);
     let owner = if settings.is_guest {
         "guest".to_string()
@@ -113,7 +84,7 @@ fn is_live(seat: &SeatReturn, now: i64) -> bool {
 }
 
 /// 만료되었거나 잘못된 자리를 목록에서 지운다.
-fn prune(settings: &mut SeatSettings, now: i64) {
+fn prune(settings: &mut Settings, now: i64) {
     settings.seat_returns.retain(|seat| is_live(seat, now));
 }
 
@@ -126,14 +97,14 @@ fn latest<'a>(seats: impl Iterator<Item = &'a SeatReturn>) -> Option<&'a SeatRet
 }
 
 /// 만료된 자리를 지우고, 현재 서버와 계정의 자리를 돌려준다.
-pub fn return_seats(settings: &mut SeatSettings, now: i64) -> Vec<&SeatReturn> {
+pub fn return_seats(settings: &mut Settings, now: i64) -> Vec<&SeatReturn> {
     let current = scope(settings);
     prune(settings, now);
     settings.seat_returns.iter().filter(|seat| current.owns(seat)).collect()
 }
 
 /// 나간 자리를 기억한다. `left`가 참이면 명시적으로 나간 것, 거짓이면 연결이 끊긴 것이다.
-pub fn remember_seat(settings: &mut SeatSettings, code: &str, key: &str, is_public: bool, left: bool, now: i64) {
+pub fn remember_seat(settings: &mut Settings, code: &str, key: &str, is_public: bool, left: bool, now: i64) {
     if code.is_empty() || key.is_empty() {
         return;
     }
@@ -153,7 +124,7 @@ pub fn remember_seat(settings: &mut SeatSettings, code: &str, key: &str, is_publ
 }
 
 /// 코드로 자리를 찾는다. 코드가 없으면 가장 최근에 나간 공개 구름의 자리를 돌려준다.
-pub fn find_return_seat<'a>(settings: &'a mut SeatSettings, code: Option<&str>, now: i64) -> Option<&'a SeatReturn> {
+pub fn find_return_seat<'a>(settings: &'a mut Settings, code: Option<&str>, now: i64) -> Option<&'a SeatReturn> {
     let seats = return_seats(settings, now);
     match code.filter(|c| !c.is_empty()) {
         Some(code) => seats.into_iter().find(|seat| seat.code == code),
@@ -162,13 +133,13 @@ pub fn find_return_seat<'a>(settings: &'a mut SeatSettings, code: Option<&str>, 
 }
 
 /// 현재 서버와 계정의 해당 코드 자리를 지운다.
-pub fn forget_seat(settings: &mut SeatSettings, code: &str) {
+pub fn forget_seat(settings: &mut Settings, code: &str) {
     let current = scope(settings);
     settings.seat_returns.retain(|seat| !(current.owns(seat) && seat.code == code));
 }
 
 /// 홈 화면에서 돌아갈 가장 최근의 자리. 공개 여부와 관계없이 고른다.
-pub fn latest_return_seat(settings: &mut SeatSettings, now: i64) -> Option<&SeatReturn> {
+pub fn latest_return_seat(settings: &mut Settings, now: i64) -> Option<&SeatReturn> {
     latest(return_seats(settings, now).into_iter())
 }
 
@@ -452,17 +423,11 @@ fn split_port(hostport: &str) -> (&str, Option<&str>) {
 mod tests {
     use super::*;
 
-    fn preferences() -> SeatSettings {
-        SeatSettings {
-            server_url: "http://127.0.0.1:8080/".into(),
-            is_guest: true,
-            username: None,
-            seat_returns: Vec::new(),
-            other: Map::new(),
-        }
+    fn preferences() -> Settings {
+        Settings { server_url: "http://127.0.0.1:8080/".into(), is_guest: true, ..Settings::default() }
     }
 
-    fn find_key(settings: &mut SeatSettings, code: Option<&str>, now: i64) -> Option<String> {
+    fn find_key(settings: &mut Settings, code: Option<&str>, now: i64) -> Option<String> {
         find_return_seat(settings, code, now).map(|seat| seat.key.clone())
     }
 
@@ -472,7 +437,7 @@ mod tests {
         remember_seat(&mut settings, "ABCDEF", "key-a", false, true, 1000);
         remember_seat(&mut settings, "GHJKLM", "key-b", true, true, 2000);
         let text = serde_json::to_string(&settings).unwrap();
-        let mut restored: SeatSettings = serde_json::from_str(&text).unwrap();
+        let mut restored: Settings = serde_json::from_str(&text).unwrap();
         assert_eq!(find_key(&mut restored, Some("ABCDEF"), 3000).as_deref(), Some("key-a"));
         assert_eq!(find_key(&mut restored, Some("GHJKLM"), 3000).as_deref(), Some("key-b"));
         assert_eq!(find_return_seat(&mut restored, None, 3000).map(|s| s.code.as_str()), Some("GHJKLM"));
@@ -548,15 +513,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unknown_settings_survive_roundtrip_and_bad_seats_are_dropped() {
-        let text = r#"{"serverUrl":"x","isGuest":true,"username":null,"theme":"dark","seatReturns":[null,{"code":1},{"server":"s","owner":"o","code":"ABCDEF","key":"k","leftAt":1,"expiresAt":2}]}"#;
-        let settings: SeatSettings = serde_json::from_str(text).unwrap();
-        assert_eq!(settings.seat_returns.len(), 1);
-        assert_eq!(serde_json::to_value(&settings).unwrap()["theme"], "dark");
-        let none: SeatSettings = serde_json::from_str(r#"{"serverUrl":"x","seatReturns":null}"#).unwrap();
-        assert!(none.seat_returns.is_empty());
-    }
 
     #[test]
     fn invalid_codes_and_empty_keys_are_pruned() {

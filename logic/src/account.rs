@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::fields::{
@@ -18,9 +18,10 @@ use crate::fields::{
 };
 use crate::format::{login_lock_hint, prompt_error_message};
 use crate::seat_returns::LEFT_GRACE_MS;
+use crate::settings::Settings;
 
 /// 서버 주소 기본값 (initialSettings.serverUrl, L119).
-pub const DEFAULT_SERVER_URL: &str = "https://cr.nanliburusu.com/";
+pub use crate::settings::DEFAULT_SERVER_URL;
 /// 로그인 잠금 응답에 `retryAfter`가 없을 때의 기본 대기 초 (L744).
 pub const DEFAULT_LOCK_SECONDS: f64 = 180.0;
 /// 잠금 안내 갱신 주기 ms (startLockTimer, L599).
@@ -97,32 +98,6 @@ pub fn encode_uri_component(s: &str) -> String {
     out
 }
 
-/// null이면 기본값으로 읽는다 (`{...initialSettings, ...loaded}`에서 null이 기본값을 덮는 경우를 값 타입에 맞게 흡수).
-pub(crate) fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
-}
-
-/// 키가 있으면(값이 null이어도) Some. `"key" in settings` 검사용.
-pub(crate) fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(d).map(Some)
-}
-
-/// 시각(ms) 값은 정수/실수 숫자만 받고 그 밖은 None으로 본다.
-fn lenient_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
-    Ok(match Option::<Value>::deserialize(d)? {
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        _ => None,
-    })
-}
-
 // ---------------------------------------------------------------------------------------------
 // 서버 호출 타입
 // ---------------------------------------------------------------------------------------------
@@ -188,96 +163,8 @@ pub fn parse_error(raw: &str) -> (&str, Value) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// 설정 값
-// ---------------------------------------------------------------------------------------------
-
-/// 계정 흐름이 읽고 쓰는 settings.json 키. 키 이름은 파일과 같다. 나머지 키는 호스트가 그대로 보존한다.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AccountPrefs {
-    /// 서버 주소. 기본 `https://cr.nanliburusu.com/` (L119).
-    #[serde(deserialize_with = "null_default")]
-    pub server_url: String,
-    /// 로그인한 ID. 기본 null.
-    pub username: Option<String>,
-    /// 로그인 토큰. 기본 null.
-    pub token: Option<String>,
-    /// 게스트 여부. 기본 false.
-    #[serde(deserialize_with = "null_default")]
-    pub is_guest: bool,
-    /// 별명. 기본 "".
-    #[serde(deserialize_with = "null_default")]
-    pub nickname: String,
-    /// 사용자명. 기본 null.
-    pub handle: Option<String>,
-    /// 되돌아갈 자리 목록. 기본 [] (항목은 seat_returns 모듈이 해석한다).
-    #[serde(deserialize_with = "null_default")]
-    pub seat_returns: Vec<Value>,
-    /// 다시 들어갈 구름 코드. 기본 null.
-    pub resume_code: Option<String>,
-    /// 다시 들어갈 자리 키. 기본 null.
-    pub resume_key: Option<String>,
-    /// 구름을 나간 시각(ms). 기본 null.
-    #[serde(deserialize_with = "lenient_ms")]
-    pub left_at: Option<i64>,
-    /// 입장권. 기본 null.
-    pub room_ticket: Option<Value>,
-    /// 진단 로그 사용 여부. 기본 false (diagnosticLog가 이 값으로 걸러진다, L253).
-    #[serde(deserialize_with = "null_default")]
-    pub log_enabled: bool,
-}
-
-impl Default for AccountPrefs {
-    fn default() -> Self {
-        Self {
-            server_url: DEFAULT_SERVER_URL.to_string(),
-            username: None,
-            token: None,
-            is_guest: false,
-            nickname: String::new(),
-            handle: None,
-            seat_returns: Vec::new(),
-            resume_code: None,
-            resume_key: None,
-            left_at: None,
-            room_ticket: None,
-            log_enabled: false,
-        }
-    }
-}
-
-impl AccountPrefs {
-    /// clearResume (L2328): 이어 들어갈 정보가 하나라도 있으면 모두 지우고 true. 호출자가 저장 효과를 낸다.
-    pub fn clear_resume(&mut self) -> bool {
-        let any = has_text(&self.resume_code)
-            || has_text(&self.resume_key)
-            || self.left_at.is_some_and(|t| t != 0)
-            || self.room_ticket.as_ref().is_some_and(truthy);
-        if !any {
-            return false;
-        }
-        self.resume_code = None;
-        self.resume_key = None;
-        self.left_at = None;
-        self.room_ticket = None;
-        true
-    }
-
-    /// 로그인 정보와 자리 기록을 모두 지우고, 저장이 필요한지 돌려준다 (로그아웃 L2843, 만료 L3312).
-    pub fn clear_credentials(&mut self) -> bool {
-        self.username = None;
-        self.token = None;
-        self.nickname = String::new();
-        self.handle = None;
-        self.is_guest = false;
-        self.seat_returns.clear();
-        self.clear_resume()
-    }
-}
-
 /// leftSeatValid (L2357): 방금 나간 자리가 아직 유효한가. 만료됐으면 기록을 지우고 저장 효과를 `fx`에 더한다.
-pub fn left_seat_valid(now_ms: i64, prefs: &mut AccountPrefs, fx: &mut Vec<Effect>) -> bool {
+pub fn left_seat_valid(now_ms: i64, prefs: &mut Settings, fx: &mut Vec<Effect>) -> bool {
     let Some(left_at) = prefs.left_at.filter(|&t| t != 0) else {
         return false;
     };
@@ -711,7 +598,7 @@ impl Account {
     }
 
     /// callApi (L633). `token`은 호출자가 정한 값 (기본 인자는 `settings.token`).
-    fn api(&mut self, prefs: &AccountPrefs, method: Method, path: String, body: Option<Value>, token: Option<String>, call: Call) -> Effect {
+    fn api(&mut self, prefs: &Settings, method: Method, path: String, body: Option<Value>, token: Option<String>, call: Call) -> Effect {
         let request = self.alloc(Stage::Api { method, path: path.clone(), call });
         Effect::Api { request, server_url: prefs.server_url.clone(), method, path, token, body }
     }
@@ -730,7 +617,7 @@ impl Account {
     }
 
     /// showPrompt (L608).
-    pub fn show_prompt(&mut self, now_ms: i64, prefs: &AccountPrefs, step: PromptStep, value: String, error: String, cancelable: bool) -> Vec<Effect> {
+    pub fn show_prompt(&mut self, now_ms: i64, prefs: &Settings, step: PromptStep, value: String, error: String, cancelable: bool) -> Vec<Effect> {
         let mut fx = Vec::new();
         if self.lock_timer {
             self.lock_timer = false;
@@ -779,7 +666,7 @@ impl Account {
     }
 
     /// 요청 문맥을 만들고 제출을 시작한다 (submitPrompt, L700).
-    fn submit(&mut self, now_ms: i64, prefs: &mut AccountPrefs) -> Vec<Effect> {
+    fn submit(&mut self, now_ms: i64, prefs: &mut Settings) -> Vec<Effect> {
         let Some(p) = self.prompt.as_ref() else { return Vec::new() };
         if self.view != View::Prompt || is_locked(p, now_ms) || validate_step(p.step, &p.value).is_err() {
             return Vec::new();
@@ -827,7 +714,7 @@ impl Account {
     }
 
     /// saveNickname (L692). 토큰이 있으면 서버에 먼저 알린다.
-    fn save_nickname(&mut self, prefs: &mut AccountPrefs, nickname: String, ctx: Option<Ctx>) -> Vec<Effect> {
+    fn save_nickname(&mut self, prefs: &mut Settings, nickname: String, ctx: Option<Ctx>) -> Vec<Effect> {
         if has_text(&prefs.token) {
             let body = json!({"nickname": nickname});
             return vec![self.api(prefs, Method::Put, "api/nickname".into(), Some(body), prefs.token.clone(), Call::NicknamePut { nickname, ctx })];
@@ -836,7 +723,7 @@ impl Account {
     }
 
     /// saveNickname의 서버 호출 이후 (L697).
-    fn finish_nickname(&mut self, prefs: &mut AccountPrefs, nickname: String, submit: bool) -> Vec<Effect> {
+    fn finish_nickname(&mut self, prefs: &mut Settings, nickname: String, submit: bool) -> Vec<Effect> {
         self.prompt_from_settings = false;
         prefs.nickname = nickname;
         vec![self.persist(After::Nickname { submit })]
@@ -876,7 +763,7 @@ impl Account {
     }
 
     /// 로그아웃 확인 뒤 서버 호출 이후 (L2842-L2844).
-    fn finish_logout(&mut self, prefs: &mut AccountPrefs) -> Vec<Effect> {
+    fn finish_logout(&mut self, prefs: &mut Settings) -> Vec<Effect> {
         let mut fx = Vec::new();
         if prefs.clear_credentials() {
             fx.push(Effect::Persist { request: None });
@@ -887,7 +774,7 @@ impl Account {
     }
 
     /// enterHome의 끝부분 (L2371-L2372).
-    fn enter_home_tail(&mut self, prefs: &AccountPrefs) -> Vec<Effect> {
+    fn enter_home_tail(&mut self, prefs: &Settings) -> Vec<Effect> {
         if prefs.is_guest && !has_text(&prefs.token) {
             self.view = View::Home;
             return vec![Effect::SetView(View::Home)];
@@ -898,7 +785,7 @@ impl Account {
     // ----- 입력 처리 -----
 
     /// 입력 하나를 처리하고 호스트가 실행할 효과를 돌려준다.
-    pub fn handle(&mut self, now_ms: i64, prefs: &mut AccountPrefs, input: Input) -> Vec<Effect> {
+    pub fn handle(&mut self, now_ms: i64, prefs: &mut Settings, input: Input) -> Vec<Effect> {
         match input {
             Input::Show { step, value, error, cancelable } => self.show_prompt(now_ms, prefs, step, value, error, cancelable),
             Input::Typed(raw) => {
@@ -1044,7 +931,7 @@ impl Account {
     }
 
     /// 계정 확인 대화상자의 확인 (L2836-L2852).
-    fn dialog_confirm(&mut self, now_ms: i64, prefs: &mut AccountPrefs) -> Vec<Effect> {
+    fn dialog_confirm(&mut self, now_ms: i64, prefs: &mut Settings) -> Vec<Effect> {
         let Some(action) = self.dialog.take() else { return Vec::new() };
         let mut fx = Vec::new();
         if self.view == View::Session {
@@ -1108,7 +995,7 @@ impl Account {
     }
 
     /// callApi의 오류 부수 효과 (L634-L639).
-    fn network_side_effects(&mut self, prefs: &AccountPrefs, method: Method, path: &str, err: &ApiError) -> Vec<Effect> {
+    fn network_side_effects(&mut self, prefs: &Settings, method: Method, path: &str, err: &ApiError) -> Vec<Effect> {
         let mut fx = Vec::new();
         if !err.is_network() {
             return fx;
@@ -1122,7 +1009,7 @@ impl Account {
         fx
     }
 
-    fn api_finished(&mut self, now_ms: i64, prefs: &mut AccountPrefs, request: u64, result: Result<Value, ApiError>) -> Vec<Effect> {
+    fn api_finished(&mut self, now_ms: i64, prefs: &mut Settings, request: u64, result: Result<Value, ApiError>) -> Vec<Effect> {
         let Some(Stage::Api { method, path, call }) = self.pending.remove(&request) else {
             return Vec::new();
         };
@@ -1164,7 +1051,7 @@ impl Account {
     }
 
     /// ID 확인 응답 (L709-L712).
-    fn after_username(&mut self, now_ms: i64, prefs: &mut AccountPrefs, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
+    fn after_username(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
         let r = match result {
             Ok(v) => v,
             Err(e) => return self.fail(now_ms, &ctx, e.raw()),
@@ -1184,7 +1071,7 @@ impl Account {
     }
 
     /// 가입(L719-L722)과 로그인(L724-L727) 응답.
-    fn after_auth(&mut self, now_ms: i64, prefs: &mut AccountPrefs, ctx: Ctx, result: Result<Value, ApiError>, register: bool) -> Vec<Effect> {
+    fn after_auth(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>, register: bool) -> Vec<Effect> {
         let auth = match result {
             Ok(v) => v,
             Err(e) => return self.fail(now_ms, &ctx, e.raw()),
@@ -1224,7 +1111,7 @@ impl Account {
     }
 
     /// 사용자명 중복 확인 응답 (L729-L732).
-    fn after_handle_check(&mut self, now_ms: i64, prefs: &mut AccountPrefs, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
+    fn after_handle_check(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
         let r = match result {
             Ok(v) => v,
             Err(e) => return self.fail(now_ms, &ctx, e.raw()),
@@ -1242,7 +1129,7 @@ impl Account {
     }
 
     /// 사용자명 저장 응답 (L732-L734).
-    fn after_handle_set(&mut self, now_ms: i64, prefs: &mut AccountPrefs, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
+    fn after_handle_set(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
         let me = match result {
             Ok(v) => v,
             Err(e) => return self.fail(now_ms, &ctx, e.raw()),
@@ -1255,7 +1142,7 @@ impl Account {
         vec![self.persist(After::Handle)]
     }
 
-    fn persist_finished(&mut self, now_ms: i64, prefs: &mut AccountPrefs, request: u64) -> Vec<Effect> {
+    fn persist_finished(&mut self, now_ms: i64, prefs: &mut Settings, request: u64) -> Vec<Effect> {
         let Some(Stage::Persist(after)) = self.pending.remove(&request) else {
             return Vec::new();
         };
@@ -1318,7 +1205,7 @@ mod tests {
     /// 호스트 역할: 효과를 실행하는 척하고 Persist는 바로 완료시키며 Api는 대기열에 둔다.
     struct Drv {
         acct: Account,
-        prefs: AccountPrefs,
+        prefs: Settings,
         now: i64,
         fx: Vec<Effect>,
         apis: VecDeque<PendingApi>,
@@ -1327,7 +1214,7 @@ mod tests {
 
     impl Drv {
         fn new() -> Self {
-            Self { acct: Account::new(), prefs: AccountPrefs::default(), now: T0, fx: Vec::new(), apis: VecDeque::new(), persists: 0 }
+            Self { acct: Account::new(), prefs: Settings::default(), now: T0, fx: Vec::new(), apis: VecDeque::new(), persists: 0 }
         }
 
         fn send(&mut self, input: Input) -> Vec<Effect> {
@@ -1477,10 +1364,15 @@ mod tests {
         assert!(!fx.contains(&Effect::SendNick));
     }
 
+    /// 지워지는지 볼 자리 기록 하나.
+    fn seat() -> crate::seat_returns::SeatReturn {
+        crate::seat_returns::SeatReturn { server: "s".into(), owner: "o".into(), code: "ABCDEF".into(), key: "k".into(), public: false, left_at: 1, expires_at: 2 }
+    }
+
     #[test]
     fn existing_user_login_success() {
         let mut d = Drv::new();
-        d.prefs.seat_returns = vec![json!({"x": 1})];
+        d.prefs.seat_returns = vec![seat()];
         d.prefs.resume_code = Some("ABCDEF".into());
         d.prefs.resume_key = Some("k".into());
         d.prefs.left_at = Some(5);
@@ -1749,7 +1641,7 @@ mod tests {
     #[test]
     fn guest_path_confirm_and_cancel() {
         let mut d = Drv::new();
-        d.prefs.seat_returns = vec![json!(1)];
+        d.prefs.seat_returns = vec![seat()];
         d.prefs.username = Some("old".into());
         d.prefs.token = Some("tok".into());
         d.show(PromptStep::Username);
@@ -1891,7 +1783,7 @@ mod tests {
         d.prefs.username = Some("alice".into());
         d.prefs.nickname = "달".into();
         d.prefs.handle = Some("moon".into());
-        d.prefs.seat_returns = vec![json!(1)];
+        d.prefs.seat_returns = vec![seat()];
         d.prefs.resume_code = Some("ABCDEF".into());
         d.send(Input::ViewChanged(View::Session));
         d.send(Input::SessionJoined(true));
@@ -2141,23 +2033,5 @@ mod tests {
         assert_eq!((code, extra), ("locked", json!({})));
         assert_eq!(encode_uri_component("a b/한"), "a%20b%2F%ED%95%9C");
         assert_eq!(Method::Put.as_str(), "PUT");
-    }
-
-    #[test]
-    fn prefs_json_keys_and_defaults() {
-        let p: AccountPrefs = serde_json::from_value(json!({})).expect("defaults");
-        assert_eq!(p, AccountPrefs::default());
-        assert_eq!(p.server_url, "https://cr.nanliburusu.com/");
-        let p: AccountPrefs = serde_json::from_value(json!({
-            "serverUrl": "http://x/", "username": "a", "token": "t", "isGuest": true, "nickname": null, "handle": "h",
-            "seatReturns": [1], "resumeCode": "ABCDEF", "resumeKey": "k", "leftAt": 12.0, "roomTicket": {"a": 1}, "logEnabled": true
-        }))
-        .expect("parse");
-        assert_eq!((p.nickname.as_str(), p.left_at, p.is_guest), ("", Some(12), true));
-        let v = serde_json::to_value(&p).expect("ser");
-        for k in ["serverUrl", "username", "token", "isGuest", "nickname", "handle", "seatReturns", "resumeCode", "resumeKey", "leftAt", "roomTicket", "logEnabled"] {
-            assert!(v.get(k).is_some(), "{k}");
-        }
-        assert_eq!(v.as_object().map(|o| o.len()), Some(12));
     }
 }
