@@ -4,6 +4,7 @@
 //! 띄운 구름의 코드를 <저장폴더>/code.txt에 적는다. 그 코드로 다른 참가자가 들어와 입력을 보내면 참가자 줄과 말하는 중 표시, 사용자 음량도 확인한다.
 //! 서버 PID를 주면 마지막에 서버를 꺼서 연결 끊김 창이 뜨는지 본다.
 use cloudroom_app::home::HomeEvent;
+use cloudroom_app::session::chat::ChatEvent;
 use cloudroom_app::session::SessionEvent;
 use cloudroom_app::ui::modal::ModalEvent;
 use cloudroom_app::{assets, host::{Host, HostEvent}, root::Root};
@@ -59,6 +60,7 @@ fn main() {
                     Err(e) => println!("{name}: capture failed {e:#}"),
                 }
             };
+            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             let check = |name: &str, ok: bool| println!("{} {name}", if ok { "PASS" } else { "FAIL" });
             // 구름 화면이 낸 것처럼 사건을 보낸다. 뿌리 화면과 호스트를 차례로 지난다.
             let emit = |cx: &mut AsyncApp, event: SessionEvent| {
@@ -115,6 +117,51 @@ fn main() {
             check("서버가 채팅을 켬", cx.update(|cx| host.read(cx).room.chat));
             check("기본값 고정 안내는 다시 뜨지 않음", !press(cx, "ok"));
             shot(cx, "4_public_and_chat");
+
+            // 채팅: 보낸 글은 서버를 돌아 내 줄로 붙고 입력 칸은 비워진다. 쓰던 글은 리듀서가 기억한다.
+            let chat = |cx: &mut AsyncApp, event: ChatEvent| emit(cx, SessionEvent::Chat(event));
+            let log = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).chat.log().iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+            let input = |cx: &mut AsyncApp| cx.update(|cx| root.read(cx).session().read(cx).chat().read(cx).field().read(cx).value(cx));
+            let _ = cx.update(|cx| {
+                let field = root.read(cx).session().read(cx).chat().read(cx).field().clone();
+                cx.update_window(handle, |_, window, cx| field.update(cx, |f, cx| f.type_text("안녕하세요 https://example.com/a 보세요", window, cx)))
+            });
+            wait(200).await;
+            check("쓰던 글을 리듀서가 기억함", cx.update(|cx| host.read(cx).session.chat_draft().to_owned()) == "안녕하세요 https://example.com/a 보세요");
+            let typed = input(cx);
+            chat(cx, ChatEvent::Send(typed));
+            wait(600).await;
+            check("보낸 글이 내 줄로 붙음", log(cx) == ["안녕하세요 https://example.com/a 보세요"]);
+            check("보낸 뒤 입력 칸과 초안이 비워짐", input(cx).is_empty() && cx.update(|cx| host.read(cx).session.chat_draft().is_empty()));
+            check("내 글에는 읽지 않음 표시가 붙지 않음", !cx.update(|cx| host.read(cx).chat.has_unread()));
+            shot(cx, "4b_chat_sent");
+            chat(cx, ChatEvent::Send("   ".into()));
+            wait(300).await;
+            check("공백뿐인 글은 보내지 않음", log(cx).len() == 1);
+            // 10초 안에 열 개까지만 보낼 수 있다. 열한 번째는 막히고 말풍선이 뜬다.
+            for i in 2..=10 {
+                chat(cx, ChatEvent::Send(format!("{i}번째")));
+                wait(60).await;
+            }
+            wait(600).await;
+            check("열 개까지는 모두 붙음", log(cx).len() == 10);
+            let _ = cx.update(|cx| {
+                let field = root.read(cx).session().read(cx).chat().read(cx).field().clone();
+                cx.update_window(handle, |_, window, cx| field.update(cx, |f, cx| f.type_text("막힐 글", window, cx)))
+            });
+            chat(cx, ChatEvent::Send("막힐 글".into()));
+            wait(700).await;
+            let calm = |cx: &mut AsyncApp| cx.update(|cx| host.update(cx, |h, _| h.chat_model(now()).calm_on));
+            check("열한 번째는 막히고 말풍선이 뜸", calm(cx) && log(cx).len() == 10);
+            check("막힌 글은 입력 칸에 남음", input(cx) == "막힐 글");
+            shot(cx, "4c_chat_calm");
+            wait(6200).await;
+            check("쿨다운이 끝나면 말풍선이 사라짐", !calm(cx));
+            let _ = cx.update(|cx| {
+                let panel = root.read(cx).session().read(cx).chat().clone();
+                cx.update_window(handle, |_, window, cx| panel.update(cx, |c, cx| c.set_input("", window, cx)))
+            });
+            chat(cx, ChatEvent::Draft(String::new()));
 
             // 기본값 고정: 켜진 스위치를 우클릭하면 저장되고, 그 뒤로는 눌러도 꺼지지 않는다.
             emit(cx, SessionEvent::TogglePin(SwitchKind::Public));
@@ -214,6 +261,7 @@ fn main() {
             home(cx, HomeEvent::Join(code.to_lowercase()));
             wait(1500).await;
             check("코드로 같은 구름에 돌아옴", view(cx) == View::Session && cx.update(|cx| host.read(cx).room.code.clone()) == code);
+            check("돌아오면 채팅 기록이 되살아남", cx.update(|cx| host.read(cx).chat.log().len()) >= 10);
             shot(cx, "10_rejoined");
             // 서버가 꺼지면 화면은 그대로 두고 연결 끊김 창을 띄운 채 다시 연결을 시도한다.
             if let Some(pid) = server_pid {

@@ -1,6 +1,6 @@
 //! 구름 화면: 큰 구름 위의 참가자 목록, 모서리의 떠나기·음소거·더보기 버튼과 그 팝업, 참가자 메뉴.
 //! main.js의 sessionMarkup / sessionControlsMarkup / bindSession과 style.css L95-142, L269-291을 옮겼다.
-//! 구름 상태(`Model`)를 받아 그리고, 바꿀 일은 `SessionEvent`로 알린다. 채팅은 아직 없어서 채팅이 켜진 구름은 참가자 한 줄만 보인다.
+//! 구름 상태(`Model`)를 받아 그리고, 바꿀 일은 `SessionEvent`로 알린다. 채팅이 켜진 구름은 참가자 한 줄 옆에 채팅(`chat::ChatPanel`)이 놓인다.
 use crate::home::{Stage, FONT};
 use crate::host::Host;
 use crate::theme::{box_shadow, rgba, Theme};
@@ -21,10 +21,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+pub mod chat;
 pub mod cloud;
 pub mod menu;
 pub mod profile;
 
+use chat::{ChatEvent, ChatPanel};
 use menu::{MemberMenu, MenuEvent};
 
 /// 구름 화면이 보는 값. 구름 상태나 설정이 바뀔 때마다 새로 만들어 `SessionScreen::set_model`로 넘긴다.
@@ -42,6 +44,8 @@ pub struct Model {
     pub volume: u8,
     /// 다른 사람의 소리를 모두 껐는지.
     pub mute_others: bool,
+    /// 채팅. 채팅이 꺼진 구름에는 없다.
+    pub chat: Option<chat::Model>,
 }
 
 impl Model {
@@ -49,6 +53,7 @@ impl Model {
     pub fn from_host(host: &mut Host, theme: Theme, now_ms: i64) -> Self {
         let s = &host.settings;
         let (volume, mute_others, pin_public, pin_chat) = (s.volume, s.mute_others, s.pin_public, s.pin_chat);
+        let chat = host.room.chat.then(|| host.chat_model(now_ms));
         let room = &mut host.room;
         Self {
             theme,
@@ -57,11 +62,17 @@ impl Model {
             menus: room.members.iter().map(|m| (m.slot, room::member_menu(&room.volumes, m, room.my_slot))).collect(),
             volume,
             mute_others,
+            chat,
         }
     }
 
     fn same(&self, other: &Self) -> bool {
-        self.theme.id == other.theme.id && self.rows == other.rows && self.options == other.options && self.menus == other.menus && (self.volume, self.mute_others) == (other.volume, other.mute_others)
+        let chat = match (&self.chat, &other.chat) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        chat && self.theme.id == other.theme.id && self.rows == other.rows && self.options == other.options && self.menus == other.menus && (self.volume, self.mute_others) == (other.volume, other.mute_others)
     }
 }
 
@@ -86,6 +97,8 @@ pub enum SessionEvent {
     UserVolume { slot: i64, value: f64, save: bool },
     /// 참가자 한 명을 음소거하거나 푼다.
     ToggleUserMute(i64),
+    /// 채팅에서 생긴 일.
+    Chat(ChatEvent),
 }
 
 /// 모서리 버튼의 크기, 가장자리 거리, 호버 배율 (css L120-124, L132).
@@ -165,6 +178,9 @@ pub struct SessionScreen {
     model: Model,
     look: Rc<Cell<Look>>,
     scroll: Entity<ScrollArea>,
+    chat: Entity<ChatPanel>,
+    /// 창에 포커스가 있는지. 돌아온 뒤 1.5초가 지나면 채팅을 읽은 것으로 친다.
+    window_active: bool,
     droplet: Entity<Button>,
     fabs: [Entity<Button>; 3],
     fab_tips: [TipState; 3],
@@ -276,12 +292,28 @@ impl SessionScreen {
         };
         let switches = [switch_row(SwitchKind::Public), switch_row(SwitchKind::Chat)];
 
+        let chat_model = model.chat.clone().unwrap_or_else(chat::Model::empty);
+        let chat = cx.new(|cx| ChatPanel::new(theme, chat_model, window, cx));
+        cx.subscribe(&chat, |_, _, event: &ChatEvent, cx| cx.emit(SessionEvent::Chat(event.clone()))).detach();
+
         // 창이 가려지거나 크기가 바뀌면 참가자 메뉴를 닫는다 (main.js L2201-2202).
         cx.observe_window_bounds(window, |this, _, cx| this.close_menu(cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            this.window_active = window.is_window_active();
+            if !this.window_active {
                 this.close_menu(cx);
+                return;
             }
+            // 창으로 돌아와 1.5초가 지나도록 맨 아래를 보고 있으면 읽은 것이다 (main.js L1284).
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(u64::from(cloudroom_logic::chat::SEEN_DELAY_MS))).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.window_active {
+                        this.chat.update(cx, |c, cx| c.check_seen(cx));
+                    }
+                });
+            })
+            .detach();
         })
         .detach();
 
@@ -291,6 +323,8 @@ impl SessionScreen {
             model,
             look,
             scroll,
+            chat,
+            window_active: window.is_window_active(),
             droplet,
             fabs: [leave, mute, more],
             fab_tips: [TipState::hover(); 3],
@@ -315,6 +349,11 @@ impl SessionScreen {
         };
         this.sync_switches(false, cx);
         this
+    }
+
+    /// 채팅 화면. 뿌리 화면이 호스트의 채팅 소식을 넘길 때 쓴다.
+    pub fn chat(&self) -> &Entity<ChatPanel> {
+        &self.chat
     }
 
     /// 키보드 포커스를 가져온다. Esc가 팝업과 메뉴를 닫을 수 있게 한다.
@@ -410,6 +449,9 @@ impl SessionScreen {
         self.look.set(Look { theme, volume: model.volume, mute_others: model.mute_others });
         for button in self.fabs.iter().chain([&self.droplet]) {
             button.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(chat) = &model.chat {
+            self.chat.update(cx, |c, cx| c.set_model(theme, chat.clone(), cx));
         }
         self.model = model;
         self.sync_switches(true, cx);
@@ -514,6 +556,7 @@ impl SessionScreen {
         self.grid_rows.jump(self.grid_rows.target());
         self.muted_look.jump(self.muted_look.target());
         self.anims.clear();
+        self.chat.update(cx, |c, cx| c.settle(cx));
         cx.notify();
     }
 
@@ -808,6 +851,10 @@ impl Render for SessionScreen {
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| this.on_press(event.position, window, cx)))
             .child(cloud_layer)
             .child(div().absolute().left(px(m.x)).top(px(m.y)).w(px(m.w)).h(px(m.h)).child(self.scroll.clone()))
+            // 채팅은 따로 캐시해서, 말하는 중 표시 때문에 이 화면을 매 프레임 다시 그려도 채팅 줄은 다시 배치하지 않는다.
+            .children(frame.chat.filter(|_| self.model.chat.is_some()).map(|c| {
+                div().absolute().left(px(c.x)).top(px(c.y)).w(px(c.w)).h(px(c.h)).child(AnyView::from(self.chat.clone()).cached(StyleRefinement::default().size_full()))
+            }))
             .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.droplet.clone()));
         if !self.controls {
             return root;

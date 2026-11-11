@@ -167,6 +167,11 @@ impl ScrollArea {
         self.view.clone()
     }
 
+    /// 스크롤 위치를 직접 읽고 쓰는 손잡이. 이 영역을 그리는 중에도 쓸 수 있다.
+    pub fn handle(&self) -> ScrollHandle {
+        self.handle.clone()
+    }
+
     /// 지금 스크롤 위치(px).
     pub fn scroll_top(&self) -> f32 {
         -f32::from(self.handle.offset().y)

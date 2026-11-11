@@ -3,8 +3,9 @@ use crate::assets;
 use crate::changelog::{ChangelogDialog, ChangelogEvent};
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::home::{Home, HomeEvent};
-use crate::host::{Host, HostEvent, Msg};
+use crate::host::{ChatSend, Host, HostEvent, Msg};
 use crate::prompt::{PromptCard, PromptEvent};
+use crate::session::chat::ChatEvent;
 use crate::session::profile::{self, ProfileDialog, ProfileEvent};
 use crate::session::{self as cloud_screen, SessionEvent, SessionScreen};
 use crate::settings::{Model, SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
@@ -96,6 +97,13 @@ impl Root {
         });
         cx.subscribe_in(&session, window, |this, _, event: &SessionEvent, window, cx| this.on_session_event(event, window, cx)).detach();
         cx.observe_in(&host, window, |this, _, window, cx| this.sync(window, cx)).detach();
+        // 채팅을 읽었는지는 창에 포커스가 있을 때만 따진다.
+        host.update(cx, |host, _| host.set_window_active(window.is_window_active()));
+        cx.observe_window_activation(window, |this, window, cx| {
+            let active = window.is_window_active();
+            this.host.update(cx, |host, _| host.set_window_active(active));
+        })
+        .detach();
         // 시스템 연동 테마는 시스템의 밝기가 바뀔 때도 다시 고른다.
         cx.observe_window_appearance(window, |this, window, cx| this.sync(window, cx)).detach();
         cx.subscribe_in(&host, window, |this, _, event: &HostEvent, window, cx| this.on_host_event(event, window, cx)).detach();
@@ -269,6 +277,7 @@ impl Root {
     /// 구름 화면에서 생긴 일을 호스트에 넘기거나 확인 창을 띄운다 (bindSession, main.js L1991).
     fn on_session_event(&mut self, event: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            SessionEvent::Chat(ref event) => self.on_chat_event(event, window, cx),
             SessionEvent::OpenSettings => self.open_settings(window, cx),
             SessionEvent::Leave => self.open_leave_confirm(window, cx),
             SessionEvent::ToggleMuteOthers => self.host.update(cx, |host, cx| host.toggle_mute_others(cx)),
@@ -295,6 +304,28 @@ impl Root {
             SessionEvent::UserVolume { slot, value, save } => self.host.update(cx, |host, cx| host.set_user_volume(slot, value, save, cx)),
             SessionEvent::ToggleUserMute(slot) => self.host.update(cx, |host, cx| host.toggle_user_mute(slot, cx)),
         }
+    }
+
+    /// 채팅에서 생긴 일을 호스트에 넘긴다 (main.js L2021-2057).
+    fn on_chat_event(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ChatEvent::Draft(text) => self.host.update(cx, |host, cx| host.set_chat_draft(text.clone(), cx)),
+            ChatEvent::Send(text) => {
+                let chat = self.session.read(cx).chat().clone();
+                match self.host.update(cx, |host, cx| host.send_chat(text, cx)) {
+                    ChatSend::Empty => {}
+                    ChatSend::Sent => chat.update(cx, |c, cx| c.set_input("", window, cx)),
+                    ChatSend::Blocked => chat.update(cx, |c, cx| c.shake(cx)),
+                }
+            }
+            ChatEvent::Seen => self.host.update(cx, |host, cx| host.chat_seen(cx)),
+            ChatEvent::Older => self.host.update(cx, |host, cx| host.chat_show_older(cx)),
+            ChatEvent::OpenLink(url) => self.host.update(cx, |host, cx| host.open_link(url, cx)),
+        }
+    }
+
+    fn chat_panel(&self, cx: &App) -> Entity<crate::session::chat::ChatPanel> {
+        self.session.read(cx).chat().clone()
     }
 
     /// 구름 화면에 키보드를 돌려준다. 위에 떴던 확인 창이 닫힌 뒤에 부른다.
@@ -553,6 +584,13 @@ impl Root {
             // 옛 화면은 통째로 다시 그릴 때 알림도 지웠다. 여기서는 기다리던 알림만 거둔다.
             HostEvent::Session(session::Effect::View(session::ViewEffect::Changed(_))) => self.clear_waiting_notice(cx),
             HostEvent::Spoke(slot) => self.session.update(cx, |s, cx| s.spoke(*slot, cx)),
+            HostEvent::ChatReceived { mine, inactive } => {
+                let (mine, inactive) = (*mine, *inactive);
+                self.chat_panel(cx).update(cx, |c, cx| c.received(mine, inactive, cx));
+            }
+            HostEvent::ChatRestored { draft } => self.chat_panel(cx).update(cx, |c, cx| c.restored(draft, window, cx)),
+            HostEvent::ChatBlocked { restore } => self.chat_panel(cx).update(cx, |c, cx| c.blocked(restore, window, cx)),
+            HostEvent::ChatSendFailed(text) => self.chat_panel(cx).update(cx, |c, cx| c.set_input(text, window, cx)),
             HostEvent::Session(session::Effect::View(effect)) => match effect {
                 session::ViewEffect::ClosePanels(panels) => {
                     self.session.update(cx, |s, cx| s.close_panels(panels.options, panels.mute_popup, cx));

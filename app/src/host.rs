@@ -8,14 +8,14 @@
 //! - 시작 순서와 업데이트: `startup`. (`session::Input::Start`는 쓰지 않는다)
 //! - 입력 단계와 계정 대화상자: `account`.
 //! - 연결, 연결 끊김 팝업과 재시도, 구름 안: `session`. 다른 둘의 `ShowOffline`과 `OfflineCheck` 타이머는 여기로 넘긴다.
-use std::{collections::{HashMap, VecDeque}, future::Future, time::Duration};
+use std::{collections::{HashMap, VecDeque}, future::Future, rc::Rc, time::Duration};
 
 use cloudroom_core::{self as core, shim::{AppHandle, CoreEvent, async_runtime}};
-use cloudroom_logic::{account, fields::PromptStep, room::{self, RoomState, XorShift64}, session, settings::Settings, sounds, startup};
+use cloudroom_logic::{account, chat::{self, ChatState}, chat_rules::{self, ChatLimiter, SendDecision, ServerBlockedAction}, fields::PromptStep, room::{self, RoomState, XorShift64}, session, settings::Settings, sounds, startup};
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::{assets, notices::NoticeStore};
+use crate::{assets, notices::NoticeStore, session::chat as chat_view};
 
 /// 리듀서 하나에 넣을 입력.
 pub enum Msg {
@@ -40,6 +40,25 @@ pub enum HostEvent {
     Core(CoreEvent),
     /// 이 자리의 참가자가 방금 입력했다. 구름 화면이 말하는 중 표시를 켠다 (flashSpeaking).
     Spoke(i64),
+    /// 채팅 한 줄이 목록에 붙었다. 화면이 어디까지 내릴지 정한다 (receiveChat, main.js L1185).
+    ChatReceived { mine: bool, inactive: bool },
+    /// 구름에 들어와 채팅 기록을 새로 받았다. 입력 칸에는 이 초안을 넣는다 (restoreChat).
+    ChatRestored { draft: String },
+    /// 서버가 채팅을 막았다. 보내기 버튼을 흔들고, 입력 칸이 비어 있으면 이 글을 되살린다.
+    ChatBlocked { restore: String },
+    /// 채팅을 보내지 못했다. 입력 칸에 글을 되돌린다.
+    ChatSendFailed(String),
+}
+
+/// 채팅을 보내려 한 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatSend {
+    /// 공백뿐이라 아무 일도 없다.
+    Empty,
+    /// 보냈다. 입력 칸을 비운다.
+    Sent,
+    /// 너무 자주 보내 막혔다. 입력 칸은 두고 보내기 버튼을 흔든다.
+    Blocked,
 }
 
 impl EventEmitter<HostEvent> for Host {}
@@ -79,6 +98,17 @@ pub struct Host {
     pub profile: Option<room::ProfileData>,
     /// 개발 빌드에서 세는 최근 입력 횟수.
     pub recent_inputs: room::RecentInputs,
+    /// 이 구름의 채팅 기록.
+    pub chat: ChatState,
+    /// 채팅 전송 제한과 "진정하세요" 말풍선의 상태.
+    pub limiter: ChatLimiter,
+    /// 채팅 기록이 바뀔 때마다 올리는 번호. 화면이 다시 그릴지 정할 때 본다.
+    chat_rev: u64,
+    /// 그릴 모양으로 바꿔 둔 채팅 줄과 그때의 (번호, 24시간제, 날짜).
+    chat_lines: Option<((u64, bool, i64), Rc<Vec<chat_view::Line>>)>,
+    /// 창에 포커스가 있는지와 창이 보이는지. 둘 다 참이어야 채팅을 읽은 것으로 친다 (isClientActive).
+    window_active: bool,
+    window_visible: bool,
     /// room.members로 옮겨 둔 리듀서의 참가자 목록.
     mirrored: Vec<session::Member>,
     rng: XorShift64,
@@ -151,6 +181,12 @@ impl Host {
             room: RoomState::new(),
             profile: None,
             recent_inputs: room::RecentInputs::default(),
+            chat: ChatState::new(),
+            limiter: ChatLimiter::new(),
+            chat_rev: 0,
+            chat_lines: None,
+            window_active: false,
+            window_visible: true,
             mirrored: Vec::new(),
             rng: XorShift64(now_ms() as u64 | 1),
             last_input_flash: 0,
@@ -176,7 +212,10 @@ impl Host {
         let weak = host.downgrade();
         window
             .observe_window_visibility(move |visibility, _, cx| {
-                let _ = weak.update(cx, |host, _| core::set_window_shown(&host.core, visibility.is_visible()));
+                let _ = weak.update(cx, |host, _| {
+                    host.window_visible = visibility.is_visible();
+                    core::set_window_shown(&host.core, host.window_visible);
+                });
             })
             .detach();
     }
@@ -486,6 +525,171 @@ impl Host {
             self.recent_inputs.record(slot, now, dev);
             if !self.room.is_muted(self.room.member(slot)) {
                 cx.emit(HostEvent::Spoke(slot));
+            }
+        }
+    }
+
+    // ----- 채팅 -----
+
+    /// 창에 포커스가 생기거나 없어졌다.
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+    }
+
+    /// 창이 보이고 포커스가 있는지 (isClientActive, main.js L1086).
+    pub fn client_active(&self) -> bool {
+        self.window_active && self.window_visible
+    }
+
+    /// 채팅 화면이 보는 값. 줄은 기록, 시간제, 날짜가 바뀔 때만 새로 만든다.
+    pub fn chat_model(&mut self, now_ms: i64) -> chat_view::Model {
+        let offset = core::local_utc_offset_seconds();
+        let key = (self.chat_rev, self.settings.use_24h, (now_ms.div_euclid(1000) + offset).div_euclid(86_400));
+        let lines = match &self.chat_lines {
+            Some((k, lines)) if *k == key => lines.clone(),
+            _ => {
+                let lines = Rc::new(chat_view::lines(&self.chat, self.room.my_slot, now_ms, self.settings.use_24h, offset));
+                self.chat_lines = Some((key, lines.clone()));
+                lines
+            }
+        };
+        self.limiter.tick(now_ms);
+        chat_view::Model {
+            lines,
+            rev: self.chat_rev,
+            zoom: chat_view::zoom(self.settings.chat_scale),
+            has_older: self.chat.shown() < self.chat.log().len(),
+            has_unread: self.chat.has_unread(),
+            calm_on: self.limiter.calm_on(),
+            calm_text: self.limiter.calm_text(),
+            cooldown: self.limiter.in_cooldown(now_ms),
+        }
+    }
+
+    /// 쿨다운이 끝날 때와 말풍선이 사라질 때 화면을 다시 그리게 한다 (noteChatBlocked, main.js L1961).
+    fn arm_chat_timers(&mut self, ms: i64, cx: &mut Context<Self>) {
+        let after = |ms: i64| Duration::from_millis(ms.max(0) as u64 + 5);
+        self.start_job("chat:cooldown".to_owned(), after(ms - chat_rules::COOLDOWN_SLACK_MS), false, cx, |_, cx| cx.notify());
+        self.start_job("chat:calm".to_owned(), after(ms + chat_rules::CALM_LINGER_MS), false, cx, |_, cx| cx.notify());
+    }
+
+    /// 채팅을 보낸다 (sendChat, main.js L2031). 로컬 제한에 걸려도 서버에는 보낸다 (옛 동작 그대로, 찾은 것 1.2).
+    pub fn send_chat(&mut self, raw: &str, cx: &mut Context<Self>) -> ChatSend {
+        let message = |text: &str| serde_json::json!({ "t": "chat", "text": text }).to_string();
+        match self.limiter.try_send(now_ms(), raw) {
+            SendDecision::Empty => ChatSend::Empty,
+            SendDecision::Blocked(text) => {
+                self.send_room_text(message(text), None, cx);
+                self.arm_chat_timers(chat_rules::CHAT_COOLDOWN_MS, cx);
+                cx.notify();
+                ChatSend::Blocked
+            }
+            SendDecision::Send(text) => {
+                let (text, session) = (text.to_owned(), self.core.state::<core::SessionState>());
+                let handle = async_runtime::spawn(core::send_session_text(session, message(&text)));
+                cx.spawn(async move |this, cx| {
+                    if !matches!(handle.await, Ok(Ok(()))) {
+                        let _ = this.update(cx, |host, cx| {
+                            host.set_chat_draft(text.clone(), cx);
+                            host.toast("메시지를 보내지 못했어요.", cx);
+                            cx.emit(HostEvent::ChatSendFailed(text));
+                        });
+                    }
+                })
+                .detach();
+                self.set_chat_draft(String::new(), cx);
+                ChatSend::Sent
+            }
+        }
+    }
+
+    /// 입력 칸의 글을 기억한다. 같은 구름에 다시 연결되면 되살린다. 글자마다 불리므로 화면에는 알리지 않는다.
+    pub fn set_chat_draft(&mut self, text: String, cx: &mut Context<Self>) {
+        self.pump(Msg::Session(session::Input::ChatDraftChanged(text)), cx);
+    }
+
+    /// 사용자가 채팅의 맨 아래를 보고 있다. 창이 활성이면 읽지 않음 표시를 지운다 (chatSeen, main.js L1107).
+    pub fn chat_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(clear) = self.chat.seen(self.client_active(), true, cfg!(target_os = "macos")) else { return };
+        if clear.flash_off {
+            core::flash_taskbar(self.core.clone(), false);
+        }
+        if clear.clear_notifications {
+            core::clear_chat_notifications();
+        }
+        self.chat_rev += 1;
+        cx.notify();
+    }
+
+    /// 이전 채팅을 100개 더 그린다 (showOlderChat, main.js L1005).
+    pub fn chat_show_older(&mut self, cx: &mut Context<Self>) {
+        if self.chat.show_older() {
+            self.chat_rev += 1;
+            cx.notify();
+        }
+    }
+
+    /// 채팅의 링크를 기본 브라우저로 연다 (main.js L1260).
+    pub fn open_link(&self, url: &str, cx: &mut Context<Self>) {
+        if core::open_external_url(url.to_owned()).is_err() {
+            self.toast("링크를 열지 못했어요.", cx);
+        }
+    }
+
+    /// 구름 접속 리듀서가 넘긴 채팅 일을 한다.
+    fn on_chat(&mut self, effect: session::ChatEffect, cx: &mut Context<Self>) {
+        use session::ChatEffect as C;
+        let now = now_ms();
+        match effect {
+            C::ResetCooldown => {
+                self.limiter.reset();
+                self.timers.remove("chat:cooldown");
+                self.timers.remove("chat:calm");
+            }
+            C::Restore { history, .. } => {
+                self.chat.restore(history.as_ref());
+                self.chat_rev += 1;
+                cx.emit(HostEvent::ChatRestored { draft: self.session.chat_draft().to_owned() });
+            }
+            C::Receive { message, notified, toasted } => {
+                let Ok(message) = serde_json::from_value::<chat::IncomingChat>(message) else { return };
+                let ctx = chat::ReceiveCtx {
+                    now_ms: now,
+                    client_active: self.client_active(),
+                    notified,
+                    toasted,
+                    is_mac: cfg!(target_os = "macos"),
+                    tray_notify: self.settings.chat_tray_notify,
+                    taskbar_flash: self.settings.chat_taskbar_flash,
+                    list_visible: self.view() == account::View::Session && self.room.chat,
+                };
+                let outcome = self.chat.receive(&self.room, &message, &ctx);
+                if !outcome.appended {
+                    return;
+                }
+                self.chat_rev += 1;
+                if outcome.play_chat_sound {
+                    self.play_notification("cloud_chat", cx);
+                }
+                if outcome.flash_taskbar {
+                    core::flash_taskbar(self.core.clone(), true);
+                }
+                if let Some(n) = outcome.notification {
+                    core::show_chat_notification(self.core.clone(), n.title, n.body, Some(n.emoji));
+                }
+                cx.emit(HostEvent::ChatReceived { mine: outcome.mine, inactive: outcome.inactive });
+            }
+            C::Blocked { message } => {
+                let ms = chat_rules::server_block_ms(message.get("ms").and_then(Value::as_f64).unwrap_or(f64::NAN));
+                let action = self.limiter.on_server_blocked(now, ms);
+                self.arm_chat_timers(ms, cx);
+                if action == ServerBlockedAction::ShakeAndRestore {
+                    cx.emit(HostEvent::ChatBlocked { restore: self.limiter.last_text().to_owned() });
+                }
+            }
+            C::ClearLog => {
+                self.chat.clear();
+                self.chat_rev += 1;
             }
         }
     }
@@ -866,8 +1070,9 @@ impl Host {
             E::Audio(session::AudioEffect::Receive { data, .. }) => self.on_sound_events(&data, cx),
             // 구름을 완전히 떠났다. 들어옴 애니메이션의 기억까지 비운다.
             E::View(session::ViewEffect::ClearShownMembers) => self.room.leave(),
-            // 입력 권한 안내, 알림, 채팅, 팝업 닫기는 화면이 맡는다.
-            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::Chat(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
+            E::Chat(effect) => self.on_chat(effect, cx),
+            // 입력 권한 안내, 알림, 팝업 닫기는 화면이 맡는다.
+            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
         }
     }
 

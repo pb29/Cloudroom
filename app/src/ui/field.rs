@@ -250,9 +250,12 @@ impl ChatField {
         self.engine.read(cx).value().to_string()
     }
 
-    /// 값을 바꿔 넣는다. `Changed`는 발생하지 않는다.
+    /// 값을 바꿔 넣는다. `Changed`는 발생하지 않고 캐럿은 끝으로 간다.
     pub fn set_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.engine.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.engine.update(cx, |s, cx| {
+            s.set_value(value.to_string(), window, cx);
+            s.set_selected_range(value.len()..value.len(), cx);
+        });
     }
 
     /// 값을 비운다. `Changed`는 발생하지 않는다.

@@ -2,11 +2,13 @@
 //! 누른 것은 갤러리가 들고 있는 구름 상태에만 반영된다 (스위치는 서버가 바로 답한 것처럼 넘어간다).
 //! 실행: cargo run -p cloudroom-app --example gallery_session [저장폴더]  (폴더를 주면 장면별, 테마별 PNG를 찍고 끝낸다)
 use cloudroom_app::emoji_picker::{EmojiPicker, PickerEvent};
+use cloudroom_app::session::chat::{self, ChatEvent};
 use cloudroom_app::session::profile::{local_time, ProfileDialog, ProfileEvent};
 use cloudroom_app::session::{Model, SessionEvent, SessionScreen};
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::button::Unit;
 use cloudroom_app::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
+use cloudroom_logic::chat::{ChatState, IncomingChat, ReceiveCtx};
 use cloudroom_logic::room::{self, Member, ProfileData, RoomState, SwitchKind};
 use gpui_kit::*;
 use serde_json::json;
@@ -27,6 +29,41 @@ fn roster(count: usize) -> Vec<Member> {
     serde_json::from_value::<Vec<Member>>(all).expect("roster").into_iter().take(count).collect()
 }
 
+/// 기준 화면의 시계: 2026-11-11 오후 2:30 (KST). 채팅의 시각은 이때를 기준으로 적는다.
+const FIXTURE_NOW: i64 = 1_794_375_000_000;
+const KST: i64 = 9 * 3600;
+
+/// 기준 화면을 찍을 때 쓴 채팅 기록 열두 줄.
+fn history() -> serde_json::Value {
+    // day일 뒤(음수면 전)의 h시 m분.
+    let at = |day: i64, h: i64, m: i64| (FIXTURE_NOW + KST * 1000).div_euclid(86_400_000) * 86_400_000 + day * 86_400_000 + (h * 3600 + m * 60 - KST) * 1000;
+    let (whale, otter, sky) = ((1, "푸른 고래", "1f433"), (2, "수줍은 수달", "1f60a"), (0, "하늘", "1f98a"));
+    let line = |who: (i64, &str, &str), text: &str, time: i64| json!({ "slot": who.0, "cid": format!("c-{}", who.0), "nick": who.1, "emoji": who.2, "text": text, "time": time });
+    json!([
+        line(whale, "다들 자러 갔나요?", at(-2, 23, 48)),
+        line(otter, "좋은 아침이에요!", at(-1, 9, 12)),
+        line(otter, "어제 말한 사운드팩 들어봤어요?", at(-1, 9, 13)),
+        line(whale, "점심 먹고 왔어요", at(0, 13, 58)),
+        line(whale, "이거 보세요 https://example.com/cloudroom/notes 재밌어요", at(0, 13, 59)),
+        line(sky, "오 링크 열어볼게요", at(0, 14, 3)),
+        line(otter, "오늘 할 일:\n1. 키보드 소리 테스트\n2. 사운드팩 정리\n3. 퇴근", at(0, 14, 5)),
+        line(sky, "네 좋아요! 그런데 소리가 너무 커서 음량을 조금 낮췄어요. 다들 괜찮은가요?", at(0, 14, 21)),
+        line(whale, "괜찮아요 ㅎㅎ", at(0, 14, 22)),
+        line(otter, "저도요", at(0, 14, 27)),
+        line(sky, "곧 회의 시작해요", at(0, 14, 29)),
+        line(whale, "넵!", at(0, 14, 29)),
+    ])
+}
+
+/// 이전 기록을 더 그리는 것을 보려고 만든 긴 기록. 1분에 한 줄씩, 세 사람이 돌아가며 말한다.
+fn long_history(count: i64) -> serde_json::Value {
+    let who = [("하늘", "1f98a"), ("푸른 고래", "1f433"), ("수줍은 수달", "1f60a")];
+    json!((0..count).map(|i| {
+        let (nick, emoji) = who[(i % 3) as usize];
+        json!({ "slot": i % 3, "cid": format!("c-{}", i % 3), "nick": nick, "emoji": emoji, "text": format!("{}번째 메시지", i + 1), "time": FIXTURE_NOW - (count - i) * 60_000 })
+    }).collect::<Vec<_>>())
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -45,6 +82,10 @@ struct Gallery {
     volume: u8,
     mute_others: bool,
     pins: (bool, bool),
+    /// 채팅 기록과, 줄이 바뀔 때마다 올리는 번호, 떠 있는 "진정하세요" 말풍선의 글.
+    chat: ChatState,
+    chat_rev: u64,
+    calm: Option<String>,
     session: Entity<SessionScreen>,
     profile: Option<Entity<ProfileDialog>>,
     picker: Option<Entity<EmojiPicker>>,
@@ -55,6 +96,13 @@ impl Gallery {
     fn model(&mut self) -> Model {
         let now = now_ms();
         let room = &mut self.room;
+        let chat = room.chat.then(|| {
+            let mut model = chat::Model::from_state(&self.chat, room.my_slot, FIXTURE_NOW, KST, self.chat_rev);
+            if let Some(text) = &self.calm {
+                (model.calm_on, model.calm_text, model.cooldown) = (true, text.clone(), true);
+            }
+            model
+        });
         Model {
             theme: self.theme,
             rows: room.member_rows(now, self.mute_others),
@@ -62,7 +110,27 @@ impl Gallery {
             menus: room.members.iter().map(|m| (m.slot, room::member_menu(&room.volumes, m, room.my_slot))).collect(),
             volume: self.volume,
             mute_others: self.mute_others,
+            chat,
         }
+    }
+
+    /// 채팅 기록을 바꾼다.
+    fn set_history(&mut self, history: serde_json::Value, cx: &mut Context<Self>) {
+        self.chat.restore(Some(&history));
+        self.chat_rev += 1;
+        self.refresh(cx);
+    }
+
+    /// 다른 사람의 채팅 한 줄을 받는다. inactive이면 창이 뒤에 있던 것으로 쳐서 읽지 않음 표시가 붙는다.
+    fn receive(&mut self, slot: i64, text: &str, inactive: bool, cx: &mut Context<Self>) {
+        let member = self.room.member(slot).cloned().unwrap_or_default();
+        let message = IncomingChat { slot: Some(slot), cid: member.cid, nick: member.nick, emoji: member.emoji, text: Some(text.to_owned()), time: Some((FIXTURE_NOW - 5000) as f64) };
+        let ctx = ReceiveCtx { now_ms: FIXTURE_NOW, client_active: !inactive, notified: true, toasted: false, is_mac: true, tray_notify: false, taskbar_flash: false, list_visible: true };
+        let outcome = self.chat.receive(&self.room, &message, &ctx);
+        self.chat_rev += 1;
+        self.refresh(cx);
+        let panel = self.session.read(cx).chat().clone();
+        panel.update(cx, |c, cx| c.received(outcome.mine, outcome.inactive, cx));
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -75,6 +143,12 @@ impl Gallery {
     fn reset(&mut self, theme: ThemeId, room: RoomState, window: &mut Window, cx: &mut Context<Self>) {
         (self.theme, self.room, self.volume, self.mute_others, self.pins) = (Theme::get(theme), room, 30, false, (false, false));
         (self.profile, self.picker, self.modal) = (None, None, None);
+        // 여럿이 있는 채팅 구름은 기준 화면의 기록으로 시작한다.
+        (self.chat, self.calm) = (ChatState::new(), None);
+        if self.room.chat && self.room.members.len() > 1 {
+            self.chat.restore(Some(&history()));
+        }
+        self.chat_rev += 1;
         let model = self.model();
         self.session = cx.new(|cx| SessionScreen::new(model, window, cx));
         cx.subscribe_in(&self.session, window, |this, _, event: &SessionEvent, window, cx| this.on_event(event, window, cx)).detach();
@@ -131,6 +205,25 @@ impl Gallery {
     fn on_event(&mut self, event: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
         println!("{event:?}");
         match *event {
+            SessionEvent::Chat(ref event) => match event {
+                ChatEvent::Draft(_) => return,
+                // 보낸 글은 서버가 바로 돌려준 것처럼 내 줄로 붙는다.
+                ChatEvent::Send(text) => {
+                    let (me, text) = (self.room.my_slot, text.trim().to_owned());
+                    let panel = self.session.read(cx).chat().clone();
+                    panel.update(cx, |c, cx| c.set_input("", window, cx));
+                    self.receive(me, &text, false, cx);
+                }
+                ChatEvent::Seen => {
+                    self.chat.clear_unread(true);
+                    self.chat_rev += 1;
+                }
+                ChatEvent::Older => {
+                    self.chat.show_older();
+                    self.chat_rev += 1;
+                }
+                ChatEvent::OpenLink(_) => {}
+            },
             SessionEvent::OpenSettings => {}
             SessionEvent::Leave => {
                 let d = self.room.leave_dialog();
@@ -205,6 +298,34 @@ fn scenes() -> Vec<Scene> {
         scene("session_m3_chat_off", room_with(3, 0, 0, false), |_, _, _| {}),
         scene("session_m8_chat_off", room_with(8, 0, 0, false), |_, _, _| {}),
         scene("session_m8_chat_on", room_with(8, 0, 0, true), |_, _, _| {}),
+        scene("session_m1_chat_on_empty", room_with(1, 0, 0, true), |_, _, _| {}),
+        scene("session_m3_chat_on", room_with(3, 0, 0, true), |_, _, _| {}),
+        scene("session_m3_chat_on_scrolled_up", room_with(3, 0, 0, true), |g, _, cx| g.session.read(cx).chat().clone().update(cx, |c, cx| c.scroll_to_top(cx))),
+        scene("session_m3_chat_link_hover", room_with(3, 0, 0, true), |g, _, cx| g.session.read(cx).chat().clone().update(cx, |c, cx| c.force_hover(4, 0, cx))),
+        scene("session_m3_chat_draft_single_line", room_with(3, 0, 0, true), |g, window, cx| {
+            let field = g.session.read(cx).chat().read(cx).field().clone();
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.type_text("안녕하세요, 잠깐 자리 비울게요", window, cx);
+            });
+        }),
+        scene("session_m3_chat_draft_multiline", room_with(3, 0, 0, true), |g, window, cx| {
+            let field = g.session.read(cx).chat().read(cx).field().clone();
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.type_text("첫 번째 줄\n두 번째 줄\n세 번째 줄", window, cx);
+            });
+        }),
+        scene("session_m3_chat_unread_marker", room_with(3, 0, 0, true), |g, _, cx| g.receive(1, "자리에 계세요?", true, cx)),
+        scene("session_m3_chat_calm_bubble", room_with(3, 0, 0, true), |g, _, cx| {
+            g.calm = Some("진정하세요 ! ! !".into());
+            g.refresh(cx);
+        }),
+        // 기준 화면에는 없는 장면: 250줄 가운데 100줄만 그린 채 맨 위로 올리면 이전 100줄이 붙고, 보던 151번째 줄이 그대로 맨 위에 있어야 한다.
+        scene("session_m3_chat_older_loaded", room_with(3, 0, 0, true), |g, _, cx| {
+            g.set_history(long_history(250), cx);
+            g.session.read(cx).chat().clone().update(cx, |c, cx| c.scroll_to_top(cx));
+        }),
         scene("session_m3_speaking", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.spoke(1, cx))),
         scene("session_m3_host_hover_tip", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.force_tips(Some("c-0"), None, false, cx))),
         scene("session_more_options_popup", room_with(3, 0, 0, false), move |g, _, cx| open_options(g, cx)),
@@ -286,9 +407,9 @@ fn main() {
             cx.new(|cx| {
                 let theme = Theme::get(ThemeId::Cloudroom);
                 let mut room = room_with(8, 0, 0, false);
-                let model = Model { theme, rows: room.member_rows(now_ms(), false), options: room.options_view(false, false, now_ms()), menus: Vec::new(), volume: 30, mute_others: false };
+                let model = Model { theme, rows: room.member_rows(now_ms(), false), options: room.options_view(false, false, now_ms()), menus: Vec::new(), volume: 30, mute_others: false, chat: None };
                 let session = cx.new(|cx| SessionScreen::new(model, window, cx));
-                let mut g = Gallery { theme, room: RoomState::new(), volume: 30, mute_others: false, pins: (false, false), session, profile: None, picker: None, modal: None };
+                let mut g = Gallery { theme, room: RoomState::new(), volume: 30, mute_others: false, pins: (false, false), chat: ChatState::new(), chat_rev: 0, calm: None, session, profile: None, picker: None, modal: None };
                 // 손으로 볼 때는 여덟 명이 있는 구름에서 시작한다.
                 g.reset(ThemeId::Cloudroom, room, window, cx);
                 g
