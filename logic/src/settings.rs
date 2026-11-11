@@ -246,6 +246,49 @@ impl Settings {
         self.clear_resume()
     }
 
+    /// 설정 창에서 바꿀 수 있는 값을 모두 기본값으로 되돌린다 (defaultPreferences, main.js L104-114).
+    /// 계정과 구름 기록은 그대로 둔다. 소리 묶음의 기본값은 카탈로그에서 오므로 호출자가 넘긴다.
+    pub fn reset_preferences(&mut self, keyboard_sound: String, mouse_sound: String, tablet_sound: String) {
+        let d = Self::default();
+        *self = Self {
+            theme: d.theme,
+            system_theme: d.system_theme,
+            light_theme: d.light_theme,
+            dark_theme: d.dark_theme,
+            // 소리 기본값은 파일 기본값(50/50)과 다르다. JS의 defaultSoundSettings를 따른다.
+            volume: 30,
+            keyboard_volume: 100,
+            mouse_volume: 80,
+            tablet_volume: 80,
+            speaker_device: None,
+            speaker_device_name: None,
+            keyboard_sound,
+            mouse_sound,
+            tablet_sound,
+            listen_self: false,
+            others_use_my_sounds: false,
+            mute_on_idle: false,
+            mute_notifications_on_mute: false,
+            spatial_audio: true,
+            channel_balance_enabled: true,
+            channel_balance: 60,
+            minimize_to_tray: true,
+            menu_bar_only_on_close: false,
+            sleep_on_minimize: true,
+            notification_sounds: BTreeMap::new(),
+            chat_tray_notify: true,
+            chat_taskbar_flash: true,
+            start_with_system: false,
+            idle_minutes: 30,
+            chat_scale: 100,
+            use_24h: false,
+            random_alpha_rows: true,
+            log_enabled: false,
+            input_log_enabled: false,
+            ..std::mem::take(self)
+        };
+    }
+
     /// 파일에서 읽은 JSON으로 만든다. 형식이 틀린 키는 기본값으로 두고 그 이름을 함께 돌려준다.
     pub fn from_json(value: Value) -> (Self, Vec<String>) {
         if let Ok(settings) = Self::deserialize(&value) {
@@ -283,6 +326,19 @@ fn lenient_seats<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SeatR
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reset_preferences_keeps_account_and_room_records() {
+        let mut s = Settings { token: Some("tok".into()), nickname: "수달".into(), emoji: "1f9a6".into(), resume_code: Some("ABC123".into()), theme: "pastel".into(), volume: 77, log_enabled: true, chat_scale: 140, pin_chat: true, ..Settings::default() };
+        s.notification_sounds.insert("join".into(), false);
+        s.reset_preferences("k".into(), "m".into(), "p".into());
+        // 계정, 이모지, 구름 기록, 고정 표시는 그대로다.
+        assert_eq!((s.token.as_deref(), s.nickname.as_str(), s.emoji.as_str(), s.resume_code.as_deref(), s.pin_chat), (Some("tok"), "수달", "1f9a6", Some("ABC123"), true));
+        // 설정 창의 값은 JS 기본값으로 돌아간다.
+        assert_eq!((s.theme.as_str(), s.volume, s.keyboard_volume, s.log_enabled, s.chat_scale), ("cloudroom", 30, 100, false, 100));
+        assert_eq!((s.keyboard_sound.as_str(), s.mouse_sound.as_str(), s.tablet_sound.as_str()), ("k", "m", "p"));
+        assert!(s.notification_sounds.is_empty());
+    }
 
     #[test]
     fn empty_object_gives_defaults_and_legacy_flags_are_not_written() {
