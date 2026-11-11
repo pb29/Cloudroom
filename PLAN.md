@@ -188,7 +188,7 @@ In dependency order. Each screen subscribes to `Host` and handles the `HostEvent
   - `cargo run -p cloudroom-app --example gallery_session [out-dir]` captures the scenes × 3 themes without a host, named after the `session_*` baselines (29 scenes for this step; 38 with the chat scenes of step 5). About a dozen were compared by eye with their baseline (the 3- and 8-member lists, the options popup with pin tip, host-only tip and locked chat, mute popup, member menu, profile, emoji picker; mostly cloudroom, one or two each in pastel and darkcloud). Where compared, positions match within 1 px, which is the extra window pixel of O-12. The remaining captures (leave and notice dialogs, copy tip, muted menu, the other themes) were produced but not compared one by one.
   - Checked end to end with `app/examples/e2e_session.rs` and a local server (29 checks pass): create, notices, public and chat switched by the server's answer, pin and blocked switch, volume drag and save, mute-all saved and cleared on leave, profile arrival and refresh, a second participant's row, speaking events, user mute, offline row after they leave, leave, rejoin by code, and the offline popup after the server is killed. The second participant is a small Node script that joins with the code from `<out>/code.txt`; without it that part is skipped.
   - Not hand-checked: every mouse interaction (hover tips, right clicks, slider drags, press-outside closing, Escape), the animations, and anything with real audio. See O-36 to O-38.
-  - Not done: the dev-build input counter needs a dev build to show; the macOS input-monitoring prompt (`PromptInputAccess`) is still ignored.
+  - The dev-build input counter needs a dev build to show. The macOS input-monitoring prompt is handled since 2026-11-12 (Phase 3).
 - [~] 5. Chat: list, link tips, compose field, rate-limit bubble (2026-11-11).
   - Host: `Host` owns `chat: ChatState` and `limiter: ChatLimiter` and runs every `ChatEffect` itself (`on_chat`): restore from the history in `joined`, receive (sound, unread mark, taskbar flash, notification), server block, clear on leave.
     - Chat actions on `Host`: `send_chat` (returns `Sent`, `Blocked` or `Empty`; a locally blocked message is still sent, as before, see 1.2), `set_chat_draft` (goes to the reducer without notifying the UI, since it runs per keystroke), `chat_seen`, `chat_show_older`, `open_link`, `chat_model`.
@@ -220,7 +220,7 @@ In dependency order. Each screen subscribes to `Host` and handles the `HostEvent
     - Compared by eye with `changelog_dialog` in all three themes; `gallery_settings` also captures a long release scrolled to the bottom with the "older" hint and a release with a tagline with the "newer" hint.
     - Not hand-checked: real wheel and trackpad paging (counts, hint timing, the switch landing at the top or bottom), the close button, Escape. See O-34.
 
-Effects still forwarded and waiting for a screen: input-access prompt, chat icon generation, notices anchored on Home's buttons.
+Effects still forwarded and waiting for a screen: chat icon generation, notices anchored on Home's buttons.
 
 ## Phase 3: platform shell
 
@@ -234,7 +234,10 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
   - Single instance uses the same socket (`/tmp/com_cloudroom_desktop_si.sock`) and, on Windows, the same mutex, window class and `WM_COPYDATA` mark as `tauri-plugin-single-instance`, so the old and new clients also exclude each other. Dev builds use their own name (`…_si_dev.sock`, `…-dev`), so a debug build can run next to the installed app. See O-41.
   - `--minimized` now hides the window on macOS (and on Windows with the tray on) instead of minimising it (closes O-11). Smoke-run only: the process stays up; nobody looked at the Dock.
 - [~] Taskbar flash: Windows now uses `FlashWindowEx` and can stop (unverified); macOS still only asks for attention (O-4). Notification avatars: not started.
-- [ ] macOS input-monitoring prompt.
+- [~] macOS input-monitoring prompt (2026-11-12). `Root` shows the old dialog ("시스템 설정" / "나중에") when `core::input_access()` is false: once when Home first shows and on every entry into a cloud. It asks the system at the same time, polls once a second and closes by itself when access is granted. The button opens System Settings when macOS has already recorded an answer.
+  - Only the real binary turns it on (`Root::enable_input_access_prompt` in `main.rs`), so examples never raise the system permission prompt.
+  - Compared by eye with `home_mac_input_access_dialog`; `e2e_settings` opens the dialog without asking the system and closes it with "나중에" (10 checks in all).
+  - Not exercised: the real flow (system prompt, the poll closing the dialog after access is granted, the System Settings jump). It needs a person at the machine, and a build without the permission.
 - [~] Window minimum size (714×519 is set at creation) and aspect limits; no maximise or fullscreen. macOS: `core::macos_window::restrict` is applied to the GPUI window and now also greys the green button. Windows: `shell/windows.rs` subclasses the window (`WM_SIZING` clamp, `SC_MAXIMIZE` and caption double-click blocked, `WS_MAXIMIZEBOX` cleared, `WM_INPUT` forwarded to core, window icons). The clamp maths has tests that run on any platform.
   - Not hand-checked on macOS in the real app: drag every edge and corner (the spike passed the same code path).
   - Windows code is type-checked only, and only `shell/windows.rs` by itself against `windows-sys` (see O-42). Nothing was run.

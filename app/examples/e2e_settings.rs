@@ -105,6 +105,17 @@ fn main() {
             wait(800).await;
             check("최신 버전이면 팝업이 사라짐", cx.update(|cx| popup.read(cx).view().is_none()));
             shot(cx, "7_update_latest");
+
+            // 입력 모니터링 안내 창. 예제는 시스템에 권한을 묻지 않고 창만 띄워 본다.
+            let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| root.update(cx, |r, cx| r.open_input_access_dialog(window, cx))));
+            wait(500).await;
+            shot(cx, "8_input_access");
+            let dialog = cx.update(|cx| root.read(cx).input_access_dialog().cloned());
+            if let Some(dialog) = dialog {
+                let _ = cx.update(|cx| dialog.update(cx, |_, cx| cx.emit(cloudroom_app::ui::modal::ModalEvent::Chosen("later".into()))));
+            }
+            wait(200).await;
+            check("나중에를 누르면 안내 창이 닫힘", cx.update(|cx| root.read(cx).input_access_dialog().is_none()));
             cx.update(|cx| cx.quit());
         })
         .detach();

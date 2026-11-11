@@ -48,6 +48,8 @@ pub enum HostEvent {
     ChatBlocked { restore: String },
     /// 채팅을 보내지 못했다. 입력 칸에 글을 되돌린다.
     ChatSendFailed(String),
+    /// macOS 입력 모니터링 권한을 요청한 결과. `from_button`은 안내 창의 버튼으로 요청했는지.
+    InputAccess { result: Result<bool, String>, from_button: bool },
 }
 
 /// 채팅을 보내려 한 결과.
@@ -218,6 +220,17 @@ impl Host {
                 });
             })
             .detach();
+    }
+
+    /// macOS 입력 모니터링 권한을 요청한다. 아직 답한 적이 없으면 시스템 창이 뜨고,
+    /// 이미 답했으면 `open_settings`일 때 시스템 설정의 해당 화면을 연다. 결과는 `HostEvent::InputAccess`로 온다.
+    pub fn request_input_access(&mut self, open_settings: bool, cx: &mut Context<Self>) {
+        let handle = async_runtime::spawn(core::request_input_access(self.core.clone(), open_settings));
+        cx.spawn(async move |this, cx| {
+            let result = handle.await.map_err(|e| e.to_string()).and_then(|inner| inner);
+            let _ = this.update(cx, |_, cx| cx.emit(HostEvent::InputAccess { result, from_button: open_settings }));
+        })
+        .detach();
     }
 
     /// 백엔드 핸들. 플랫폼 셸이 원시 입력을 등록할 때 쓴다.

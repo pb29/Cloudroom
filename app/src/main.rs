@@ -28,7 +28,10 @@ fn main() {
         let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| {
             host::Host::attach_window(&for_window, window, cx);
             // 뿌리 화면이 호스트를 보고 입력 단계와 홈을 바꿔 그린다.
-            cx.new(|cx| root::Root::new(for_window.clone(), window, cx))
+            let root = cx.new(|cx| root::Root::new(for_window.clone(), window, cx));
+            // macOS: 입력 모니터링 권한이 없으면 안내한다.
+            root.update(cx, |root, cx| root.enable_input_access_prompt(window, cx));
+            root
         })
         .expect("window");
         host.update(cx, |host, cx| host.begin(cx));

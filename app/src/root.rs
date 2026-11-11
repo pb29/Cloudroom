@@ -62,6 +62,13 @@ pub struct Root {
     reset_confirm: Option<Entity<Modal>>,
     /// 구름에서 떠날지 묻는 확인 창.
     leave_confirm: Option<Entity<Modal>>,
+    /// macOS 입력 모니터링 권한 안내 창과, 허용됐는지 1초마다 보는 일.
+    input_access: Option<Entity<Modal>>,
+    input_access_poll: Option<Task<()>>,
+    /// 안내를 쓸지. 실행 파일만 켠다. 예제가 시스템의 권한 창을 띄우지 않게 기본은 꺼 둔다.
+    input_access_enabled: bool,
+    /// 홈이 처음 보일 때의 확인을 이미 했는지.
+    input_access_checked: bool,
     /// 공개 구름이나 채팅을 처음 켤 때의 안내 창.
     notice: Option<(SwitchKind, Entity<Modal>)>,
     /// 기본값 고정 안내 창.
@@ -125,7 +132,7 @@ impl Root {
         .detach();
         let mut this = Self {
             host, theme, home, prompt, session, toast, update_popup, dev_badge: None, settings: None, settings_tab: SettingsTab::default(), changelog: None, guest_confirm: None, account_dialog: None, reset_confirm: None,
-            leave_confirm: None, notice: None, pin_tip: None, return_dialog: None, offline: None, offline_droplet, profile: None, profile_picker: None, in_session: false, waiting_notice: None, look,
+            leave_confirm: None, input_access: None, input_access_poll: None, input_access_enabled: false, input_access_checked: false, notice: None, pin_tip: None, return_dialog: None, offline: None, offline_droplet, profile: None, profile_picker: None, in_session: false, waiting_notice: None, look,
             rng: XorShift64(now_ms() as u64),
         };
         this.sync(window, cx);
@@ -170,7 +177,7 @@ impl Root {
                 changelog.update(cx, |c, cx| c.set_theme(theme, cx));
             }
             let notice = self.notice.as_ref().map(|(_, modal)| modal);
-            for modal in [&self.guest_confirm, &self.account_dialog, &self.reset_confirm, &self.leave_confirm, &self.pin_tip, &self.return_dialog, &self.offline].into_iter().flatten().chain(notice) {
+            for modal in [&self.guest_confirm, &self.account_dialog, &self.reset_confirm, &self.leave_confirm, &self.input_access, &self.pin_tip, &self.return_dialog, &self.offline].into_iter().flatten().chain(notice) {
                 modal.update(cx, |m, cx| m.set_theme(theme, cx));
             }
             self.look.set(theme);
@@ -178,6 +185,17 @@ impl Root {
         }
         self.sync_session(theme, now, window, cx);
         self.sync_overlays(window, cx);
+        // 홈이 처음 보일 때 입력 모니터링 권한을 한 번 확인한다. 다른 창이 떠 있으면 다음으로 미룬다 (checkInputAccess, main.js L543).
+        if self.input_access_enabled
+            && !self.input_access_checked
+            && self.host.read(cx).view() == account::View::Home
+            && self.changelog.is_none()
+            && self.return_dialog.is_none()
+            && self.settings.is_none()
+        {
+            self.input_access_checked = true;
+            self.prompt_input_access(window, cx);
+        }
         // 설정 창은 테마뿐 아니라 설정 값도 따라간다.
         if let Some(settings) = &self.settings {
             let model = Model::from_host(self.host.read(cx), theme);
@@ -433,6 +451,70 @@ impl Root {
         cx.notify();
     }
 
+    /// macOS 입력 모니터링 안내를 켠다. 켜면 홈이 처음 보일 때와 구름에 들어갈 때마다 권한을 확인한다.
+    pub fn enable_input_access_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_access_enabled = cfg!(target_os = "macos");
+        self.sync(window, cx);
+    }
+
+    /// 권한이 없으면 안내 창을 띄우고 시스템에 요청한다. 입장은 막지 않는다 (promptInputAccess, main.js L516).
+    fn prompt_input_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input_access_enabled || self.input_access.is_some() || cloudroom_core::input_access() {
+            return;
+        }
+        cloudroom_core::write_diagnostic_log("input access: macOS Input Monitoring not granted; showing popup".to_owned());
+        self.open_input_access_dialog(window, cx);
+        // 아직 답한 적이 없으면 시스템 창이 함께 뜬다. 이미 답했으면 [시스템 설정]을 눌러 간다.
+        self.host.update(cx, |host, cx| host.request_input_access(false, cx));
+        // 시스템 설정에서 허용하면 창이 저절로 닫힌다.
+        self.input_access_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let open = this.update(cx, |this, cx| {
+                    if this.input_access.is_some() && cloudroom_core::input_access() {
+                        this.close_input_access(cx);
+                    }
+                    this.input_access.is_some()
+                });
+                if !open.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// 입력 모니터링 안내 창. 배경이나 키보드로는 닫히지 않고 버튼으로만 닫힌다 (inputAccessMarkup, main.js L550).
+    pub fn open_input_access_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = "입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.";
+        let modal = self.modal(message, vec![ModalButton::confirm("시스템 설정", "ok"), ModalButton::cancel("나중에", "later")], false, false, false, window, cx);
+        cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| match event {
+            // 그사이 허용됐으면 닫기만 하고, 아니면 시스템 설정을 연다.
+            ModalEvent::Chosen(id) if id.as_ref() == "ok" => {
+                if cloudroom_core::input_access() {
+                    this.close_input_access(cx);
+                } else {
+                    this.host.update(cx, |host, cx| host.request_input_access(true, cx));
+                }
+            }
+            _ => this.close_input_access(cx),
+        })
+        .detach();
+        self.input_access = Some(modal);
+        cx.notify();
+    }
+
+    /// 지금 떠 있는 입력 모니터링 안내 창. 예제에서 쓴다.
+    pub fn input_access_dialog(&self) -> Option<&Entity<Modal>> {
+        self.input_access.as_ref()
+    }
+
+    fn close_input_access(&mut self, cx: &mut Context<Self>) {
+        self.input_access_poll = None;
+        if self.input_access.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// 이전에 있던 구름으로 돌아갈지 묻는다. 창 밖을 누르면 닫힌다 (returnDialogMarkup, main.js L492).
     fn open_return_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let modal = self.modal("이전에 참가했던 구름으로 돌아갈까요?", vec![ModalButton::confirm("돌아가기", "ok"), ModalButton::cancel("무작위 참가", "random")], false, true, false, window, cx);
@@ -630,6 +712,18 @@ impl Root {
             HostEvent::ChatRestored { draft } => self.chat_panel(cx).update(cx, |c, cx| c.restored(draft, window, cx)),
             HostEvent::ChatBlocked { restore } => self.chat_panel(cx).update(cx, |c, cx| c.blocked(restore, window, cx)),
             HostEvent::ChatSendFailed(text) => self.chat_panel(cx).update(cx, |c, cx| c.set_input(text, window, cx)),
+            // 구름에 들어갈 때마다 입력 모니터링 권한을 확인한다 (main.js L2206).
+            HostEvent::Session(session::Effect::PromptInputAccess) => self.prompt_input_access(window, cx),
+            HostEvent::InputAccess { result, from_button } => match result {
+                Ok(true) => self.close_input_access(cx),
+                Ok(false) => {}
+                Err(error) => {
+                    cloudroom_core::write_diagnostic_log(format!("input access: request failed: {error}"));
+                    if *from_button {
+                        self.toast.update(cx, |t, cx| t.show(ToastSpec::text("권한을 요청하지 못했어요."), cx));
+                    }
+                }
+            },
             HostEvent::Session(session::Effect::View(effect)) => match effect {
                 session::ViewEffect::ClosePanels(panels) => {
                     self.session.update(cx, |s, cx| s.close_panels(panels.options, panels.mute_popup, cx));
@@ -693,6 +787,7 @@ impl Render for Root {
             .children(self.account_dialog.clone())
             .children(self.reset_confirm.clone())
             .children(self.leave_confirm.clone())
+            .children(self.input_access.clone())
             .children(self.notice.as_ref().map(|(_, modal)| modal.clone()))
             .children(self.pin_tip.clone())
             .children(self.return_dialog.clone())
