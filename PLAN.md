@@ -27,7 +27,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 | --- | --- | --- |
 | `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
 | `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 51 |
-| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell, embedded assets. | 104 |
+| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell, embedded assets, notification icons. | 108 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
@@ -120,7 +120,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
   - [~] Stale `/assets/...` URLs (3.11): the comment is fixed; the soundcore tests still build `/assets/...` URLs, which is harmless there.
   - [ ] Exe icon and manifest (`winresource`) (3.15).
-  - [ ] Notification avatar rasteriser (`resvg`) (3.16).
+  - [x] Notification avatar rasteriser (3.16, 2026-11-12): `app/src/chat_icons.rs` draws each picker emoji to a 128 px PNG with `resvg` 0.46 (the version GPUI already links) and saves it through `core::save_chat_icon`. The host runs it on a background thread 3 s after start, as `EnsureChatIcons` asks. A test renders all 172 emoji. Not checked: a real notification showing the avatar.
   - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
   - [ ] `guest-rejoin.test.js` (7 end-to-end scenarios against the real server) is not ported. It is possible now that the session reducer and host exist.
@@ -221,7 +221,7 @@ In dependency order. Each screen subscribes to `Host` and handles the `HostEvent
     - Compared by eye with `changelog_dialog` in all three themes; `gallery_settings` also captures a long release scrolled to the bottom with the "older" hint and a release with a tagline with the "newer" hint.
     - Not hand-checked: real wheel and trackpad paging (counts, hint timing, the switch landing at the top or bottom), the close button, Escape. See O-34.
 
-Effects still forwarded and waiting for a screen: chat icon generation, notices anchored on Home's buttons.
+Effects still forwarded and waiting for a screen: notices anchored on Home's buttons.
 
 ## Phase 3: platform shell
 
@@ -234,7 +234,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
   - Autostart uses `auto-launch` 0.6 with the same name ("Cloudroom"), path rule and LaunchAgent mode as `tauri-plugin-autostart`, so it rewrites the entry the old client made. A failed change rolls the switch back with the old toast. Checked in `e2e_shell`: the plist appears with `--minimized` and is removed again.
   - Single instance uses the same socket (`/tmp/com_cloudroom_desktop_si.sock`) and, on Windows, the same mutex, window class and `WM_COPYDATA` mark as `tauri-plugin-single-instance`, so the old and new clients also exclude each other. Dev builds use their own name (`…_si_dev.sock`, `…-dev`), so a debug build can run next to the installed app. See O-41.
   - `--minimized` now hides the window on macOS (and on Windows with the tray on) instead of minimising it (closes O-11). Smoke-run only: the process stays up; nobody looked at the Dock.
-- [~] Taskbar flash: Windows now uses `FlashWindowEx` and can stop (unverified); macOS still only asks for attention (O-4). Notification avatars: not started.
+- [~] Taskbar flash: Windows now uses `FlashWindowEx` and can stop (unverified); macOS still only asks for attention (O-4). Notification avatars are generated (see 3.16 above).
 - [~] macOS input-monitoring prompt (2026-11-12). `Root` shows the old dialog ("시스템 설정" / "나중에") when `core::input_access()` is false: once when Home first shows and on every entry into a cloud. It asks the system at the same time, polls once a second and closes by itself when access is granted. The button opens System Settings when macOS has already recorded an answer.
   - Only the real binary turns it on (`Root::enable_input_access_prompt` in `main.rs`), so examples never raise the system permission prompt.
   - Compared by eye with `home_mac_input_access_dialog`; `e2e_settings` opens the dialog without asking the system and closes it with "나중에" (10 checks in all).
@@ -325,7 +325,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
   - The send button's dimming and the bubble's 20 ms opacity delay are instant (O-16).
   - When a message arrives in a background window, the scroll to the unread divider lands one frame after the line appears.
   - After a dialog closes, the keyboard goes to the session screen, not back to the chat input (`refocusChat`).
-  - Chat notifications have no emoji icon until the avatar rasteriser exists (3.16), and the taskbar flash cannot be switched off (O-4).
+  - The taskbar flash cannot be switched off on macOS (O-4).
   - The time texts ("어제 …") are rebuilt when something re-renders after midnight, not at midnight.
 
 - **O-40. Overlay differences from the old client.**
@@ -342,6 +342,8 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
   - `Shell` reads the settings right after `host.begin()`. This relies on the startup reducer loading settings in the same turn, which it does today.
   - Hiding is `orderOut:` on macOS and `ShowWindow(SW_HIDE)` on Windows, because GPUI cannot hide one window. The shell tells the host directly, and GPUI's visibility observer reports the same thing a moment later.
 - **O-42. Windows code cannot be built on this Mac.** `core/` and `app/` pull in C code (`aws-lc-sys` through `reqwest`'s rustls), which needs the MSVC headers, so `cargo check --target x86_64-pc-windows-msvc` stops there. The `x86_64-pc-windows-msvc` Rust target is installed, and `app/src/shell/windows.rs` is written to depend on `windows-sys` alone so that it can be type-checked from a scratch crate that includes it with `#[path]`. Everything else under `cfg(windows)` (the `native` module in `shell.rs`, core's Windows paths) has never been compiled since the migration began. The first Windows build should expect small compile errors there.
+
+- **O-43. Custom emoji were blank until 2026-11-12.** The seven SVGs in `emoji_profile_custom` already carry `width` and `height`, and `emoji::sized_svg` added a second pair, which is invalid XML, so they failed to load without any message. `sized_svg` now replaces an existing size, and a test checks every embedded emoji. The earlier "compared by eye with `emoji_picker_scrolled`" note missed it; the lesson is that a failed image load is silent, so count cells when comparing.
 
 ### Likely bugs in the original behaviour (ported as-is, marked `FLAG` in `logic/src/`)
 

@@ -947,6 +947,15 @@ impl Host {
             E::StartTimer { id, interval_ms, repeat } => {
                 self.start_timer(format!("startup:{id:?}"), Duration::from_millis(interval_ms), repeat, cx, move || Msg::Startup(I::Timer(id)));
             }
+            // 알림에 붙일 이모지 그림을 조금 뒤에, 화면을 막지 않는 스레드에서 만들어 둔다.
+            E::EnsureChatIcons { delay_ms } => {
+                let executor = cx.background_executor().clone();
+                cx.background_spawn(async move {
+                    executor.timer(Duration::from_millis(delay_ms)).await;
+                    crate::chat_icons::ensure();
+                })
+                .detach();
+            }
             E::Log(line) => core::write_diagnostic_log(line),
             E::Console(line) => eprintln!("{line}"),
             // 트레이, 시스템 시작, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
@@ -958,7 +967,6 @@ impl Host {
             | E::MountDevBadge { .. }
             | E::ApplyTheme
             | E::ListenSystemTheme
-            | E::EnsureChatIcons { .. }
             | E::OpenChangelog { .. }
             | E::RefreshUpdatePopup
             | E::Toast(_) => cx.emit(HostEvent::Startup(effect)),

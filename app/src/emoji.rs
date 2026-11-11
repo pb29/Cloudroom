@@ -21,9 +21,44 @@ thread_local! {
     static CACHE: RefCell<HashMap<(String, u32), Option<Arc<Image>>>> = RefCell::default();
 }
 
-/// SVG 뿌리에 크기를 적어 크게 그리게 한다.
+/// 태그 안에서 `name="..."` 또는 `name='...'` 속성을 지운다. `stroke-width`처럼 이름이 이어진 것은 건드리지 않는다.
+fn without_attr(tag: &str, name: &str) -> String {
+    let mut out = String::with_capacity(tag.len());
+    let mut rest = tag;
+    while let Some(at) = rest.find(name) {
+        let before = &rest[..at];
+        let after = &rest[at + name.len()..];
+        let quote = after.strip_prefix('=').and_then(|v| v.chars().next()).filter(|q| *q == '"' || *q == '\'');
+        let end = quote.and_then(|q| after[2..].find(q).map(|n| n + 3));
+        match (before.ends_with(char::is_whitespace), end) {
+            (true, Some(end)) => {
+                out.push_str(before.trim_end());
+                rest = &after[end..];
+            }
+            _ => {
+                out.push_str(&rest[..at + name.len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// SVG 뿌리에 크기를 적어 크게 그리게 한다. 직접 만든 이모지처럼 크기가 이미 적힌 것은 그 값을 지우고 맞춘다 (emojiPng, main.js L1128).
 pub fn sized_svg(source: &str, raster: u32) -> String {
-    source.replacen("<svg ", &format!("<svg width=\"{raster}\" height=\"{raster}\" "), 1)
+    let Some(start) = source.find("<svg") else { return source.to_owned() };
+    let Some(len) = source[start..].find('>') else { return source.to_owned() };
+    let tag = without_attr(&without_attr(&source[start + 4..start + len], "width"), "height");
+    format!("{}<svg width=\"{raster}\" height=\"{raster}\"{tag}{}", &source[..start], &source[start + len..])
+}
+
+/// 이모지의 SVG 원본. 알림 아이콘을 만들 때 쓴다.
+pub fn svg_source(id: &str) -> Option<&'static str> {
+    if !valid_id(id) {
+        return None;
+    }
+    FOLDERS.iter().find_map(|folder| embedded::find(embedded::emoji_folder(folder), &format!("{id}.svg"))).and_then(|bytes| std::str::from_utf8(bytes).ok())
 }
 
 /// id가 파일 이름으로만 쓰이게 한다.
@@ -99,6 +134,25 @@ mod tests {
         let out = sized_svg(r#"<svg xmlns="x" viewBox="0 0 36 36"><svg x="1"/></svg>"#, 144);
         assert!(out.starts_with(r#"<svg width="144" height="144" xmlns="x""#));
         assert_eq!(out.matches("width=").count(), 1);
+    }
+
+    #[core::prelude::v1::test]
+    fn an_existing_size_is_replaced() {
+        let out = sized_svg("<?xml version=\"1.0\"?>\n<svg xmlns=\"x\" width=\"1024\" height='1024' viewBox=\"0 0 4 4\" stroke-width=\"2\"><rect width=\"1\"/></svg>", 96);
+        assert_eq!(out, "<?xml version=\"1.0\"?>\n<svg width=\"96\" height=\"96\" xmlns=\"x\" viewBox=\"0 0 4 4\" stroke-width=\"2\"><rect width=\"1\"/></svg>");
+    }
+
+    #[core::prelude::v1::test]
+    fn every_embedded_emoji_gets_exactly_one_size() {
+        for folder in super::FOLDERS {
+            for (name, bytes) in crate::embedded::emoji_folder(folder).iter().filter(|(name, _)| name.ends_with(".svg")) {
+                let out = sized_svg(std::str::from_utf8(bytes).unwrap(), 96);
+                let tag = &out[out.find("<svg").unwrap()..];
+                let tag = &tag[..tag.find('>').unwrap()];
+                assert_eq!(tag.matches(" width=").count(), 1, "{folder}/{name}");
+                assert_eq!(tag.matches(" height=").count(), 1, "{folder}/{name}");
+            }
+        }
     }
 
     #[core::prelude::v1::test]

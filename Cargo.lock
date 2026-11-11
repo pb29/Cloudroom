@@ -1345,6 +1345,7 @@ dependencies = [
  "image",
  "objc2 0.6.5",
  "raw-window-handle",
+ "resvg 0.46.0",
  "serde_json",
  "tokio",
  "tray-icon",
