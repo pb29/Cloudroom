@@ -1,10 +1,11 @@
 //! 설정 화면의 틀: 가림막, 뒤집힌 구름, 왼쪽 탭, 스크롤되는 내용 영역, 버전, 닫기 물방울.
 //! style.css의 .settings-* (L154-170, L227)와 main.js settingsMarkup / bindSettings를 옮겼다.
 //! 탭의 내용은 `set_body`로 끼운다. 끼우지 않은 탭은 제목만 보인다.
-use crate::home::{self, Stage, FONT};
+use crate::home::{Stage, FONT};
 use crate::svgpath::{self, Seg};
 use crate::theme::{rgba, Theme};
 use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::icon;
 use crate::ui::style::{hover_progress, lerp_rgba};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
@@ -157,20 +158,6 @@ fn paint_cloud(window: &mut Window, st: Stage, color: Rgba) {
     }
 }
 
-/// 닫기 물방울의 X. viewBox 36x49의 "M12 25 24 37M24 25 12 37", 굵기 4.4 (css L84-85). m은 호버 배율.
-fn paint_droplet_x(window: &mut Window, origin: Point<Pixels>, m: f32, color: Rgba) {
-    let u = 35.0 / 36.0 * m;
-    let p = |x: f32, y: f32| point(origin.x + px(x * u), origin.y + px(0.5 * (49.0 * m - 49.0 * u) + y * u));
-    for (a, b) in [((12.0, 25.0), (24.0, 37.0)), ((24.0, 25.0), (12.0, 37.0))] {
-        let mut path = PathBuilder::stroke(px(4.4 * u));
-        path.move_to(p(a.0, a.1));
-        path.line_to(p(b.0, b.1));
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    }
-}
-
 /// 탭 버튼과 내용이 함께 보는 모습.
 #[derive(Clone, Copy)]
 struct Look {
@@ -230,13 +217,10 @@ impl SettingsPanel {
         let (l, closer) = (look.clone(), me.clone());
         let close = cx.new(|_| {
             Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-                let (t, m, hovered) = (l.get().theme, f.u, f.hovered);
-                canvas(|_, _, _| (), move |b, _, window, _| {
-                    home::droplet(window, &t, b.origin, m);
-                    paint_droplet_x(window, b.origin, m, if hovered { rgba(t.pal.hl_text_dark) } else { t.hl_text });
-                })
-                .size_full()
-                .into_any_element()
+                let t = l.get().theme;
+                // X는 호버하면 진해진다 (css L88).
+                let x = if f.hovered { rgba(t.pal.hl_text_dark) } else { t.hl_text };
+                icon::droplet(f.u, t.droplet, Some(x)).into_any_element()
             }))
             .on_click(move |_, cx| {
                 let _ = closer.update(cx, |_, cx| cx.emit(SettingsEvent::Close));

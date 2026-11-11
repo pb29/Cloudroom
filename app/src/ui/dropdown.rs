@@ -6,6 +6,7 @@ use crate::home::FONT;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::Unit;
+use crate::ui::icon::{icon, Icon};
 use crate::ui::style::lerp_rgba;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -267,26 +268,6 @@ impl Dropdown {
     }
 }
 
-/// 화살표를 그린다. 라이트는 14x8 svg(css L179), 먹구름은 45도 돌린 테두리(css L462).
-fn paint_chevron(window: &mut Window, b: Bounds<Pixels>, k: f32, dark: bool, color: Rgba) {
-    let w = f32::from(b.size.width) / k;
-    let pts: [(f32, f32); 3] = if dark {
-        let (cx, cy) = (w - 19.5, 16.5);
-        [(cx - 5.657, cy - 0.707), (cx, cy + 4.95), (cx + 5.657, cy - 0.707)]
-    } else {
-        let (x, y) = (w - 27.0, 15.0);
-        [(x + 1.0, y + 1.0), (x + 7.0, y + 7.0), (x + 13.0, y + 1.0)]
-    };
-    let mut path = PathBuilder::stroke(px(2.0 * k));
-    for (i, (x, y)) in pts.iter().enumerate() {
-        let p = point(b.origin.x + px(x * k), b.origin.y + px(y * k));
-        if i == 0 { path.move_to(p) } else { path.line_to(p) }
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
 impl Render for Dropdown {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.unit.k(window);
@@ -299,7 +280,7 @@ impl Render for Dropdown {
         }
         let label: SharedString = button_label(&self.items, self.selected.as_deref()).to_owned().into();
         let (dark, on_accent) = (pal.dark, t.on_accent);
-        // 라이트의 화살표는 svg에 박힌 흰색, 먹구름은 currentColor다.
+        // 라이트의 화살표는 svg에 박힌 흰색, 먹구름은 currentColor다. 모양은 거의 같아서 하나로 그린다 (css L179, L462).
         let chevron_color = if dark { on_accent } else { rgba(cloudroom_logic::palette::WHITE) };
         let bounds_cell = self.button_bounds.clone();
         // 열려 있는 동안 버튼이 움직이면(스크롤, 창 크기) 닫는다. 위치는 prepaint에서야 알 수 있다.
@@ -329,6 +310,7 @@ impl Render for Dropdown {
             }))
             .on_click(cx.listener(|this, _, window, cx| if this.open { this.close(cx) } else { this.open(window, cx) }))
             .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(div().absolute().right(px(13.0 * k)).top(px(15.0 * k)).child(icon(Icon::Chevron, 14.0 * k, 8.0 * k, chevron_color)))
             .child(
                 canvas(
                     move |b, window, _| {
@@ -337,7 +319,7 @@ impl Render for Dropdown {
                             window.on_next_frame(move |_, cx| watcher.update(cx, |this, cx| this.close(cx)));
                         }
                     },
-                    move |b, _, window, _| paint_chevron(window, b, k, dark, chevron_color),
+                    |_, _, _, _| (),
                 )
                     .absolute()
                     .top_0()

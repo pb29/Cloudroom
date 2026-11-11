@@ -3,6 +3,7 @@ pub mod anim;
 pub mod button;
 pub mod dropdown;
 pub mod field;
+pub mod icon;
 pub mod modal;
 pub mod scroll;
 pub mod slider;

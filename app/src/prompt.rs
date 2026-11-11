@@ -4,6 +4,7 @@ use crate::home::{Stage, FONT};
 use crate::theme::{self, Theme, ThemeId};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
+use crate::ui::icon::{icon, Icon};
 use crate::sky;
 use cloudroom_logic::account::PromptView;
 use cloudroom_logic::layout;
@@ -57,8 +58,6 @@ pub struct PromptCard {
     look: Rc<Cell<Look>>,
     view: Option<PromptView>,
     field: Entity<TextField>,
-    submit: Entity<Button>,
-    eye: Entity<Button>,
     back: Entity<Button>,
     extra: Option<(String, Entity<Button>)>,
     extra2: Option<(String, Entity<Button>)>,
@@ -84,47 +83,6 @@ fn measure(window: &Window, text: &str, size: f32) -> f32 {
     crate::ui::style::measure(window, text, size, FontWeight::NORMAL)
 }
 
-/// 선 아이콘. 점은 viewBox 안 좌표이고 s는 viewBox 한 변이 차지하는 창 픽셀 / viewBox 한 변.
-fn stroke_poly(window: &mut Window, origin: Point<Pixels>, s: f32, width: f32, color: Rgba, pts: &[(f32, f32)]) {
-    let mut b = PathBuilder::stroke(px(width * s));
-    for (i, (x, y)) in pts.iter().enumerate() {
-        let p = point(origin.x + px(x * s), origin.y + px(y * s));
-        if i == 0 { b.move_to(p) } else { b.line_to(p) }
-    }
-    if let Ok(path) = b.build() { window.paint_path(path, color); }
-}
-
-/// 다음 화살표(viewBox 44, 선 3). size는 창 픽셀.
-fn arrow(window: &mut Window, origin: Point<Pixels>, size: f32, color: Rgba) {
-    let s = size / 44.0;
-    stroke_poly(window, origin, s, 3.0, color, &[(10.0, 22.0), (33.0, 22.0)]);
-    stroke_poly(window, origin, s, 3.0, color, &[(23.0, 11.0), (34.0, 22.0), (23.0, 33.0)]);
-}
-
-/// 눈 아이콘(viewBox 24, 선 2). slash가 true면 사선을 더한다. size는 창 픽셀.
-fn eye(window: &mut Window, origin: Point<Pixels>, size: f32, color: Rgba, slash: bool) {
-    let s = size / 24.0;
-    let p = |x: f32, y: f32| point(origin.x + px(x * s), origin.y + px(y * s));
-    let mut b = PathBuilder::stroke(px(2.0 * s));
-    b.move_to(p(2.0, 12.0));
-    b.cubic_bezier_to(p(12.0, 5.0), p(2.0, 12.0), p(5.6, 5.0));
-    b.cubic_bezier_to(p(22.0, 12.0), p(18.4, 5.0), p(22.0, 12.0));
-    b.cubic_bezier_to(p(12.0, 19.0), p(22.0, 12.0), p(18.4, 19.0));
-    b.cubic_bezier_to(p(2.0, 12.0), p(5.6, 19.0), p(2.0, 12.0));
-    b.close();
-    if let Ok(path) = b.build() { window.paint_path(path, color); }
-    // 눈동자: 중심 (12,12) 반지름 3.
-    let mut c = PathBuilder::stroke(px(2.0 * s));
-    for i in 0..=32 {
-        let a = i as f32 / 32.0 * std::f32::consts::TAU;
-        let q = p(12.0 + 3.0 * a.cos(), 12.0 + 3.0 * a.sin());
-        if i == 0 { c.move_to(q) } else { c.line_to(q) }
-    }
-    c.close();
-    if let Ok(path) = c.build() { window.paint_path(path, color); }
-    if slash { stroke_poly(window, origin, s, 2.0, color, &[(4.0, 4.0), (20.0, 20.0)]); }
-}
-
 /// 보조 버튼 얼굴(.setup-extra, .setup-link): 호버하면 hl-dark 배경.
 fn pill_face(look: Rc<Cell<Look>>, label: String) -> FaceFn {
     Rc::new(move |f: &Face, _, _| {
@@ -144,28 +102,6 @@ impl PromptCard {
             let me = me.clone();
             move |_: &mut Window, cx: &mut App| { let _ = me.update(cx, |_, cx| cx.emit(ev.clone())); }
         };
-        // 다음 버튼: 켜지면 hl 배경, 호버하면 hl-dark. 커지지 않는다. 잠기면 opacity .6.
-        let l = look.clone();
-        let submit = cx.new(|_| Button::new(ButtonSpec::centered(44.0, 44.0, 1.0, 0, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-            let (lk, u) = (l.get(), f.u);
-            let t = lk.theme;
-            let (mut bg, mut fg) = if lk.active { (if f.hovered { t.hl_dark } else { t.hl }, t.on_accent) } else { (Rgba { a: 0.0, ..t.hl }, t.hl_text_soft) };
-            if lk.locked { bg.a *= 0.6; fg.a *= 0.6; }
-            div().size_full().rounded(px(13.0 * u)).bg(bg)
-                .child(canvas(|_, _, _| (), move |b, _, window, _| arrow(window, point(b.origin.x + px(7.0 * u), b.origin.y + px(7.0 * u)), 30.0 * u, fg)).size_full())
-                .into_any_element()
-        })).on_click(emit(PromptEvent::Submit)));
-        // 눈 버튼: 호버하면 hl-pale-2 배경.
-        let l = look.clone();
-        let eye_btn = cx.new(|_| Button::new(ButtonSpec::centered(36.0, 36.0, 1.0, 0, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-            let (lk, u) = (l.get(), f.u);
-            let t = lk.theme;
-            let mut face = div().size_full().rounded(px(10.0 * u));
-            if f.hovered { face = face.bg(theme::rgba(t.pal.hl_pale_2)); }
-            let (color, shown) = (t.hl_text, lk.eye_shown);
-            face.child(canvas(|_, _, _| (), move |b, _, window, _| eye(window, point(b.origin.x + px(7.0 * u), b.origin.y + px(7.0 * u)), 22.0 * u, color, shown)).size_full())
-                .into_any_element()
-        })).on_click(emit(PromptEvent::ToggleEye)));
         let back_w = pill_size(measure(window, "← 돌아가기", PILL_FONT));
         let back = cx.new(|_| Button::new(ButtonSpec::centered(back_w.0, back_w.1, 1.03, 140, Unit::Stage), pill_face(look.clone(), "← 돌아가기".into())).on_click(emit(PromptEvent::Back)));
         // 입력칸은 카드 수명 동안 하나다. 정규화는 리듀서가 한다.
@@ -177,7 +113,7 @@ impl PromptCard {
             _ => cx.notify(),
         })
         .detach();
-        Self { look, view: None, field, submit, eye: eye_btn, back, extra: None, extra2: None, link: None }
+        Self { look, view: None, field, back, extra: None, extra2: None, link: None }
     }
 
     /// 보조 버튼 하나를 글자가 바뀐 때만 새로 만든다.
@@ -214,7 +150,6 @@ impl PromptCard {
             // showPrompt와 잠금 해제 뒤에는 입력칸에 포커스를 둔다.
             if (step_changed || was_disabled) && enabled { f.focus(window, cx); }
         });
-        self.submit.update(cx, |b, cx| b.set_enabled(enabled, cx));
         let look = self.look.clone();
         Self::sync_pill(&mut self.extra, view.extra, PromptEvent::Extra, &look, window, cx);
         Self::sync_pill(&mut self.extra2, view.extra2, PromptEvent::Extra2, &look, window, cx);
@@ -244,7 +179,7 @@ impl PromptCard {
 }
 
 impl Render for PromptCard {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lk = self.look.get();
         let t = lk.theme;
         let st = Stage::fit(window.viewport_size());
@@ -276,9 +211,31 @@ impl Render for PromptCard {
         wrap = wrap.child(div().flex_1().min_w_0().h(px(58.0 * u)).flex().items_center().pl(px(input_pl * u)).pr(px(8.0 * u))
             .font_family(FONT).text_size(px(23.0 * u)).line_height(px(23.0 * u * 1.2)).child(self.field.clone()));
         if v.eye_visible {
-            wrap = wrap.child(div().mr(px(4.0 * u)).child(self.eye.clone()));
+            // 눈 버튼: 호버하면 hl-pale-2 배경. 비밀번호가 보이는 동안에는 사선을 긋는다.
+            let hover_bg = theme::rgba(t.pal.hl_pale_2);
+            wrap = wrap.child(
+                div().id("eye").flex_none().size(px(36.0 * u)).mr(px(4.0 * u)).flex().items_center().justify_center().rounded(px(10.0 * u)).cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEvent::ToggleEye)))
+                    .child(icon(if lk.eye_shown { Icon::EyeOff } else { Icon::Eye }, 22.0 * u, 22.0 * u, t.hl_text)),
+            );
         }
-        wrap = wrap.child(self.submit.clone());
+        // 다음 버튼: 켜지면 hl 배경, 호버하면 hl-dark. 잠기면 흐려지고 눌리지 않는다.
+        let (mut bg, mut fg) = if lk.active { (t.hl, t.on_accent) } else { (Rgba { a: 0.0, ..t.hl }, t.hl_text_soft) };
+        if lk.locked {
+            bg.a *= 0.6;
+            fg.a *= 0.6;
+        }
+        let mut submit = div().id("submit").flex_none().size(px(44.0 * u)).flex().items_center().justify_center().rounded(px(13.0 * u)).bg(bg)
+            .child(icon(Icon::Arrow, 30.0 * u, 30.0 * u, fg));
+        if !lk.locked {
+            submit = submit.cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEvent::Submit)));
+            if lk.active {
+                let hover_bg = t.hl_dark;
+                submit = submit.hover(move |s| s.bg(hover_bg));
+            }
+        }
+        wrap = wrap.child(submit);
         card = card.child(wrap);
         // 안내 문구(오류면 붉은색).
         // 먹구름의 `.setup-hint` 규칙이 `.error`보다 구체적이라 오류여도 붉어지지 않는다.

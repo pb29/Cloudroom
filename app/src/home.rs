@@ -2,6 +2,7 @@
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, Unit};
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
+use crate::ui::icon::{self, icon, Icon};
 use crate::{sky, theme::Theme};
 use cloudroom_logic::{fields, layout};
 use gpui_kit::*;
@@ -37,46 +38,6 @@ fn chrono_hour() -> u32 {
     (((secs + offset).rem_euclid(86400)) / 3600) as u32
 }
 
-/// stroke 아이콘(viewBox 44 기준) 그리기.
-fn icon(window: &mut Window, origin: Point<Pixels>, size: f32, width: f32, color: Rgba, shapes: &[&[(f32, f32)]]) {
-    let u = size / 44.0;
-    for poly in shapes {
-        let mut b = PathBuilder::stroke(px(width * u));
-        for (i, (x, y)) in poly.iter().enumerate() {
-            let p = point(origin.x + px(x * u), origin.y + px(y * u));
-            if i == 0 { b.move_to(p) } else { b.line_to(p) }
-        }
-        if let Ok(path) = b.build() { window.paint_path(path, color); }
-    }
-}
-
-fn circle(window: &mut Window, origin: Point<Pixels>, size: f32, width: f32, color: Rgba, cx: f32, cy: f32, r: f32) {
-    let u = size / 44.0;
-    let mut b = PathBuilder::stroke(px(width * u));
-    let n = 48;
-    for i in 0..=n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        let p = point(origin.x + px((cx + r * a.cos()) * u), origin.y + px((cy + r * a.sin()) * u));
-        if i == 0 { b.move_to(p) } else { b.line_to(p) }
-    }
-    b.close();
-    if let Ok(path) = b.build() { window.paint_path(path, color); }
-}
-
-/// 설정 물방울. CSS에서 35x49 고정 크기라 스테이지 배율을 따르지 않는다. viewBox 36x49를 meet로 맞춘다. m은 호버 배율.
-pub fn droplet(window: &mut Window, theme: &Theme, origin: Point<Pixels>, m: f32) {
-    let u = 35.0 / 36.0 * m;
-    let p = |x: f32, y: f32| point(origin.x + px(x * u), origin.y + px(0.5 * (49.0 * m - 49.0 * u) + y * u));
-    let mut b = PathBuilder::fill();
-    b.move_to(p(18.0, 1.0));
-    b.cubic_bezier_to(p(2.0, 31.0), p(13.0, 10.0), p(2.0, 20.0));
-    b.cubic_bezier_to(p(18.0, 47.0), p(2.0, 39.84), p(9.16, 47.0));
-    b.cubic_bezier_to(p(34.0, 31.0), p(26.84, 47.0), p(34.0, 39.84));
-    b.cubic_bezier_to(p(18.0, 1.0), p(34.0, 20.0), p(23.0, 10.0));
-    b.close();
-    if let Ok(path) = b.build() { window.paint_path(path, theme.droplet); }
-}
-
 /// 홈에서 사용자가 고른 동작. 받아서 리듀서에 넣는 쪽은 아직 없다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeEvent {
@@ -101,7 +62,6 @@ pub struct Home {
     look: Rc<Cell<Theme>>,
     nickname: String,
     create: Entity<Button>,
-    enter: Entity<Button>,
     search: Entity<Button>,
     settings: Entity<Button>,
     code: Entity<TextField>,
@@ -141,36 +101,18 @@ impl Home {
                     .font_family(FONT).text_size(px(44.0 * u)).text_color(t.hl_text).child("구름 띄우기"))
                 .into_any_element()
         })).on_click(emit(HomeEvent::Create)));
-        // 참가 버튼: 커지지 않고 호버 때 배경과 색만 바뀐다.
-        let l = look.clone();
-        let enter = cx.new(|_| Button::new(ButtonSpec::centered(52.0, 60.0, 1.0, 0, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-            let (t, u) = (l.get(), f.u);
-            let color = if f.hovered { t.enter_hover_fg } else { t.home_idle_fg };
-            let arrow: &'static [&'static [(f32, f32)]] = &[&[(10.0, 22.0), (33.0, 22.0)], &[(23.0, 11.0), (34.0, 22.0), (23.0, 33.0)]];
-            let mut face = div().size_full().rounded(px(13.0 * u));
-            if f.hovered { face = face.bg(t.enter_hover_bg); }
-            face.child(canvas(|_, _, _| (), move |b, _, window, _| icon(window, point(b.origin.x + px(10.0 * u), b.origin.y + px(14.0 * u)), 32.0 * u, 3.0, color, arrow)).size_full())
-                .into_any_element()
-        })));
         // 찾기 버튼.
         let l = look.clone();
         let search = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.05, 140, Unit::Stage), Rc::new(move |f: &Face, _, _| {
             let (t, u) = (l.get(), f.u);
             let (bg, color) = if f.hovered { (t.hl_dark, t.on_accent) } else { (t.entry, t.home_idle_fg) };
-            let lens: &'static [&'static [(f32, f32)]] = &[&[(27.5, 27.5), (37.0, 37.0)]];
-            div().size_full().rounded(px(18.0 * u)).bg(bg)
-                .child(canvas(|_, _, _| (), move |b, _, window, _| {
-                    let origin = point(b.origin.x + px(25.0 * u), b.origin.y + px(19.0 * u));
-                    circle(window, origin, 42.0 * u, 3.2, color, 19.0, 19.0, 11.0);
-                    icon(window, origin, 42.0 * u, 3.2, color, lens);
-                }).size_full())
-                .into_any_element()
+            div().size_full().flex().items_center().justify_center().rounded(px(18.0 * u)).bg(bg)
+                .child(icon(Icon::Search, 42.0 * u, 42.0 * u, color)).into_any_element()
         })).on_click(emit(HomeEvent::Find)));
         // 설정 물방울. 고정 크기다.
         let l = look.clone();
         let settings = cx.new(|_| Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-            let (t, m) = (l.get(), f.u);
-            canvas(|_, _, _| (), move |b, _, window, _| droplet(window, &t, b.origin, m)).size_full().into_any_element()
+            icon::droplet(f.u, l.get().droplet, None).into_any_element()
         })).on_click(emit(HomeEvent::OpenSettings)));
         // 코드 입력: 대문자로 바꾸고 6자에서 자른다.
         let spec = FieldSpec::new("코드 입력").normalize(|s| fields::clamp_utf16(&fields::normalize_room_code(s), fields::ROOM_CODE_LEN).to_string());
@@ -183,12 +125,7 @@ impl Home {
             FieldEvent::Changed(_) => cx.notify(),
         })
         .detach();
-        let (me, field) = (cx.weak_entity(), code.clone());
-        enter.update(cx, |b, cx| b.set_on_click(move |_, cx| {
-            let text = field.read(cx).value(cx);
-            let _ = me.update(cx, |_, cx| cx.emit(HomeEvent::Join(text)));
-        }, cx));
-        Self { look, nickname, create, enter, search, settings, code, entry_scale: Transition::new(1.0, 150, Easing::EASE) }
+        Self { look, nickname, create, search, settings, code, entry_scale: Transition::new(1.0, 150, Easing::EASE) }
     }
 
     /// 코드 입력 칸. 예제와 시험에서 글자를 넣어 볼 때 쓴다.
@@ -236,6 +173,16 @@ impl Render for Home {
         let code_drop = if empty { 6.0 } else { 0.0 };
         let code = div().absolute().left(ex(18.0)).top(ey(10.0)).w(st.s(205.0 * f)).h(st.s(60.0 * f)).pt(st.s(code_drop * f)).flex().items_center()
             .font_family(FONT).text_size(st.s(code_size * f)).line_height(st.s(code_size * f * 1.2)).child(self.code.clone());
+        // 참가 버튼: 커지지 않고 호버 때 배경과 아이콘 색만 바뀐다.
+        let (hover_bg, hover_fg) = (t.enter_hover_bg, t.enter_hover_fg);
+        let enter = div().id("enter").group("enter").absolute().left(ex(221.0)).top(ey(10.0)).w(st.s(52.0 * f)).h(st.s(60.0 * f))
+            .flex().items_center().justify_center().rounded(st.s(13.0 * f)).cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let text = this.code.read(cx).value(cx);
+                cx.emit(HomeEvent::Join(text));
+            }))
+            .child(icon(Icon::Arrow, 32.0 * st.k * f, 32.0 * st.k * f, t.home_idle_fg).group_hover("enter", move |s| s.text_color(hover_fg)));
         div().size_full().relative().overflow_hidden().bg(t.sky)
             .child(sky_layer)
             .child(div().absolute().left(st.x(440.0)).top(st.y(108.0)).w(st.s(420.0)).flex().flex_col().items_center().gap(st.s(13.0))
@@ -245,7 +192,7 @@ impl Render for Home {
             .child(div().absolute().left(st.x(470.0)).top(st.y(452.0)).h(st.s(60.0)).flex().items_center().child(text("구름 찾기", 40.0, t.hl_text)))
             .child(entry)
             .child(code)
-            .child(div().absolute().left(ex(221.0)).top(ey(10.0)).child(self.enter.clone()))
+            .child(enter)
             .child(div().absolute().left(st.x(759.0)).top(st.y(522.0)).child(self.search.clone()))
             .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.settings.clone()))
     }
