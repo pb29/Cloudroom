@@ -130,6 +130,18 @@ fn main() {
             check("바꾼 별명이 저장되고 홈으로 돌아옴", view(cx) == View::Home && saved().nickname == "느긋한 고래");
             shot(cx, "4_renamed_home");
 
+            // 사용자명 바꾸기: 지금 사용자명이 채워진 채 열리고, 저장하면 홈으로 돌아온다.
+            send(cx, Input::ChangeHandle);
+            wait(500).await;
+            let prefilled = cx.update(|cx| host.read(cx).account.input_value().to_owned());
+            check("사용자명 바꾸기가 지금 사용자명으로 열림", step(cx) == Some(PromptStep::Handle) && prefilled == id);
+            let new_handle = format!("{id}x");
+            fill(cx, &new_handle);
+            wait(200).await;
+            send(cx, Input::Submit);
+            wait(2500).await;
+            check("바꾼 사용자명이 저장되고 홈으로 돌아옴", view(cx) == View::Home && saved().handle.as_deref() == Some(new_handle.as_str()));
+
             // 잠금: 틀린 비밀번호를 다섯 번 넣으면 입력 칸이 잠기고 남은 시간을 알려 준다.
             send(cx, Input::Logout);
             wait(300).await;
