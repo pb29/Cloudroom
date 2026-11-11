@@ -59,6 +59,13 @@ fn main() {
             let live = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).settings.clone());
 
             wait(2500).await;
+            // 코드 없이 참가를 누르면 알림이 토스트가 아니라 참가 버튼 위에 붙는다.
+            let home = cx.update(|cx| root.read(cx).home().clone());
+            let _ = cx.update(|cx| home.update(cx, |_, cx| cx.emit(cloudroom_app::home::HomeEvent::Join(String::new()))));
+            wait(300).await;
+            let notice = cx.update(|cx| home.read(cx).notice_text());
+            check("빈 코드 알림이 참가 버튼 위에 붙음", notice.is_some_and(|(anchor, text)| anchor == cloudroom_logic::session::NoticeAnchor::Join && text.as_ref() == "구름 코드를 6자리로 입력해 주세요."));
+            shot(cx, "0_join_notice");
             let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| root.update(cx, |r, cx| r.open_settings(window, cx))));
             wait(400).await;
             check("설정 화면이 열림", cx.update(|cx| root.read(cx).settings().is_some()));

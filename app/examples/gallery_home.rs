@@ -22,8 +22,28 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            let themes = [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud), ("typed", ThemeId::Cloudroom)];
+            let themes = [
+                ("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud), ("typed", ThemeId::Cloudroom),
+                // 버튼 위의 알림, 찾기 버튼의 안내, 돌아갈 구름이 있을 때의 찾기 버튼.
+                ("notice_empty_code", ThemeId::Cloudroom), ("notice_no_public", ThemeId::Cloudroom), ("find_hover_tip", ThemeId::Cloudroom), ("returning", ThemeId::Cloudroom), ("returning_dark", ThemeId::Darkcloud),
+            ];
             for (name, id) in themes {
+                let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| {
+                    use cloudroom_logic::session::NoticeAnchor;
+                    if name == "notice_empty_code" {
+                        home.read(cx).code_field().clone().update(cx, |f, cx| f.clear(window, cx));
+                    }
+                    home.update(cx, |h, cx| {
+                        h.clear_notice(cx);
+                        h.set_returning(name.starts_with("returning"), cx);
+                        match name {
+                            "notice_empty_code" => h.notice(NoticeAnchor::Join, "구름 코드를 6자리로 입력해 주세요.", 0, cx),
+                            "notice_no_public" => h.notice(NoticeAnchor::Find, "공개된 구름을 찾을 수 없어요.", 0, cx),
+                            _ => {}
+                        }
+                        h.force_tips(name == "find_hover_tip", name.starts_with("notice"), cx);
+                    });
+                }));
                 if name == "typed" {
                     // 마지막 장은 코드를 넣은 모습이다.
                     let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| {

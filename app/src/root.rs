@@ -201,7 +201,12 @@ impl Root {
             let model = Model::from_host(self.host.read(cx), theme);
             settings.update(cx, |s, cx| s.set_model(model, cx));
         }
-        self.home.update(cx, |home, cx| home.set_look(theme, nickname, cx));
+        // 돌아갈 구름이 있으면 홈의 찾기 버튼이 강조된다 (homeMarkup, main.js L484).
+        let returning = self.host.update(cx, |host, _| cloudroom_logic::seat_returns::latest_return_seat(&mut host.settings, now).is_some());
+        self.home.update(cx, |home, cx| {
+            home.set_look(theme, nickname, cx);
+            home.set_returning(returning, cx);
+        });
         if let Some(view) = view {
             self.prompt.update(cx, |p, cx| p.set_view(view, window, cx));
             // 입력 단계로 넘어가면 설정은 닫힌다 (main.js L612).
@@ -693,9 +698,15 @@ impl Root {
                 let spec = ToastSpec::text(text.clone());
                 self.toast.update(cx, |t, cx| t.show(spec, cx));
             }
-            // 구름 연결과 참가의 알림. 홈의 버튼 위에 붙이는 말풍선은 아직 없어서 모두 토스트로 보인다 (notify, main.js L1903).
-            HostEvent::Session(session::Effect::Notify { text, duration_ms, .. }) => {
+            // 구름 연결과 참가의 알림. 홈에서 찾기나 참가 버튼을 눌렀으면 그 버튼 위에, 아니면 토스트로 띄운다 (notify, main.js L1903).
+            HostEvent::Session(session::Effect::Notify { text, duration_ms, anchor }) => {
                 self.clear_waiting_notice(cx);
+                if let Some(anchor) = anchor.filter(|_| self.host.read(cx).view() == account::View::Home) {
+                    let (text, duration) = (text.clone(), *duration_ms);
+                    self.home.update(cx, |home, cx| home.notice(anchor, text, duration, cx));
+                    return;
+                }
+                self.home.update(cx, |home, cx| home.clear_notice(cx));
                 if *duration_ms == 0 {
                     self.waiting_notice = Some(text.clone());
                 }
@@ -703,7 +714,10 @@ impl Root {
                 self.toast.update(cx, |t, cx| t.show(spec, cx));
             }
             // 옛 화면은 통째로 다시 그릴 때 알림도 지웠다. 여기서는 기다리던 알림만 거둔다.
-            HostEvent::Session(session::Effect::View(session::ViewEffect::Changed(_))) => self.clear_waiting_notice(cx),
+            HostEvent::Session(session::Effect::View(session::ViewEffect::Changed(_))) => {
+                self.clear_waiting_notice(cx);
+                self.home.update(cx, |home, cx| home.clear_notice(cx));
+            }
             HostEvent::Spoke(slot) => self.session.update(cx, |s, cx| s.spoke(*slot, cx)),
             HostEvent::ChatReceived { mine, inactive } => {
                 let (mine, inactive) = (*mine, *inactive);

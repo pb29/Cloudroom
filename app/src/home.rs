@@ -3,8 +3,9 @@ use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, Unit};
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
 use crate::ui::icon::{self, icon, Icon};
-use crate::{sky, theme::Theme};
-use cloudroom_logic::{fields, layout};
+use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
+use crate::{sky, theme::{Theme, ThemeId}};
+use cloudroom_logic::{fields, layout, session::NoticeAnchor};
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -58,9 +59,23 @@ const CREATE_HIT: (f32, f32) = (500.0, 330.0);
 /// .create-cloud 상자의 위치(스테이지 좌표).
 const CREATE_BOX: (f32, f32) = (0.0, 318.0);
 
+/// 버튼들이 그릴 때 보는 값.
+#[derive(Clone, Copy)]
+struct Look {
+    theme: Theme,
+    /// 돌아갈 구름이 있어 찾기 버튼을 강조하는지 (.search-button.returning).
+    returning: bool,
+}
+
 pub struct Home {
-    look: Rc<Cell<Theme>>,
+    look: Rc<Cell<Look>>,
     nickname: String,
+    /// 찾기 버튼과 설정 물방울의 호버 안내.
+    search_tip: TipState,
+    droplet_tip: TipState,
+    /// 버튼 위에 붙인 알림(.btn-notice)과 그 자리, 문구.
+    notice_tip: TipState,
+    notice: Option<(NoticeAnchor, SharedString)>,
     create: Entity<Button>,
     search: Entity<Button>,
     settings: Entity<Button>,
@@ -79,7 +94,7 @@ fn field_colors(t: &Theme) -> FieldColors {
 
 impl Home {
     pub fn new(theme: Theme, nickname: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let look = Rc::new(Cell::new(theme));
+        let look = Rc::new(Cell::new(Look { theme, returning: false }));
         let me = cx.weak_entity();
         let emit = move |ev: HomeEvent| {
             let me = me.clone();
@@ -92,7 +107,7 @@ impl Home {
         let create_spec = ButtonSpec { w: CREATE_HIT.0, h: CREATE_HIT.1, origin: (label_at.0 + 182.0, label_at.1 - 58.0), hover_scale: 1.03, ms: 160, easing: Easing::EASE, unit: Unit::Stage };
         let l = look.clone();
         let create = cx.new(|_| Button::new(create_spec, Rc::new(move |f: &Face, _, _| {
-            let (t, u) = (l.get(), f.u);
+            let (t, u) = (l.get().theme, f.u);
             div().size_full().relative()
                 .child(canvas(|_, _, _| (), move |b, _, window, _| {
                     sky::paint_cloud(window, &t, f32::from(b.origin.x), f32::from(b.origin.y), u, u * cloud.scale, cloud.shadow_alpha, cloud.sigma);
@@ -104,15 +119,22 @@ impl Home {
         // 찾기 버튼.
         let l = look.clone();
         let search = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.05, 140, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-            let (t, u) = (l.get(), f.u);
-            let (bg, color) = if f.hovered { (t.hl_dark, t.on_accent) } else { (t.entry, t.home_idle_fg) };
+            let (Look { theme: t, returning }, u) = (l.get(), f.u);
+            // 돌아갈 구름이 있으면 강조색으로 칠한다. 먹구름에서는 아이콘도 밝게 한다 (css L73, L450).
+            let (bg, color) = if f.hovered {
+                (t.hl_dark, t.on_accent)
+            } else if returning {
+                (t.hl, if t.id == ThemeId::Darkcloud { t.on_accent } else { t.home_idle_fg })
+            } else {
+                (t.entry, t.home_idle_fg)
+            };
             div().size_full().flex().items_center().justify_center().rounded(px(18.0 * u)).bg(bg)
                 .child(icon(Icon::Search, 42.0 * u, 42.0 * u, color)).into_any_element()
         })).on_click(emit(HomeEvent::Find)));
         // 설정 물방울. 고정 크기다.
         let l = look.clone();
         let settings = cx.new(|_| Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-            icon::droplet(f.u, l.get().droplet, None).into_any_element()
+            icon::droplet(f.u, l.get().theme.droplet, None).into_any_element()
         })).on_click(emit(HomeEvent::OpenSettings)));
         // 코드 입력: 대문자로 바꾸고 6자에서 자른다.
         let spec = FieldSpec::new("코드 입력").normalize(|s| fields::clamp_utf16(&fields::normalize_room_code(s), fields::ROOM_CODE_LEN).to_string());
@@ -125,7 +147,48 @@ impl Home {
             FieldEvent::Changed(_) => cx.notify(),
         })
         .detach();
-        Self { look, nickname, create, search, settings, code, entry_scale: Transition::new(1.0, 150, Easing::EASE) }
+        Self {
+            look, nickname, search_tip: TipState::hover(), droplet_tip: TipState::hover(), notice_tip: TipState::hover(), notice: None,
+            create, search, settings, code, entry_scale: Transition::new(1.0, 150, Easing::EASE),
+        }
+    }
+
+    /// 버튼 위에 알림을 붙인다. duration_ms가 0이면 다음 알림이나 `clear_notice`까지 남는다 (showButtonNotice, main.js L1881).
+    pub fn notice(&mut self, anchor: NoticeAnchor, text: impl Into<SharedString>, duration_ms: u32, cx: &mut Context<Self>) {
+        self.notice = Some((anchor, text.into()));
+        self.notice_tip = TipState::hover();
+        self.notice_tip.notify(Instant::now(), u64::from(duration_ms));
+        cx.notify();
+    }
+
+    /// 버튼 위의 알림을 거둔다.
+    pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice_tip.is_shown() {
+            self.notice_tip.hide(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// 버튼 위에 지금 떠 있는 알림. 예제에서 확인할 때 쓴다.
+    pub fn notice_text(&self) -> Option<(NoticeAnchor, SharedString)> {
+        self.notice.clone().filter(|_| self.notice_tip.is_shown())
+    }
+
+    /// 돌아갈 구름이 있는지 알린다. 있으면 찾기 버튼이 강조된다.
+    pub fn set_returning(&mut self, returning: bool, cx: &mut Context<Self>) {
+        let mut look = self.look.get();
+        if look.returning != returning {
+            look.returning = returning;
+            self.look.set(look);
+            self.search.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// 전환을 건너뛰고 호버 안내와 알림을 보이거나 감춘다 (캡처용).
+    pub fn force_tips(&mut self, search: bool, notice: bool, cx: &mut Context<Self>) {
+        self.search_tip.force(search);
+        self.notice_tip.force(notice && self.notice.is_some());
+        cx.notify();
     }
 
     /// 코드 입력 칸. 예제와 시험에서 글자를 넣어 볼 때 쓴다.
@@ -135,7 +198,7 @@ impl Home {
 
     /// 테마와 별명을 바꾼다.
     pub fn set_look(&mut self, theme: Theme, nickname: String, cx: &mut Context<Self>) {
-        self.look.set(theme);
+        self.look.set(Look { theme, ..self.look.get() });
         self.nickname = nickname;
         self.code.update(cx, |c, cx| c.set_colors(field_colors(&theme), cx));
         cx.notify();
@@ -148,11 +211,26 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.look.get();
+        let t = self.look.get().theme;
         let st = Stage::fit(window.viewport_size());
         let now = Instant::now();
         let f = self.entry_scale.value(now);
-        if self.entry_scale.running(now) { window.request_animation_frame(); }
+        for state in [&mut self.search_tip, &mut self.droplet_tip, &mut self.notice_tip] {
+            state.tick(now);
+        }
+        if self.entry_scale.running(now) || [&self.search_tip, &self.droplet_tip, &self.notice_tip].iter().any(|s| s.running(now)) {
+            window.request_animation_frame();
+        }
+        // 버튼 위의 알림. 떠 있는 동안에는 그 버튼의 호버 안내를 감춘다 (css L313-316).
+        let (find_style, hl_style) = (TipStyle::notice(&t), TipStyle::hl(&t));
+        let join_style = find_style.place(Side::Above, Align::End, 18.0);
+        let droplet_style = TipStyle::surface(&t).place(Side::Below, Align::End, 8.0);
+        let notice_on = |anchor: NoticeAnchor| self.notice.as_ref().filter(|(at, _)| *at == anchor).map(|(_, text)| text.clone());
+        let join_notice = notice_on(NoticeAnchor::Join).map(|text| tip(&self.notice_tip, &join_style, text, (52.0 * st.k * f, 60.0 * st.k * f), st.k, now).into_any_element());
+        let find_notice = notice_on(NoticeAnchor::Find).map(|text| tip(&self.notice_tip, &find_style, text, (92.0 * st.k, 80.0 * st.k), st.k, now).into_any_element());
+        let find_notifying = find_notice.is_some() && self.notice_tip.visibility(now) > 0.0;
+        let search_tip = (!find_notifying).then(|| tip(&self.search_tip, &hl_style, "공개된 구름 찾기", (92.0 * st.k, 80.0 * st.k), st.k, now).into_any_element());
+        let droplet_tip = tip(&self.droplet_tip, &droplet_style, "설정", (35.0, 49.0), 1.0, now).into_any_element();
         // 코드 입력 상자 안의 점을 상자 가운데 기준으로 f배 한다.
         let (ecx, ecy) = (ENTRY.x + ENTRY.w / 2.0, ENTRY.y + ENTRY.h / 2.0);
         let ex = |x: f32| st.x(ecx + (ENTRY.x + x - ecx) * f);
@@ -182,7 +260,8 @@ impl Render for Home {
                 let text = this.code.read(cx).value(cx);
                 cx.emit(HomeEvent::Join(text));
             }))
-            .child(icon(Icon::Arrow, 32.0 * st.k * f, 32.0 * st.k * f, t.home_idle_fg).group_hover("enter", move |s| s.text_color(hover_fg)));
+            .child(icon(Icon::Arrow, 32.0 * st.k * f, 32.0 * st.k * f, t.home_idle_fg).group_hover("enter", move |s| s.text_color(hover_fg)))
+            .children(join_notice);
         div().size_full().relative().overflow_hidden().bg(t.sky)
             .child(sky_layer)
             .child(div().absolute().left(st.x(440.0)).top(st.y(108.0)).w(st.s(420.0)).flex().flex_col().items_center().gap(st.s(13.0))
@@ -193,7 +272,20 @@ impl Render for Home {
             .child(entry)
             .child(code)
             .child(enter)
-            .child(div().absolute().left(st.x(759.0)).top(st.y(522.0)).child(self.search.clone()))
-            .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.settings.clone()))
+            .child(div().id("find").absolute().left(st.x(759.0)).top(st.y(522.0))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.search_tip.set_visible(*hovered, Instant::now());
+                    cx.notify();
+                }))
+                .child(self.search.clone())
+                .children(search_tip)
+                .children(find_notice))
+            .child(div().id("droplet").absolute().right(px(18.0)).top(px(16.0))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.droplet_tip.set_visible(*hovered, Instant::now());
+                    cx.notify();
+                }))
+                .child(self.settings.clone())
+                .child(droplet_tip))
     }
 }
