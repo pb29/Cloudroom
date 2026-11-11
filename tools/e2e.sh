@@ -11,7 +11,7 @@ PORT="${CLOUDROOM_E2E_PORT:-58231}"
 SERVER="http://localhost:$PORT"
 
 cargo build -q -p cloudroom-server
-cargo build -q -p cloudroom-app --example e2e_settings --example e2e_shell --example e2e_session
+cargo build -q -p cloudroom-app --example e2e_settings --example e2e_shell --example e2e_session --example e2e_account
 cargo build -q -p cloudroom-core --example e2e_peer
 
 # 점검마다 새 HOME을 쓴다. 게스트로 홈에서 시작하게 한다.
@@ -32,12 +32,20 @@ HOME="$(home settings)" target/debug/examples/e2e_settings "$OUT/settings" 2>&1 
 echo "== e2e_shell (서버 없이)"
 HOME="$(home shell)" target/debug/examples/e2e_shell 2>&1 | grep -E "PASS|FAIL|panicked" || true
 
-echo "== e2e_session (로컬 서버와 상대역)"
 mkdir -p "$OUT/session" "$OUT/server-data"
 PORT="$PORT" CLOUDROOM_DATA="$OUT/server-data" target/debug/cloudroom-server > "$OUT/server.log" 2>&1 &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 sleep 1
+
+echo "== e2e_account (로컬 서버: 가입, 로그아웃, 로그인, 별명, 게스트)"
+ACCOUNT_HOME="$OUT/home-account"
+rm -rf "$ACCOUNT_HOME"
+mkdir -p "$ACCOUNT_HOME/Library/Application Support/Cloudroom"
+printf '{"serverUrl":"%s"}\n' "$SERVER" > "$ACCOUNT_HOME/Library/Application Support/Cloudroom/settings.json"
+HOME="$ACCOUNT_HOME" target/debug/examples/e2e_account "$OUT/account" 2>&1 | grep -E "PASS|FAIL|panicked" || true
+
+echo "== e2e_session (로컬 서버와 상대역)"
 target/debug/examples/e2e_peer "$SERVER" "$OUT/session" > "$OUT/peer.log" 2>&1 &
 HOME="$(home session)" target/debug/examples/e2e_session "$OUT/session" "$SERVER_PID" 2>&1 | grep -E "PASS|FAIL|SKIP|panicked" || true
 wait 2>/dev/null || true
