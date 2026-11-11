@@ -122,7 +122,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [~] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9). Written in `shell/windows.rs`, never run.
   - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
   - [~] Stale `/assets/...` URLs (3.11): the comment is fixed; the soundcore tests still build `/assets/...` URLs, which is harmless there.
-  - [ ] Exe icon and manifest (`winresource`) (3.15). Needs the Windows SDK's `rc.exe`, so it has to be added and tried on Windows. Without it the exe has no icon and `shell/windows.rs` `set_window_icons` finds nothing to set.
+  - [~] Exe icon and manifest (3.15, 2026-11-12): `app/build.rs` embeds `cloudroom-icon.ico` and a manifest (common controls v6, per-monitor-v2 DPI) with `winresource` when built on Windows. `main.rs` now has `windows_subsystem = "windows"` for non-debug builds, which was missing: without it a release exe opens a console window. Written on macOS and never compiled on Windows; it needs the Windows SDK's `rc.exe`, as the installer already does. If GPUI sets DPI awareness itself and complains, drop the two DPI lines from the manifest.
   - [x] Notification avatar rasteriser (3.16, 2026-11-12): `app/src/chat_icons.rs` draws each picker emoji to a 128 px PNG with `resvg` 0.46 (the version GPUI already links) and saves it through `core::save_chat_icon`. The host runs it on a background thread 3 s after start, as `EnsureChatIcons` asks. A test renders all 172 emoji. Not checked: a real notification showing the avatar.
   - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
@@ -258,7 +258,7 @@ Packaging is one Rust tool, `tools/package` (`cloudroom-package`, 2026-11-12), w
 
 - [~] Windows: `cargo run -p cloudroom-package -- win` builds the app and the unchanged installer stub, then writes `Cloudroom64Setup.exe` and `client-version.json` in the old format (brotli quality 11, window 24, same trailer). A test reads the file back the way `installer/src/payload.rs` does. Never run on Windows.
   - The installer expects the app to be `cloudroom.exe`; the GPUI binary is `cloudroom-app.exe` (the name `cloudroom` is taken by the Tauri crate in the same workspace). The payload is just bytes and `installer/src/install.rs` writes it as `APP_EXE` (`cloudroom.exe`), so nothing needs renaming.
-  - [ ] Exe icon and manifest are still missing (3.15).
+  - Exe icon and manifest are written but untested (3.15).
 - [x] macOS: `cargo run -p cloudroom-package -- mac` assembles `Cloudroom.app` (same bundle ID, executable name `cloudroom`, icon), signs it ad hoc, and writes `Cloudroom.dmg`, `Cloudroom.app.tar.gz` and `client-version-mac.json`. Run on 2026-11-12: signature verifies, the plist lints, the archive holds the bundle at its root as the updater expects. Builds are not notarised, so input-monitoring permission resets on every rebuild (2.6).
   - Sizes on arm64: binary 25.5 MB (37 MB without the `dist` profile; the Tauri binary was 22 MB plus the system WebView), update archive 12.5 MB, DMG 14.3 MB.
   - Not done: the DMG has no background picture or icon layout (Tauri drove Finder with AppleScript for that); it is a plain window with the app and an Applications link. No universal build; the tool builds for the host architecture only.

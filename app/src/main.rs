@@ -1,3 +1,6 @@
+// 정식 빌드는 Windows에서 콘솔 창을 띄우지 않는다.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use cloudroom_app::{assets, host, root, shell};
 use gpui_kit::*;
 

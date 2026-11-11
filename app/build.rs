@@ -47,4 +47,39 @@ fn main() {
     }
     fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("embedded.rs"), out).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
+    windows_resources(&client);
 }
+
+/// Windows 실행 파일에 아이콘과 매니페스트를 넣는다. 옛 클라이언트에서는 tauri-build가 하던 일이다.
+/// Windows SDK의 rc.exe가 필요하다 (설치 프로그램도 같다). 다른 플랫폼에서는 아무 일도 하지 않는다.
+#[cfg(windows)]
+fn windows_resources(client: &Path) {
+    let icon = client.join("assets/icon/cloudroom-icon.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    let mut resource = winresource::WindowsResource::new();
+    resource.set_icon(&icon.display().to_string());
+    resource.set("ProductName", "Cloudroom");
+    resource.set("FileDescription", "Cloudroom");
+    // 화면 배율마다 선명하게 그리고, 새 모양의 공용 컨트롤을 쓴다.
+    resource.set_manifest(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#,
+    );
+    resource.compile().expect("아이콘 리소스를 넣지 못했습니다. (Windows SDK의 rc.exe가 필요합니다)");
+}
+
+#[cfg(not(windows))]
+fn windows_resources(_: &Path) {}
