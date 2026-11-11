@@ -1,10 +1,9 @@
 //! 프로필 이모지 그림. 색이 있는 SVG라서 아이콘(`ui::icon`)과 달리 그림으로 그린다.
-//! 지금은 자원 폴더 옆의 assets 폴더에서 읽는다. 바이너리에 넣는 일은 남아 있다.
-use crate::assets;
+//! 그림 파일은 실행 파일에 들어 있다 (`embedded`).
+use crate::embedded;
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// 이모지가 없을 때 쓰는 기본 이모지 (DEFAULT_EMOJI, main.js L21).
@@ -22,10 +21,6 @@ thread_local! {
     static CACHE: RefCell<HashMap<(String, u32), Option<Arc<Image>>>> = RefCell::default();
 }
 
-fn assets_dir() -> PathBuf {
-    assets::resources_dir().join("../assets")
-}
-
 /// SVG 뿌리에 크기를 적어 크게 그리게 한다.
 pub fn sized_svg(source: &str, raster: u32) -> String {
     source.replacen("<svg ", &format!("<svg width=\"{raster}\" height=\"{raster}\" "), 1)
@@ -40,13 +35,13 @@ fn load(id: &str, raster: u32) -> Option<Arc<Image>> {
     if !valid_id(id) {
         return None;
     }
-    let dir = assets_dir();
     for folder in FOLDERS {
-        if let Ok(text) = std::fs::read_to_string(dir.join(folder).join(format!("{id}.svg"))) {
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Svg, sized_svg(&text, raster).into_bytes())));
+        let table = embedded::emoji_folder(folder);
+        if let Some(text) = embedded::find(table, &format!("{id}.svg")).and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+            return Some(Arc::new(Image::from_bytes(ImageFormat::Svg, sized_svg(text, raster).into_bytes())));
         }
-        if let Ok(bytes) = std::fs::read(dir.join(folder).join(format!("{id}.png"))) {
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+        if let Some(bytes) = embedded::find(table, &format!("{id}.png")) {
+            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())));
         }
     }
     None
@@ -60,12 +55,11 @@ fn image(id: &str, raster: u32) -> Option<Arc<Image>> {
 
 /// 폴더에 있는 이모지 id를 이름순으로.
 fn folder_ids(folder: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(assets_dir().join(folder)) else { return Vec::new() };
-    let mut ids: Vec<String> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("svg") || x.eq_ignore_ascii_case("png")))
-        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).filter(|s| valid_id(s)).map(str::to_owned))
+    let mut ids: Vec<String> = embedded::emoji_folder(folder)
+        .iter()
+        .filter_map(|(name, _)| name.rsplit_once('.').map(|(stem, _)| stem))
+        .filter(|stem| valid_id(stem))
+        .map(str::to_owned)
         .collect();
     ids.sort();
     ids.dedup();

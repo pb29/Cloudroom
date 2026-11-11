@@ -21,6 +21,14 @@ type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
+/// 실행 파일에 든 소리를 찾는 함수. 자원 폴더를 따로 주지 않았을 때 쓴다.
+static EMBEDDED: OnceLock<fn(&str) -> Option<&'static [u8]>> = OnceLock::new();
+
+/// UI가 실행 파일에 넣어 둔 소리 파일을 찾는 함수를 등록한다. 한 번만 먹힌다.
+pub fn set_embedded_assets(lookup: fn(&str) -> Option<&'static [u8]>) {
+    let _ = EMBEDDED.set(lookup);
+}
+
 #[derive(Clone)]
 pub struct AppHandle {
     shared: Arc<Shared>,
@@ -60,10 +68,32 @@ pub struct AssetResolver { root: PathBuf }
 
 impl AssetResolver {
     /// `snd:<resources/sounds 기준 경로>` 형식 주소에 해당하는 파일을 읽는다.
+    /// 자원 폴더가 비어 있으면 실행 파일에 든 것을, 아니면 그 폴더의 파일을 쓴다.
     pub fn get(&self, key: String) -> Option<Asset> {
         let rel = key.strip_prefix("snd:")?;
-        if rel.split(['/', '\\']).any(|part| part == "..") { return None; }
+        if !safe_relative(rel) { return None; }
+        if self.root.as_os_str().is_empty() {
+            return EMBEDDED.get().and_then(|lookup| lookup(&key)).map(|bytes| Asset { bytes: bytes.to_vec() });
+        }
         std::fs::read(self.root.join("sounds").join(rel)).ok().map(|bytes| Asset { bytes })
+    }
+}
+
+/// 소리 폴더 밖으로 나가지 않는 상대 경로인지. `..`과 절대 경로(`/x`, `\\x`, `C:\\x`)를 막는다.
+fn safe_relative(rel: &str) -> bool {
+    !rel.is_empty() && !rel.starts_with(['/', '\\']) && !rel.contains(':') && !rel.split(['/', '\\']).any(|part| part == "..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_relative;
+
+    #[test]
+    fn sound_paths_stay_inside_the_folder() {
+        assert!(safe_relative("Device_Keyboard/plastic/a.wav"));
+        for bad in ["", "../x.wav", "a/../../x", "/etc/passwd", "\\\\server\\x", "C:\\x.wav", "C:/x.wav", "a\\..\\x"] {
+            assert!(!safe_relative(bad), "{bad}");
+        }
     }
 }
 

@@ -26,8 +26,8 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 | Crate | Role | Tests |
 | --- | --- | --- |
 | `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
-| `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 50 |
-| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell. | 100 |
+| `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 51 |
+| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell, embedded assets. | 104 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
@@ -118,10 +118,10 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [x] Tray, menu-bar-only, start-with-system and sleep-on-minimise (3.5, 3.6) are handled by the platform shell in `app/` (2026-11-12); core only gained `set_sleep_on_minimize`. The minimum window size is fixed at window creation; `SetMinWindowSize` from the reducer is stored and not applied, since the value never changes.
   - [~] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9). Written in `shell/windows.rs`, never run.
   - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
-  - [ ] Stale `/assets/...` URLs in soundcore tests and comments (3.11).
+  - [~] Stale `/assets/...` URLs (3.11): the comment is fixed; the soundcore tests still build `/assets/...` URLs, which is harmless there.
   - [ ] Exe icon and manifest (`winresource`) (3.15).
   - [ ] Notification avatar rasteriser (`resvg`) (3.16).
-  - [ ] Remove dead `WEBVIEW_LOW` (3.14).
+  - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
   - [ ] `guest-rejoin.test.js` (7 end-to-end scenarios against the real server) is not ported. It is possible now that the session reducer and host exist.
 - [x] One typed settings model. `logic::settings::Settings` replaces `SessionPrefs`, `AccountPrefs`, `StartupPrefs`, `SeatSettings`, and is re-exported as `core::Preferences`. A test pins the full key list. See O-2.
@@ -130,8 +130,9 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - Verified on 2026-11-11 with `e2e_session` against a local server: create a cloud, leave, rejoin by code into the kept seat, and the reconnect popup after the server is killed.
   - [ ] Not yet exercised: resume at startup, login, update flow.
 - [x] Layout module (`logic::layout`) and theme tokens (`logic::palette`).
-- [~] Assets. `app/src/assets.rs` loads the sound catalog from a resources folder on disk and embeds the changelog.
-  - [ ] Embed sounds, word lists, emoji and icons in the binary (the Windows installer carries one exe). Emoji are read at run time from `<resources>/../assets/emoji_*` (`app/src/emoji.rs`), which only exists in the source tree.
+- [x] Assets are inside the binary (2026-11-12). `app/build.rs` writes a table of `include_bytes!` entries for `client/resources/sounds` (111 wav, 8 json, 2.3 MB) and the three `client/assets/emoji_*` folders (174 files, 0.7 MB); `app/src/embedded.rs` looks files up in it. Word lists, changelog, icons and tray icons were already embedded.
+  - `assets::resources_dir()` now returns an empty path, which tells core's asset resolver and the catalog loader to use the embedded files. Setting `CLOUDROOM_RESOURCES` to a folder that contains `sounds/` reads from disk instead (for trying new sounds without a rebuild). Emoji have no disk override.
+  - A test checks that the embedded catalog matches the one built from the folder.
 - [x] One-time notices have a new home: `notices.json` next to `settings.json` (`app/src/notices.rs`).
   - [ ] Decide whether to re-show notices once after upgrade, since the old webview `localStorage` record cannot be read.
 - [~] Primitives (`app/src/ui/`), each checked against its baseline crop:
@@ -301,7 +302,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
 - **O-30. Resolved 2026-11-12.** The four system toggles are followed by the platform shell, including the autostart roll-back with its toast.
 - **O-31. Settings details that differ from the old client.** The volume dropdowns sit 2 px lower than a centred row would put them, matched with a margin. The disabled balance slider is covered by an invisible blocker instead of `pointer-events: none`. The chat sample's clock is read at each repaint, not when the tab is drawn. The device and pack dropdowns have no disabled state (the CSS has one, the old markup never used it). The diagnostic log lines for "listen-self" and "logging enabled" are not written.
 - **O-32. Every settings change re-syncs all five tabs.** `Root::sync` builds a new `Model` (a full `Settings` clone per tab) on each host notify, including every slider drag step. It is cheap today; if it shows up, pass the model as an `Rc`.
-- **O-33. Emoji SVGs are rasterised at a fixed size.** GPUI draws an SVG image at its intrinsic size, so `emoji.rs` writes a width and height into the root tag: 96 px for emoji shown at 48 px or less, 144 px above that. Sharpness on Retina is not hand-checked. Images load asynchronously, and the picker's first open is visibly slow in a debug build: after 600 ms only the already-cached emoji was drawn in the capture, the other 47 visible cells were still empty. Later opens are instant. Measure in a release build; if it is still visible, load the images when settings opens.
+- **O-33. Emoji SVGs are rasterised at a fixed size.** (Since 2026-11-12 they come from the binary, not from disk, so the first-open delay below is only decoding.) GPUI draws an SVG image at its intrinsic size, so `emoji.rs` writes a width and height into the root tag: 96 px for emoji shown at 48 px or less, 144 px above that. Sharpness on Retina is not hand-checked. Images load asynchronously, and the picker's first open is visibly slow in a debug build: after 600 ms only the already-cached emoji was drawn in the capture, the other 47 visible cells were still empty. Later opens are instant. Measure in a release build; if it is still visible, load the images when settings opens.
 - **O-34. Changelog differences from the old client.** The heading sits outside the scroll area instead of being sticky inside it, so the body alone scrolls (the old top fade also started below the heading, so it looks the same). Item text wraps as whole words laid out with flex-wrap, as in the modal; runs of spaces collapse to one. Tab does not move focus between the X and the body. A mouse wheel on macOS arrives as lines, so one notch counts by the 140 ms gap rule rather than as one notch; check that paging does not feel slow with a mouse.
 - **O-35. Emoji picker differences from the old client.** A press on the card's padding or between cells does not close it (the old client closed on any click inside the backdrop). It closes on press, not on click. Resolved 2026-11-11: a new emoji is saved, my member row and open profile follow it, and core sends it to the server with the sound state.
 
@@ -374,7 +375,7 @@ Fixing any of these is a deliberate product choice. Details and line numbers are
 
 ### Security and robustness in `core/`
 
-- 2.1 `snd:/abs/path` escapes the sounds folder on Unix; only `..` is blocked. Reject absolute paths.
+- 2.1 Fixed 2026-11-12: the asset resolver rejects absolute paths (`/x`, `\\x`, `C:\x`) as well as `..`. With embedded assets the lookup is a table search anyway.
 - 2.2 Sound URLs are not percent-decoded.
 - 2.3 The core event channel is unbounded. Measure `global-input`, `session-binary` and `update-progress` rates.
 - 2.4 About 20 process-wide statics; tests touching them can race.

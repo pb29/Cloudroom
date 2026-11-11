@@ -35,13 +35,11 @@ pub fn wire_client_events(data: Vec<u8>) -> Vec<u8> {
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
-// "최소화 시 절전 모드 사용" 설정. 켜져 있으면 트레이로 숨기거나 최소화할 때 WebView2 메모리 모드를 Low로 낮춘다.
+// "최소화 시 절전 모드 사용" 설정. macOS에서는 꺼져 있으면 창이 숨겨져 있어도 화면용 메시지를 미루지 않는다. (WebView2 메모리 모드는 이제 없다)
 // 설정의 "메시지 수신 시" 항목. 창이 숨겨진 동안에는 Rust가 직접 알려야 하므로 값을 Rust도 들고 있는다.
 static CHAT_TRAY_NOTIFY: AtomicBool = AtomicBool::new(true);
 static CHAT_TASKBAR_FLASH: AtomicBool = AtomicBool::new(true);
 static SLEEP_ON_MINIMIZE: AtomicBool = AtomicBool::new(true);
-// WebView2에 마지막으로 적용한 메모리 모드(true=Low). 값이 바뀔 때만 WebView2를 호출하기 위해 기억해 둔다.
-static WEBVIEW_LOW: AtomicBool = AtomicBool::new(false);
 // 창이 화면에 보이는 상태인지(최소화나 트레이로 숨겨지지 않았는지). 안 보이는 동안에는 화면 표시용 이벤트로 WebView를 깨우지 않는다.
 static WINDOW_SHOWN: AtomicBool = AtomicBool::new(true);
 
@@ -1004,7 +1002,7 @@ pub fn show_windows_toast(title: &str, body: &str, icon: Option<PathBuf>) {
 
 // macOS는 알림 플러그인이 알림 이미지를 지원하지 않아 notify-rust를 직접 쓴다. 이미지는 알림 오른쪽에 표시된다.
 #[cfg(target_os = "macos")]
-pub fn show_mac_notification(app: &crate::shim::AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
+pub fn show_mac_notification(_app: &crate::shim::AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
     let _ = notify_rust::set_application("com.cloudroom.desktop");
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body);

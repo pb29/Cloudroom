@@ -9,22 +9,12 @@ use cloudroom_logic::settings::Settings;
 use cloudroom_logic::sounds::{self, AudioSettings, Category, build_sound_state};
 use cloudroom_logic::startup::{self, PackSet};
 
-/// 자원 폴더: 환경변수, 실행 파일 옆, macOS 번들, 개발용 경로 순서.
+/// 자원 폴더. 보통은 비어 있고, 그러면 실행 파일에 든 소리를 쓴다.
+/// 소리를 고쳐 가며 들어 볼 때만 환경변수 `CLOUDROOM_RESOURCES`로 폴더(`sounds`가 든 곳)를 준다.
 pub fn resources_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CLOUDROOM_RESOURCES") {
-        return PathBuf::from(dir);
-    }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        let beside = exe_dir.join("resources");
-        if beside.exists() {
-            return beside;
-        }
-        let bundle = exe_dir.join("../Resources/resources");
-        if bundle.exists() {
-            return bundle;
-        }
-    }
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../client/resources"))
+    // core가 소리를 읽을 때 실행 파일에 든 것을 찾게 한다.
+    cloudroom_core::shim::set_embedded_assets(crate::embedded::sound);
+    std::env::var_os("CLOUDROOM_RESOURCES").map(PathBuf::from).unwrap_or_default()
 }
 
 // 폴더를 재귀로 훑어 (상대 경로, 파일 경로)를 모은다.
@@ -41,7 +31,23 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::R
     Ok(())
 }
 
+/// 실행 파일에 든 소리로 카탈로그를 만든다.
+fn embedded_catalog() -> anyhow::Result<sounds::SoundCatalog> {
+    let owned: Vec<(String, Option<&[u8]>)> = crate::embedded::SOUNDS
+        .iter()
+        .filter_map(|(rel, bytes)| {
+            let name = rel.rsplit('/').next().unwrap_or("");
+            let content = if name.eq_ignore_ascii_case("pack.json") { Some(*bytes) } else if rel.ends_with(".wav") { None } else { return None };
+            Some((format!("sounds/{rel}"), content))
+        })
+        .collect();
+    Ok(sounds::SoundCatalog::build(owned.iter().map(|(path, content)| (path.as_str(), *content)))?)
+}
+
 fn try_load_catalog(resources: &Path) -> anyhow::Result<sounds::SoundCatalog> {
+    if resources.as_os_str().is_empty() {
+        return embedded_catalog();
+    }
     let root = resources.join("sounds");
     let mut files = Vec::new();
     walk(&root, &root, &mut files)?;
@@ -118,6 +124,15 @@ mod tests {
         assert_eq!((s.key.default.as_str(), s.mouse.default.as_str(), s.pen.default.as_str()), ("plastic", "plastic", "paper"));
         assert_eq!(s.key.valid, ["plastic", "thocky", "walnut"]);
         assert_eq!(s.pen.valid, ["paper"]);
+    }
+
+    #[test]
+    fn embedded_catalog_matches_the_folder() {
+        let (disk, embedded) = (real(), load_sound_catalog(Path::new("")));
+        assert_eq!(embedded.files().len(), disk.files().len());
+        assert!(!embedded.files().is_empty());
+        assert_eq!(embedded.default_pack(Category::Key), disk.default_pack(Category::Key));
+        assert_eq!(embedded.notifications().len(), disk.notifications().len());
     }
 
     #[test]

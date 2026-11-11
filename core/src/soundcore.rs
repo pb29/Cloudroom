@@ -21,7 +21,7 @@ const SEND_INTERVAL: Duration = Duration::from_millis(100);
 pub struct CatalogFile {
     /// 소스 기준 경로. 예: ../resources/sounds/Device_Keyboard/01_Plastic/plastic_left.wav
     pub path: String,
-    /// 앱에 포함된 재생용 주소. 예: /assets/plastic_left-BvX7Mx51.wav
+    /// 재생용 주소. 예: snd:Device_Keyboard/01_Plastic/plastic_left.wav (옛 클라이언트는 /assets/plastic_left-BvX7Mx51.wav 꼴이었다)
     pub url: String,
 }
 
