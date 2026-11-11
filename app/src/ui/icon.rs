@@ -18,6 +18,8 @@ pub enum Icon {
     Droplet,
     /// 물방울 위의 닫기 X (viewBox 36x49, 선 4.4).
     DropletX,
+    /// 닫기 X (viewBox 36, 선 4.4). 변경사항 창.
+    Close,
     /// 채널 밸런스 손잡이의 음표 (viewBox 349.8x468, css L203).
     Note,
 }
@@ -43,6 +45,7 @@ impl Icon {
             Self::Chevron => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 8"><path d="m1 1 6 6 6-6" fill="none" stroke="black" stroke-width="2"/></svg>"#,
             Self::Droplet => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 49"><path d="M18 1C13 10 2 20 2 31a16 16 0 0 0 32 0C34 20 23 10 18 1Z"/></svg>"#,
             Self::Note => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-9.8 0 349.8 468"><path fill-rule="evenodd" d="M305.1,287.000 C295.016,299.989 282.766,313.682 265.1,315.000 C251.730,316.122 255.120,296.759 263.000,289.000 C272.380,279.765 279.802,242.670 271.000,217.000 C262.198,191.330 230.460,157.326 192.1,149.1 L192.1,335.793 C193.345,336.601 193.706,337.398 194.028,338.222 C212.363,385.188 185.104,439.707 133.143,459.993 C81.182,480.278 24.195,458.649 5.859,411.683 C-12.477,364.717 14.782,310.198 66.744,289.913 C91.239,280.350 116.847,280.109 138.1,287.439 L138.1,8.1 C138.1,4.029 143.029,-0.000 148.000,-0.000 L192.1,1.1 C192.1,1.1 261.344,50.059 289.1,76.000 C325.180,107.847 333.327,134.014 339.000,166.000 C344.600,197.570 325.823,263.557 305.1,287.000 Z"/></svg>"#,
+            Self::Close => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><path d="M12 12 24 24M24 12 12 24" fill="none" stroke="black" stroke-width="4.4"/></svg>"#,
             Self::DropletX => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 49"><path d="M12 25 24 37M24 25 12 37" fill="none" stroke="black" stroke-width="4.4"/></svg>"#,
         }
     }
@@ -67,7 +70,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn sources_are_single_svg_documents() {
-        for i in [Icon::Arrow, Icon::Search, Icon::Eye, Icon::EyeOff, Icon::Chevron, Icon::Droplet, Icon::DropletX, Icon::Note] {
+        for i in [Icon::Arrow, Icon::Search, Icon::Eye, Icon::EyeOff, Icon::Chevron, Icon::Droplet, Icon::DropletX, Icon::Close, Icon::Note] {
             let s = i.source();
             assert!(s.starts_with("<svg xmlns=") && s.ends_with("</svg>"), "{i:?}");
             assert_eq!(s.matches("<svg").count(), 1, "{i:?}");

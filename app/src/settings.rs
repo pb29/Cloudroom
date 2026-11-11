@@ -1,6 +1,7 @@
 //! 설정 화면의 틀: 가림막, 뒤집힌 구름, 왼쪽 탭, 스크롤되는 내용 영역, 버전, 닫기 물방울.
 //! style.css의 .settings-* (L154-170, L227)와 main.js settingsMarkup / bindSettings를 옮겼다.
 //! 탭의 내용은 `settings/` 아래의 다섯 화면이다. 설정 값(`Model`)을 받아 그리고, 바꿀 일은 `TabEvent`로 알린다.
+use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::home::{Stage, FONT};
 use crate::svgpath::{self, Seg};
 use crate::theme::{rgba, Theme};
@@ -82,7 +83,7 @@ pub enum TabEvent {
     OpenLogs,
     /// 설정 초기화를 묻는다.
     Reset,
-    /// 프로필 이모지를 고른다.
+    /// 프로필 이모지를 고른다. 설정 화면이 받아 고르는 창을 열고, 밖으로는 내보내지 않는다.
     PickEmoji,
     /// 별명을 바꾼다.
     ChangeNickname,
@@ -259,6 +260,10 @@ pub struct SettingsPanel {
     tabs: Vec<Entity<Button>>,
     close: Entity<Button>,
     scroll: Entity<ScrollArea>,
+    /// 열려 있는 이모지 고르는 창.
+    picker: Option<Entity<EmojiPicker>>,
+    /// 지금 쓰는 이모지. 고르는 창에서 표시한다.
+    emoji: String,
     focus: FocusHandle,
     version_tip: TipState,
     version_hovered: bool,
@@ -270,6 +275,7 @@ impl SettingsPanel {
     /// 설정 화면을 만들고 키보드 포커스를 가져온다.
     pub fn new(model: Model, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = model.theme;
+        let emoji = model.settings.emoji.clone();
         let look = Rc::new(Cell::new(Look { theme, tab }));
         let bodies: Rc<RefCell<[Option<AnyView>; 5]>> = Rc::default();
         let me = cx.weak_entity();
@@ -336,7 +342,12 @@ impl SettingsPanel {
         forward(&contents.display, cx);
         forward(&contents.notify, cx);
         forward(&contents.system, cx);
-        forward(&contents.account, cx);
+        // 이모지 고르기는 이 화면이 맡는다.
+        cx.subscribe(&contents.account, |this, _, event: &TabEvent, cx| match event {
+            TabEvent::PickEmoji => this.open_emoji_picker(cx),
+            other => cx.emit(SettingsEvent::Tab(other.clone())),
+        })
+        .detach();
         *bodies.borrow_mut() = [
             Some(contents.sound.clone().into()),
             Some(contents.display.clone().into()),
@@ -347,7 +358,7 @@ impl SettingsPanel {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { look, contents, tabs, close, scroll, focus, version_tip: TipState::hover(), version_hovered: false }
+        Self { look, contents, tabs, close, scroll, picker: None, emoji, focus, version_tip: TipState::hover(), version_hovered: false }
     }
 
     /// 키보드 포커스를 다시 가져온다. 위에 떴던 확인 창이 닫힌 뒤에 Esc가 다시 듣게 한다.
@@ -368,6 +379,31 @@ impl SettingsPanel {
     /// 탭 내용들. 갤러리가 드롭다운을 열어 볼 때 쓴다.
     pub fn contents(&self) -> &Tabs {
         &self.contents
+    }
+
+    /// 열려 있는 이모지 고르는 창.
+    pub fn picker(&self) -> Option<&Entity<EmojiPicker>> {
+        self.picker.as_ref()
+    }
+
+    /// 이모지 고르는 창을 연다 (main.js L2830). 고르면 설정을 고치는 일로 알리고 닫는다.
+    pub fn open_emoji_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
+        let (theme, emoji) = (self.look.get().theme, self.emoji.clone());
+        let picker = cx.new(|cx| EmojiPicker::new(theme, emoji, Unit::Stage, cx));
+        cx.subscribe(&picker, |this, _, event: &PickerEvent, cx| {
+            if let PickerEvent::Chosen(id) = event {
+                let id = id.clone();
+                cx.emit(SettingsEvent::Tab(TabEvent::edit(move |s| s.emoji = id.clone())));
+            }
+            this.picker = None;
+            cx.notify();
+        })
+        .detach();
+        self.picker = Some(picker);
+        cx.notify();
     }
 
     /// 탭을 바꾸고 내용을 맨 위로 되돌린다 (main.js L2751).
@@ -393,6 +429,10 @@ impl SettingsPanel {
             for tab in self.tabs.iter().chain([&self.close]) {
                 tab.update(cx, |_, cx| cx.notify());
             }
+        }
+        self.emoji = model.settings.emoji.clone();
+        if let Some(picker) = &self.picker {
+            picker.update(cx, |p, cx| p.set_look(theme, model.settings.emoji.clone(), cx));
         }
         let c = &self.contents;
         c.sound.update(cx, |t, cx| t.set_model(model.clone(), cx));
@@ -464,9 +504,14 @@ impl Render for SettingsPanel {
             // 뒤 화면이 호버·클릭을 받지 못하게 막는다.
             .occlude()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
-                    cx.emit(SettingsEvent::Close);
+                    // 이모지 고르는 창이 열려 있으면 그것만 닫는다 (main.js L2194).
+                    if this.picker.take().is_some() {
+                        cx.notify();
+                    } else {
+                        cx.emit(SettingsEvent::Close);
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -484,6 +529,8 @@ impl Render for SettingsPanel {
         root = root.child(div().absolute().left(st.x(tabs_left)).top(st.y(tops[0])).flex().flex_col().gap(st.s(tab_gap)).children(self.tabs.iter().cloned()));
         root.child(div().absolute().left(st.x(content.x)).top(st.y(content.y)).w(st.s(content.w)).h(st.s(content.h)).child(self.scroll.clone()))
             .child(version)
+            // 고르는 창은 구름을 덮고, 닫기 물방울은 그 위에 남는다.
+            .children(self.picker.clone())
             .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.close.clone()))
     }
 }

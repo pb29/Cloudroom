@@ -1,9 +1,11 @@
 //! 설정 갤러리: 홈 위에 설정 화면을 열고 다섯 탭을 본다. 호스트 없이 돌며, 바꾼 값은 갤러리가 들고 있는 설정에만 반영된다.
 //! 실행: cargo run -p cloudroom-app --example gallery_settings [저장폴더]  (폴더를 주면 장면별, 테마별 PNG를 찍고 끝낸다)
 use cloudroom_app::assets;
+use cloudroom_app::changelog::{ChangelogDialog, ChangelogEvent};
 use cloudroom_app::home::Home;
 use cloudroom_app::settings::{Model, SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
 use cloudroom_app::theme::{Theme, ThemeId};
+use cloudroom_logic::changelog::{Direction, ScrollAnchor};
 use cloudroom_logic::settings::Settings;
 use cloudroom_logic::sounds::Category;
 use gpui_kit::*;
@@ -13,18 +15,19 @@ struct Gallery {
     model: Model,
     home: Entity<Home>,
     panel: Option<Entity<SettingsPanel>>,
+    changelog: Option<Entity<ChangelogDialog>>,
 }
 
 impl Gallery {
     fn open(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
         let panel = cx.new(|cx| SettingsPanel::new(model, tab, window, cx));
-        cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| match ev {
+        cx.subscribe_in(&panel, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
             SettingsEvent::Close => {
                 this.panel = None;
                 cx.notify();
             }
-            SettingsEvent::OpenChangelog => println!("OpenChangelog"),
+            SettingsEvent::OpenChangelog => this.open_changelog(0, window, cx),
             // 호스트가 할 일 가운데 설정 고치기만 흉내 낸다.
             SettingsEvent::Tab(TabEvent::Edit { apply, save }) => {
                 let apply = apply.clone();
@@ -39,6 +42,22 @@ impl Gallery {
         cx.notify();
     }
 
+    /// 변경사항 창을 연다. 닫으면 설정이 다시 키보드를 받는다.
+    fn open_changelog(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.model.theme;
+        let dialog = cx.new(|cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx));
+        cx.subscribe_in(&dialog, window, |this, _, _: &ChangelogEvent, window, cx| {
+            this.changelog = None;
+            if let Some(p) = &this.panel {
+                p.update(cx, |p, cx| p.focus(window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        self.changelog = Some(dialog);
+        cx.notify();
+    }
+
     /// 모델을 고치고 화면에 옮긴다. 테마는 설정을 따라간다.
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
         f(&mut self.model);
@@ -46,7 +65,10 @@ impl Gallery {
         let model = self.model.clone();
         self.home.update(cx, |h, cx| h.set_look(model.theme, model.settings.display_name(), cx));
         if let Some(p) = &self.panel {
-            p.update(cx, |p, cx| p.set_model(model, cx));
+            p.update(cx, |p, cx| p.set_model(model.clone(), cx));
+        }
+        if let Some(c) = &self.changelog {
+            c.update(cx, |c, cx| c.set_theme(model.theme, cx));
         }
         cx.notify();
     }
@@ -60,7 +82,7 @@ impl Render for Gallery {
             // 닫힌 뒤에는 아무 데나 눌러 다시 연다.
             None => root = root.child(div().id("reopen").absolute().top_0().left_0().size_full().on_click(cx.listener(|this, _, window, cx| this.open(SettingsTab::Sound, window, cx)))),
         }
-        root
+        root.children(self.changelog.clone())
     }
 }
 
@@ -94,7 +116,7 @@ fn main() {
             cx.new(|cx| {
                 let model = demo_model();
                 let home = cx.new(|cx| Home::new(model.theme, model.settings.display_name(), window, cx));
-                let mut g = Gallery { model, home, panel: None };
+                let mut g = Gallery { model, home, panel: None, changelog: None };
                 g.open(SettingsTab::Sound, window, cx);
                 g
             })
@@ -208,6 +230,48 @@ fn main() {
                     (s.nickname, s.handle, s.token, s.is_guest) = (String::new(), None, None, true);
                 });
                 shoot(cx, format!("settings_account_guest__{theme}")).await;
+
+                // 이모지 고르는 창: 처음 모습과 맨 아래로 내린 모습.
+                scene(cx, T::Account, false, &base);
+                let _ = cx.update(|cx| gallery.read(cx).panel.clone().expect("panel").update(cx, |p, cx| p.open_emoji_picker(cx)));
+                shoot(cx, format!("emoji_picker__{theme}")).await;
+                let _ = cx.update(|cx| {
+                    let scroll = gallery.read(cx).panel.clone().expect("panel").read(cx).picker().expect("picker").read(cx).scroll().clone();
+                    scroll.update(cx, |s, cx| {
+                        s.scroll_to_bottom(cx);
+                        s.force_bar(true, cx);
+                    });
+                });
+                shoot(cx, format!("emoji_picker_scrolled__{theme}")).await;
+                // 고르면 닫히고 계정 탭의 이모지가 바뀐다.
+                let _ = cx.update(|cx| {
+                    let picker = gallery.read(cx).panel.clone().expect("panel").read(cx).picker().expect("picker").clone();
+                    picker.update(cx, |_, cx| cx.emit(cloudroom_app::emoji_picker::PickerEvent::Chosen("1f427".into())));
+                });
+                shoot(cx, format!("emoji_picked__{theme}")).await;
+
+                // 변경사항 창: 최신 버전, 그리고 긴 버전을 맨 아래로 내려 안내를 띄운 모습.
+                scene(cx, T::System, false, &base);
+                let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| g.open_changelog(0, window, cx))));
+                shoot(cx, format!("changelog_dialog__{theme}")).await;
+                let _ = cx.update(|cx| {
+                    gallery.read(cx).changelog.clone().expect("changelog").update(cx, |c, cx| {
+                        c.show(2, ScrollAnchor::Bottom, cx);
+                        c.set_hint(Some(Direction::Down));
+                    })
+                });
+                shoot(cx, format!("changelog_dialog_long_bottom__{theme}")).await;
+                let _ = cx.update(|cx| {
+                    gallery.read(cx).changelog.clone().expect("changelog").update(cx, |c, cx| {
+                        c.show(4, ScrollAnchor::Top, cx);
+                        c.set_hint(Some(Direction::Up));
+                    })
+                });
+                shoot(cx, format!("changelog_dialog_tagline__{theme}")).await;
+                let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
+                    g.changelog = None;
+                    cx.notify();
+                }));
             }
             cx.update(|cx| cx.quit());
         })

@@ -69,8 +69,14 @@ pub struct ScrollSpec {
 impl ScrollSpec {
     /// 설정 화면: 내용 영역(296,137,566x504) 안에서 left 835, top 187, 높이 403 (css L161-163).
     pub const SETTINGS: Self = Self { unit: Unit::Stage, bar_right: 19.0, bar_top: 50.0, bar_bottom: 51.0 };
-    /// 이모지 선택 창 (css L295).
-    pub const EMOJI: Self = Self { unit: Unit::Fixed, bar_right: 4.0, bar_top: 14.0, bar_bottom: 14.0 };
+    /// 이모지 선택 창 (css L295). 영역은 창의 위아래 안쪽 여백 사이에 두고 오른쪽 끝까지 채운다.
+    pub const fn emoji(unit: Unit) -> Self {
+        Self { unit, bar_right: 4.0, bar_top: 0.0, bar_bottom: 0.0 }
+    }
+    /// 스크롤바 없이 쓰는 영역.
+    pub const fn plain(unit: Unit) -> Self {
+        Self { unit, bar_right: 0.0, bar_top: 0.0, bar_bottom: 0.0 }
+    }
     /// 채팅 입력 칸 (css L368).
     pub const CHAT_INPUT: Self = Self { unit: Unit::Stage, bar_right: 4.0, bar_top: 8.0, bar_bottom: 8.0 };
 }
@@ -165,6 +171,12 @@ impl ScrollArea {
     /// 스크롤 위치를 정한다. 사용자가 굴린 것처럼 스크롤바가 나타난다.
     pub fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>) {
         self.handle.set_offset(point(px(0.0), px(-top.clamp(0.0, self.max_scroll()))));
+        cx.notify();
+    }
+
+    /// 다음에 그릴 때 맨 아래로 내린다. 새 내용의 높이는 그때 정해진다.
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.handle.scroll_to_bottom();
         cx.notify();
     }
 

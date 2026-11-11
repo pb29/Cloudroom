@@ -1,4 +1,6 @@
 //! 창의 뿌리 화면. 호스트를 보고 입력 단계와 홈 중 하나를 그리고, 토스트와 확인 창을 그 위에 얹는다.
+use crate::assets;
+use crate::changelog::{ChangelogDialog, ChangelogEvent};
 use crate::home::{Home, HomeEvent};
 use crate::host::{Host, HostEvent, Msg};
 use crate::prompt::{PromptCard, PromptEvent};
@@ -36,6 +38,8 @@ pub struct Root {
     settings: Option<Entity<SettingsPanel>>,
     /// 마지막으로 보던 설정 탭. 다시 열 때 그 탭에서 시작한다 (main.js의 settingsTab).
     settings_tab: SettingsTab,
+    /// 열려 있는 변경사항 창.
+    changelog: Option<Entity<ChangelogDialog>>,
     /// 게스트로 쓸지 묻는 확인 창.
     guest_confirm: Option<Entity<Modal>>,
     /// 계정 확인 창 (로그아웃, 구름에서 떠나야 하는 변경).
@@ -65,7 +69,7 @@ impl Root {
             }
         })
         .detach();
-        let mut this = Self { host, theme, home, prompt, toast, settings: None, settings_tab: SettingsTab::default(), guest_confirm: None, account_dialog: None, reset_confirm: None, rng: XorShift64(now_ms() as u64) };
+        let mut this = Self { host, theme, home, prompt, toast, settings: None, settings_tab: SettingsTab::default(), changelog: None, guest_confirm: None, account_dialog: None, reset_confirm: None, rng: XorShift64(now_ms() as u64) };
         this.sync(window, cx);
         this
     }
@@ -86,6 +90,9 @@ impl Root {
             self.theme = theme;
             self.prompt.update(cx, |p, cx| p.set_theme(theme, cx));
             self.toast.update(cx, |t, cx| t.set_theme(theme, cx));
+            if let Some(changelog) = &self.changelog {
+                changelog.update(cx, |c, cx| c.set_theme(theme, cx));
+            }
             for modal in [&self.guest_confirm, &self.account_dialog, &self.reset_confirm].into_iter().flatten() {
                 modal.update(cx, |m, cx| m.set_theme(theme, cx));
             }
@@ -150,8 +157,8 @@ impl Root {
         let panel = cx.new(|cx| SettingsPanel::new(model, tab, window, cx));
         cx.subscribe_in(&panel, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Close => this.close_settings(cx),
-            // 변경사항 창이 생기면 연다.
-            SettingsEvent::OpenChangelog => {}
+            // 설정에서 열면 최신 버전부터 보여 준다 (main.js L2686).
+            SettingsEvent::OpenChangelog => this.open_changelog(0, window, cx),
             SettingsEvent::Tab(event) => this.on_tab_event(event, window, cx),
         })
         .detach();
@@ -183,12 +190,37 @@ impl Root {
                 self.reset_confirm = Some(modal);
                 cx.notify();
             }
-            // 이모지 고르는 창이 생기면 연다.
+            // 이모지 고르는 창은 설정 화면이 스스로 연다.
             TabEvent::PickEmoji => {}
             TabEvent::ChangeNickname => self.send(Msg::Account(account::Input::ChangeNickname), cx),
             TabEvent::ChangeHandle => self.send(Msg::Account(account::Input::ChangeHandle), cx),
             TabEvent::Logout => self.send(Msg::Account(account::Input::Logout), cx),
         }
+    }
+
+    /// 열려 있는 변경사항 창. 예제에서 다뤄 볼 때 쓴다.
+    pub fn changelog(&self) -> Option<&Entity<ChangelogDialog>> {
+        self.changelog.as_ref()
+    }
+
+    /// 변경사항 창을 index 번째 버전에서 연다.
+    pub fn open_changelog(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changelog.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog = cx.new(|cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx));
+        cx.subscribe_in(&dialog, window, |this, _, _: &ChangelogEvent, window, cx| {
+            this.changelog = None;
+            // 설정에서 열었으면 Esc가 다시 설정을 닫게 한다.
+            if let Some(panel) = &this.settings {
+                panel.update(cx, |panel, cx| panel.focus(window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        self.changelog = Some(dialog);
+        cx.notify();
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -250,6 +282,8 @@ impl Root {
                 let spec = ToastSpec::text(text.clone());
                 self.toast.update(cx, |t, cx| t.show(spec, cx));
             }
+            // 업데이트한 뒤 처음 켰을 때 지금 버전의 변경사항을 보여 준다 (main.js L3232).
+            HostEvent::Startup(startup::Effect::OpenChangelog { index }) => self.open_changelog(*index, window, cx),
             // 나머지는 해당 화면이 생기면 받는다.
             _ => {}
         }
@@ -263,6 +297,6 @@ impl Render for Root {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home | account::View::Session => self.home.clone().into_any_element(),
         };
-        div().size_full().relative().child(screen).children(self.settings.clone()).children(self.guest_confirm.clone()).children(self.account_dialog.clone()).children(self.reset_confirm.clone()).child(self.toast.clone())
+        div().size_full().relative().child(screen).children(self.settings.clone()).children(self.changelog.clone()).children(self.guest_confirm.clone()).children(self.account_dialog.clone()).children(self.reset_confirm.clone()).child(self.toast.clone())
     }
 }
