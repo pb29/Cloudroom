@@ -2,6 +2,7 @@
 use crate::home::{Home, HomeEvent};
 use crate::host::{Host, HostEvent, Msg};
 use crate::prompt::{PromptCard, PromptEvent};
+use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
 use crate::theme::{Theme, ThemeId};
 use crate::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use crate::ui::toast::{Toast, ToastSpec};
@@ -25,6 +26,10 @@ pub struct Root {
     home: Entity<Home>,
     prompt: Entity<PromptCard>,
     toast: Entity<Toast>,
+    /// 열려 있는 설정 화면.
+    settings: Option<Entity<SettingsPanel>>,
+    /// 마지막으로 보던 설정 탭. 다시 열 때 그 탭에서 시작한다 (main.js의 settingsTab).
+    settings_tab: SettingsTab,
     /// 게스트로 쓸지 묻는 확인 창.
     guest_confirm: Option<Entity<Modal>>,
     rng: XorShift64,
@@ -41,9 +46,14 @@ impl Root {
         cx.observe_in(&host, window, |this, _, window, cx| this.sync(window, cx)).detach();
         cx.subscribe_in(&host, window, |this, _, event: &HostEvent, window, cx| this.on_host_event(event, window, cx)).detach();
         cx.subscribe_in(&prompt, window, |this, _, event: &PromptEvent, _, cx| this.on_prompt_event(event, cx)).detach();
-        // 홈의 동작은 구름 화면이 생길 때까지 리듀서로 보내지 않는다. 보이지 않는 구름에 갇히기 때문이다.
-        cx.subscribe(&home, |_, _, _: &HomeEvent, _| {}).detach();
-        let mut this = Self { host, theme, home, prompt, toast, guest_confirm: None, rng: XorShift64(now_ms() as u64) };
+        // 구름을 띄우고 찾는 동작은 구름 화면이 생길 때까지 리듀서로 보내지 않는다. 보이지 않는 구름에 갇히기 때문이다.
+        cx.subscribe_in(&home, window, |this, _, event: &HomeEvent, window, cx| {
+            if *event == HomeEvent::OpenSettings {
+                this.open_settings(window, cx);
+            }
+        })
+        .detach();
+        let mut this = Self { host, theme, home, prompt, toast, settings: None, settings_tab: SettingsTab::default(), guest_confirm: None, rng: XorShift64(now_ms() as u64) };
         this.sync(window, cx);
         this
     }
@@ -64,6 +74,9 @@ impl Root {
             self.theme = theme;
             self.prompt.update(cx, |p, cx| p.set_theme(theme, cx));
             self.toast.update(cx, |t, cx| t.set_theme(theme, cx));
+            if let Some(settings) = &self.settings {
+                settings.update(cx, |s, cx| s.set_theme(theme, cx));
+            }
             if let Some(modal) = &self.guest_confirm {
                 modal.update(cx, |m, cx| m.set_theme(theme, cx));
             }
@@ -71,6 +84,8 @@ impl Root {
         self.home.update(cx, |home, cx| home.set_look(theme, nickname, cx));
         if let Some(view) = view {
             self.prompt.update(cx, |p, cx| p.set_view(view, window, cx));
+            // 입력 단계로 넘어가면 설정은 닫힌다 (main.js L612).
+            self.close_settings(cx);
         }
         match (confirm, self.guest_confirm.is_some()) {
             (Some(confirm), false) => self.open_guest_confirm(confirm, window, cx),
@@ -78,6 +93,30 @@ impl Root {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// 설정 화면을 연다. 탭 내용은 아직 없어서 틀만 보인다.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let (theme, tab) = (self.theme, self.settings_tab);
+        let panel = cx.new(|cx| SettingsPanel::new(theme, tab, window, cx));
+        cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| match event {
+            SettingsEvent::Close => this.close_settings(cx),
+            // 변경사항 창이 생기면 연다.
+            SettingsEvent::OpenChangelog => {}
+        })
+        .detach();
+        self.settings = Some(panel);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.settings.take() {
+            self.settings_tab = panel.read(cx).tab();
+            cx.notify();
+        }
     }
 
     fn open_guest_confirm(&mut self, view: account::ModalView, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,6 +187,6 @@ impl Render for Root {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home | account::View::Session => self.home.clone().into_any_element(),
         };
-        div().size_full().relative().child(screen).children(self.guest_confirm.clone()).child(self.toast.clone())
+        div().size_full().relative().child(screen).children(self.settings.clone()).children(self.guest_confirm.clone()).child(self.toast.clone())
     }
 }

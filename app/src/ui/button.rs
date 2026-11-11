@@ -13,6 +13,19 @@ pub enum Unit {
     Fixed,
 }
 
+impl Unit {
+    /// 지금 창에서 디자인 단위 하나의 픽셀 수.
+    pub fn k(self, window: &Window) -> f32 {
+        match self {
+            Unit::Stage => {
+                let v = window.viewport_size();
+                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
+            }
+            Unit::Fixed => 1.0,
+        }
+    }
+}
+
 /// 버튼 규격. 길이는 모두 디자인 단위다.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonSpec {

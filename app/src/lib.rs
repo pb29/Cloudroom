@@ -5,6 +5,7 @@ pub mod host;
 pub mod notices;
 pub mod prompt;
 pub mod root;
+pub mod settings;
 pub mod shadow;
 pub mod sky;
 pub mod svgpath;

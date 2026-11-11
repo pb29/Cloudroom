@@ -1,0 +1,461 @@
+//! 세로 스크롤 영역. 기본 스크롤바는 숨기고, 잠깐 나타났다 사라지는 손잡이와 잘리는 쪽의 페이드를 그린다.
+//! style.css의 .settings-scrollbar / .emoji-scrollbar / .chat-scrollbar와 main.js bindFadingScrollbar를 옮겼다.
+//!
+//! GPUI에는 mask-image가 없어서 페이드는 내용 위에 바탕색 그라데이션을 덮어 흉내 낸다.
+//! 그래서 바탕이 단색인 곳에서만 원본과 같다.
+use crate::theme::{rgba, Theme};
+use crate::ui::anim::{Easing, Transition};
+use crate::ui::button::Unit;
+use crate::ui::modal::lerp_rgba;
+use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// 스크롤바 폭 (css L163).
+pub const BAR_W: f32 = 8.0;
+/// 손잡이 최소 높이 (css L166).
+pub const THUMB_MIN: f32 = 28.0;
+/// 손잡이 모서리 반지름 (css L166).
+const THUMB_RADIUS: f32 = 5.0;
+/// 가장자리 페이드 길이 (css L530).
+pub const FADE: f32 = 27.0;
+/// 나타날 때 150ms, 사라질 때 500ms (css L163-164).
+const MS_SHOW: u64 = 150;
+const MS_HIDE: u64 = 500;
+/// 손잡이 색 전환 .12s (css L166).
+const MS_HOT: u64 = 120;
+/// 멈춘 뒤 사라지기까지 (main.js L1723).
+const HIDE_DELAY: Duration = Duration::from_millis(2000);
+
+/// 손잡이 높이 (main.js L1715). 길이는 모두 px.
+pub fn thumb_height(bar_h: f32, view_h: f32, content_h: f32, min: f32) -> f32 {
+    (bar_h * view_h / content_h.max(1.0)).max(min)
+}
+
+/// 손잡이 위쪽 위치 (main.js L1718).
+pub fn thumb_top(travel: f32, top: f32, max: f32) -> f32 {
+    if max <= 0.0 { 0.0 } else { travel * top / max }
+}
+
+/// 트랙을 눌렀을 때의 스크롤 위치: 손잡이 가운데가 포인터로 온다 (main.js L1736).
+pub fn track_click_top(y: f32, bar_h: f32, thumb_h: f32, max: f32) -> f32 {
+    ((y - thumb_h / 2.0) / (bar_h - thumb_h).max(1.0)).clamp(0.0, 1.0) * max
+}
+
+/// 손잡이를 dy만큼 끌었을 때의 스크롤 위치 (main.js L1745).
+pub fn drag_top(start_top: f32, dy: f32, max: f32, travel: f32) -> f32 {
+    (start_top + dy * max / travel.max(1.0)).clamp(0.0, max.max(0.0))
+}
+
+/// 위·아래 페이드를 보일지 (main.js L1058-1059).
+pub fn fades(top: f32, max: f32) -> (bool, bool) {
+    (top > 1.0, top < max - 1.0)
+}
+
+/// 스크롤바 자리. 길이는 디자인 단위이고 스크롤 영역의 가장자리에서 잰다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollSpec {
+    /// 배율 방식.
+    pub unit: Unit,
+    /// 스크롤바 오른쪽 여백.
+    pub bar_right: f32,
+    /// 스크롤바 위쪽 여백.
+    pub bar_top: f32,
+    /// 스크롤바 아래쪽 여백.
+    pub bar_bottom: f32,
+}
+
+impl ScrollSpec {
+    /// 설정 화면: 내용 영역(296,137,566x504) 안에서 left 835, top 187, 높이 403 (css L161-163).
+    pub const SETTINGS: Self = Self { unit: Unit::Stage, bar_right: 19.0, bar_top: 50.0, bar_bottom: 51.0 };
+    /// 이모지 선택 창 (css L295).
+    pub const EMOJI: Self = Self { unit: Unit::Fixed, bar_right: 4.0, bar_top: 14.0, bar_bottom: 14.0 };
+    /// 채팅 입력 칸 (css L368).
+    pub const CHAT_INPUT: Self = Self { unit: Unit::Stage, bar_right: 4.0, bar_top: 8.0, bar_bottom: 8.0 };
+}
+
+/// 내용을 그리는 함수. 폭은 영역에 맞추고 높이는 내용이 정한다.
+pub type ContentFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// 스크롤 영역 엔티티. 놓인 자리를 가득 채운다.
+pub struct ScrollArea {
+    spec: ScrollSpec,
+    theme: Theme,
+    /// 페이드에 쓸 바탕색. None이면 페이드를 그리지 않는다.
+    fade: Option<Rgba>,
+    /// 스크롤바를 그릴지. 끄면 페이드만 남는다 (.scroll-area).
+    bar: bool,
+    content: ContentFn,
+    handle: ScrollHandle,
+    last_top: f32,
+    shown: Transition,
+    hot: Transition,
+    bar_hovered: bool,
+    /// 끌기 시작한 포인터 y와 그때의 스크롤 위치.
+    drag: Option<(f32, f32)>,
+    hide_at: Option<Instant>,
+    hide_loop: bool,
+    view: Rc<Cell<Bounds<Pixels>>>,
+    overflowing: Rc<Cell<bool>>,
+}
+
+impl ScrollArea {
+    /// 새 스크롤 영역.
+    pub fn new(spec: ScrollSpec, theme: Theme, content: ContentFn) -> Self {
+        Self {
+            spec,
+            theme,
+            fade: None,
+            bar: true,
+            content,
+            handle: ScrollHandle::new(),
+            last_top: 0.0,
+            shown: Transition::new(0.0, MS_SHOW, Easing::EASE),
+            hot: Transition::new(0.0, MS_HOT, Easing::EASE),
+            bar_hovered: false,
+            drag: None,
+            hide_at: None,
+            hide_loop: false,
+            view: Rc::new(Cell::new(Bounds::default())),
+            overflowing: Rc::new(Cell::new(false)),
+        }
+    }
+
+    /// 페이드 바탕색을 정해 돌려준다.
+    pub fn with_fade(mut self, color: Rgba) -> Self {
+        self.fade = Some(color);
+        self
+    }
+
+    /// 스크롤바 없이 페이드만 쓴다.
+    pub fn without_bar(mut self) -> Self {
+        self.bar = false;
+        self
+    }
+
+    /// 테마와 페이드 바탕색을 바꾼다.
+    pub fn set_theme(&mut self, theme: Theme, fade: Option<Rgba>, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.fade = fade;
+        cx.notify();
+    }
+
+    /// 내용 함수를 바꾼다.
+    pub fn set_content(&mut self, content: ContentFn, cx: &mut Context<Self>) {
+        self.content = content;
+        cx.notify();
+    }
+
+    /// 영역의 창 좌표 사각형. 한 프레임 늦다. 드롭다운이 위로 열지 정할 때 쓴다.
+    pub fn viewport(&self) -> Rc<Cell<Bounds<Pixels>>> {
+        self.view.clone()
+    }
+
+    /// 지금 스크롤 위치(px).
+    pub fn scroll_top(&self) -> f32 {
+        -f32::from(self.handle.offset().y)
+    }
+
+    /// 스크롤할 수 있는 최대 길이(px). 한 프레임 늦다.
+    pub fn max_scroll(&self) -> f32 {
+        f32::from(self.handle.max_offset().y).max(0.0)
+    }
+
+    /// 스크롤 위치를 정한다. 사용자가 굴린 것처럼 스크롤바가 나타난다.
+    pub fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>) {
+        self.handle.set_offset(point(px(0.0), px(-top.clamp(0.0, self.max_scroll()))));
+        cx.notify();
+    }
+
+    /// 맨 위로 되돌린다. 새 내용을 보여 줄 때 쓰며 스크롤바는 나타나지 않는다.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.handle.set_offset(point(px(0.0), px(0.0)));
+        self.last_top = 0.0;
+        self.hide_at = None;
+        self.shown.jump(0.0);
+        cx.notify();
+    }
+
+    /// 스크롤바를 강제로 보이거나 숨긴다 (갤러리 캡처용).
+    pub fn force_bar(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.hide_at = None;
+        self.shown.jump(if shown { 1.0 } else { 0.0 });
+        cx.notify();
+    }
+
+    fn set_shown(&mut self, shown: bool, now: Instant) {
+        let target = if shown { 1.0 } else { 0.0 };
+        if self.shown.target() == target {
+            return;
+        }
+        // 전환 시간이 방향마다 달라서 지금 값에서 새 전환을 만든다.
+        let mut t = Transition::new(self.shown.value(now), if shown { MS_SHOW } else { MS_HIDE }, Easing::EASE);
+        t.set(target, now);
+        self.shown = t;
+    }
+
+    /// 스크롤바를 보이고 2초 뒤에 숨기도록 건다.
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.set_shown(true, Instant::now());
+        self.arm_hide(cx);
+    }
+
+    /// 2초 뒤에 숨긴다. 그동안 다시 걸리면 그때부터 다시 센다.
+    fn arm_hide(&mut self, cx: &mut Context<Self>) {
+        self.hide_at = Some(Instant::now() + HIDE_DELAY);
+        if self.hide_loop {
+            return;
+        }
+        self.hide_loop = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let wait = this.update(cx, |t, cx| {
+                    let now = Instant::now();
+                    match t.hide_at {
+                        Some(at) if now < at => Some(at - now),
+                        Some(_) => {
+                            t.hide_at = None;
+                            // 포인터가 올라와 있거나 끄는 중이면 그대로 둔다.
+                            if !t.bar_hovered && t.drag.is_none() {
+                                t.set_shown(false, now);
+                                cx.notify();
+                            }
+                            t.hide_loop = false;
+                            None
+                        }
+                        None => {
+                            t.hide_loop = false;
+                            None
+                        }
+                    }
+                });
+                match wait {
+                    Ok(Some(wait)) => cx.background_executor().timer(wait).await,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_hot(&mut self) {
+        let hot = self.bar_hovered || self.drag.is_some();
+        self.hot.set(if hot { 1.0 } else { 0.0 }, Instant::now());
+    }
+
+    /// 스크롤바의 창 좌표 사각형.
+    fn bar_bounds(&self, k: f32) -> Bounds<Pixels> {
+        let v = self.view.get();
+        let s = self.spec;
+        Bounds {
+            origin: point(v.origin.x + v.size.width - px((s.bar_right + BAR_W) * k), v.origin.y + px(s.bar_top * k)),
+            size: size(px(BAR_W * k), (v.size.height - px((s.bar_top + s.bar_bottom) * k)).max(px(0.0))),
+        }
+    }
+
+    /// (스크롤바 높이, 손잡이 높이, 손잡이 위쪽) px.
+    fn thumb(&self, k: f32) -> (f32, f32, f32) {
+        let bar_h = f32::from(self.bar_bounds(k).size.height);
+        let view_h = f32::from(self.view.get().size.height);
+        let max = self.max_scroll();
+        let th = thumb_height(bar_h, view_h, view_h + max, THUMB_MIN * k).min(bar_h);
+        (bar_h, th, thumb_top(bar_h - th, self.scroll_top().clamp(0.0, max), max))
+    }
+
+    fn on_bar_down(&mut self, pos: Point<Pixels>, k: f32, cx: &mut Context<Self>) {
+        let max = self.max_scroll();
+        if max <= 0.0 {
+            return;
+        }
+        let (bar_h, th, tt) = self.thumb(k);
+        let y = f32::from(pos.y - self.bar_bounds(k).origin.y);
+        if y >= tt && y <= tt + th {
+            self.drag = Some((f32::from(pos.y), self.scroll_top()));
+            self.set_hot();
+        } else {
+            self.handle.set_offset(point(px(0.0), px(-track_click_top(y, bar_h, th, max))));
+        }
+        self.reveal(cx);
+        cx.notify();
+    }
+
+    fn on_drag_move(&mut self, pos: Point<Pixels>, k: f32, cx: &mut Context<Self>) {
+        let Some((y0, top0)) = self.drag else { return };
+        let (bar_h, th, _) = self.thumb(k);
+        let top = drag_top(top0, f32::from(pos.y) - y0, self.max_scroll(), bar_h - th);
+        self.handle.set_offset(point(px(0.0), px(-top)));
+        cx.notify();
+    }
+}
+
+impl Render for ScrollArea {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let k = self.spec.unit.k(window);
+        let now = Instant::now();
+        // 위치가 바뀌었으면 스크롤바를 보인다 (scroll 이벤트).
+        let top = self.scroll_top();
+        if (top - self.last_top).abs() > 0.01 {
+            self.last_top = top;
+            if self.bar {
+                self.reveal(cx);
+            }
+        }
+        let shown = self.shown.value(now);
+        let hot = self.hot.value(now);
+        if self.shown.running(now) || self.hot.running(now) {
+            window.request_animation_frame();
+        }
+        let pal = self.theme.pal;
+        let mut thumb_color = lerp_rgba(rgba(pal.hl_pale_2), rgba(pal.hl_soft), hot);
+        thumb_color.a *= shown;
+
+        let body = div().id("scroll-body").size_full().overflow_x_hidden().overflow_y_scroll().track_scroll(&self.handle).child((self.content)(window, cx));
+
+        // 페이드와 손잡이는 이번 프레임의 스크롤 범위로 그린다. 범위는 prepaint에서야 정해진다.
+        let (handle, view, overflowing) = (self.handle.clone(), self.view.clone(), self.overflowing.clone());
+        let (spec, fade, bar, dragging) = (self.spec, self.fade, self.bar, self.drag.is_some());
+        let entity = cx.entity();
+        let for_prepaint = entity.clone();
+        let overlay = canvas(
+            move |b, window, _| {
+                view.set(b);
+                // 넘침 여부가 바뀌면 커서 모양을 맞추려고 한 번 더 그린다.
+                let over = handle.max_offset().y > px(0.0);
+                if overflowing.replace(over) != over {
+                    window.on_next_frame(move |_, cx| for_prepaint.update(cx, |_, cx| cx.notify()));
+                }
+                handle
+            },
+            move |b, handle, window, _| {
+                let max = f32::from(handle.max_offset().y).max(0.0);
+                let top = (-f32::from(handle.offset().y)).clamp(0.0, max);
+                if let Some(c) = fade {
+                    let clear = Rgba { a: 0.0, ..c };
+                    let (above, below) = fades(top, max);
+                    let h = px(FADE * k).min(b.size.height / 2.0);
+                    if above {
+                        let r = Bounds { origin: b.origin, size: size(b.size.width, h) };
+                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(c, 0.0), linear_color_stop(clear, 1.0))));
+                    }
+                    if below {
+                        let r = Bounds { origin: point(b.origin.x, b.origin.y + b.size.height - h), size: size(b.size.width, h) };
+                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(clear, 0.0), linear_color_stop(c, 1.0))));
+                    }
+                }
+                if bar && max > 0.0 && thumb_color.a > 0.001 {
+                    let bar_h = f32::from(b.size.height) - (spec.bar_top + spec.bar_bottom) * k;
+                    let view_h = f32::from(b.size.height);
+                    let th = thumb_height(bar_h, view_h, view_h + max, THUMB_MIN * k).min(bar_h);
+                    let r = Bounds {
+                        origin: point(b.origin.x + b.size.width - px((spec.bar_right + BAR_W) * k), b.origin.y + px(spec.bar_top * k + thumb_top(bar_h - th, top, max))),
+                        size: size(px(BAR_W * k), px(th)),
+                    };
+                    window.paint_quad(fill(r, thumb_color).corner_radii(px(THUMB_RADIUS * k)));
+                }
+                // 끄는 동안에는 포인터가 스크롤바를 벗어나도 창 단위로 따라간다.
+                if dragging {
+                    let e = entity.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, _, _, cx| e.update(cx, |this, cx| this.on_drag_move(ev.position, k, cx)));
+                    let e = entity.clone();
+                    window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
+                        if ev.button != MouseButton::Left {
+                            return;
+                        }
+                        e.update(cx, |this, cx| {
+                            if this.drag.take().is_some() {
+                                this.set_hot();
+                                this.arm_hide(cx);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let mut root = div().relative().size_full().child(body).child(overlay);
+        if self.bar {
+            let s = self.spec;
+            let mut hit = div()
+                .id("scrollbar")
+                .absolute()
+                .right(px(s.bar_right * k))
+                .top(px(s.bar_top * k))
+                .bottom(px(s.bar_bottom * k))
+                .w(px(BAR_W * k))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.bar_hovered = *hovered;
+                    this.set_hot();
+                    if !this.overflowing.get() {
+                        return;
+                    }
+                    if *hovered {
+                        // 올라와 있는 동안에는 숨기지 않는다.
+                        this.hide_at = None;
+                        this.set_shown(true, Instant::now());
+                    } else {
+                        this.arm_hide(cx);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.on_bar_down(ev.position, k, cx)));
+            if self.overflowing.get() {
+                hit = hit.cursor_pointer();
+            }
+            root = root.child(hit);
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drag_top, fades, thumb_height, thumb_top, track_click_top};
+
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-3, "{a} != {b}");
+    }
+
+    #[core::prelude::v1::test]
+    fn thumb_height_is_proportional_with_a_floor() {
+        // 설정 화면: 스크롤바 403, 보이는 높이 504, 내용 1008이면 절반.
+        near(thumb_height(403.0, 504.0, 1008.0, 28.0), 201.5);
+        near(thumb_height(403.0, 504.0, 50_000.0, 28.0), 28.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn thumb_top_spans_the_travel() {
+        near(thumb_top(200.0, 0.0, 500.0), 0.0);
+        near(thumb_top(200.0, 250.0, 500.0), 100.0);
+        near(thumb_top(200.0, 500.0, 500.0), 200.0);
+        near(thumb_top(200.0, 0.0, 0.0), 0.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn track_click_centres_the_thumb() {
+        near(track_click_top(0.0, 400.0, 100.0, 600.0), 0.0);
+        near(track_click_top(200.0, 400.0, 100.0, 600.0), 300.0);
+        near(track_click_top(400.0, 400.0, 100.0, 600.0), 600.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn drag_maps_thumb_travel_to_scroll_range() {
+        near(drag_top(0.0, 150.0, 600.0, 300.0), 300.0);
+        near(drag_top(500.0, 150.0, 600.0, 300.0), 600.0);
+        near(drag_top(100.0, -900.0, 600.0, 300.0), 0.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn fades_follow_scroll_position() {
+        assert_eq!(fades(0.0, 0.0), (false, false));
+        assert_eq!(fades(0.0, 300.0), (false, true));
+        assert_eq!(fades(150.0, 300.0), (true, true));
+        assert_eq!(fades(300.0, 300.0), (true, false));
+        assert_eq!(fades(1.0, 300.0), (false, true));
+    }
+}
