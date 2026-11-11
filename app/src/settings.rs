@@ -47,6 +47,8 @@ pub struct Model {
     pub notifications: Choices,
     /// macOS인지. 몇몇 줄의 이름과 유무가 달라진다.
     pub is_mac: bool,
+    /// 개발 빌드의 해시와 빌드 시각(초). 정식 빌드에서는 없다.
+    pub build: Option<(SharedString, Option<u64>)>,
 }
 
 impl Model {
@@ -61,6 +63,7 @@ impl Model {
             mouse_packs: host.catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
             notifications: host.catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
             is_mac: cfg!(target_os = "macos"),
+            build: cloudroom_core::app_build().map(|b| (b.hash.into(), b.built_at)),
         }
     }
 
@@ -156,6 +159,10 @@ pub enum SettingsEvent {
 /// 버전 글자 크기와 줄 높이 (css L227, line-height normal).
 const VERSION_FONT: f32 = 14.0;
 const VERSION_LINE: f32 = 17.0;
+/// 개발 빌드 해시 줄의 글자 크기, 줄 높이, 버전 글자보다 위로 올라간 거리 (css L231: top 604, 버전은 624).
+const BUILD_FONT: f32 = 13.0;
+const BUILD_LINE: f32 = 16.0;
+const BUILD_ABOVE: f32 = 20.0;
 /// 탭 호버 배율과 시간 (css L506-507).
 const TAB_HOVER: f32 = 1.04;
 const TAB_MS: u64 = 140;
@@ -267,6 +274,11 @@ pub struct SettingsPanel {
     focus: FocusHandle,
     version_tip: TipState,
     version_hovered: bool,
+    /// 개발 빌드의 해시 줄: 해시와 빌드 시각, 말풍선과 그 문구.
+    build: Option<(SharedString, Option<u64>)>,
+    build_tip: TipState,
+    build_tip_text: SharedString,
+    build_hovered: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -276,6 +288,7 @@ impl SettingsPanel {
     pub fn new(model: Model, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = model.theme;
         let emoji = model.settings.emoji.clone();
+        let build = model.build.clone();
         let look = Rc::new(Cell::new(Look { theme, tab }));
         let bodies: Rc<RefCell<[Option<AnyView>; 5]>> = Rc::default();
         let me = cx.weak_entity();
@@ -358,7 +371,7 @@ impl SettingsPanel {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { look, contents, tabs, close, scroll, picker: None, emoji, focus, version_tip: TipState::hover(), version_hovered: false }
+        Self { look, contents, tabs, close, scroll, picker: None, emoji, focus, version_tip: TipState::hover(), version_hovered: false, build, build_tip: TipState::hover(), build_tip_text: SharedString::default(), build_hovered: false }
     }
 
     /// 키보드 포커스를 다시 가져온다. 위에 떴던 확인 창이 닫힌 뒤에 Esc가 다시 듣게 한다.
@@ -431,6 +444,7 @@ impl SettingsPanel {
             }
         }
         self.emoji = model.settings.emoji.clone();
+        self.build = model.build.clone();
         if let Some(picker) = &self.picker {
             picker.update(cx, |p, cx| p.set_look(theme, model.settings.emoji.clone(), cx));
         }
@@ -450,7 +464,8 @@ impl Render for SettingsPanel {
         let st = Stage::fit(window.viewport_size());
         let now = Instant::now();
         self.version_tip.tick(now);
-        if self.version_tip.running(now) {
+        self.build_tip.tick(now);
+        if self.version_tip.running(now) || self.build_tip.running(now) {
             window.request_animation_frame();
         }
         let fill = rgba(t.pal.settings_cloud_fill);
@@ -493,6 +508,36 @@ impl Render for SettingsPanel {
             .child(env!("CARGO_PKG_VERSION"))
             .child(version_tip);
 
+        // 개발 빌드에서는 버전 위에 해시를 적는다. 커서를 올리면 언제 빌드했는지 보인다 (css L231-236).
+        let build = self.build.clone().map(|(hash, _)| {
+            let style = TipStyle::hl(&t).place(Side::Above, Align::End, 6.0).font(15.0).pre();
+            let bubble = (!self.build_tip_text.is_empty()).then(|| tip(&self.build_tip, &style, self.build_tip_text.clone(), (v_w * st.k, BUILD_LINE * st.k), st.k, now));
+            div()
+                .id("build-hash")
+                .absolute()
+                .left(st.x(v_left))
+                .top(st.y(v_top - BUILD_ABOVE))
+                .w(st.s(v_w))
+                .h(st.s(BUILD_LINE))
+                .flex()
+                .justify_end()
+                .items_center()
+                .font_family(FONT)
+                .text_size(st.s(BUILD_FONT))
+                .line_height(st.s(BUILD_LINE))
+                .text_color(if self.build_hovered { t.hl_text } else { rgba(t.pal.muted_note) })
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.build_hovered = *hovered;
+                    if *hovered {
+                        this.build_tip_text = crate::overlay::build_tip(this.build.as_ref().and_then(|b| b.1)).into();
+                    }
+                    this.build_tip.set_visible(*hovered, Instant::now());
+                    cx.notify();
+                }))
+                .child(hash)
+                .children(bubble)
+        });
+
         let mut root = div()
             .id("settings")
             .absolute()
@@ -528,6 +573,7 @@ impl Render for SettingsPanel {
         let tab_gap = tops[1] - tops[0] - layout::SETTINGS_TABS_BOX.2;
         root = root.child(div().absolute().left(st.x(tabs_left)).top(st.y(tops[0])).flex().flex_col().gap(st.s(tab_gap)).children(self.tabs.iter().cloned()));
         root.child(div().absolute().left(st.x(content.x)).top(st.y(content.y)).w(st.s(content.w)).h(st.s(content.h)).child(self.scroll.clone()))
+            .children(build)
             .child(version)
             // 고르는 창은 구름을 덮고, 닫기 물방울은 그 위에 남는다.
             .children(self.picker.clone())

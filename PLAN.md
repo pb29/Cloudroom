@@ -1,6 +1,6 @@
 # Cloudroom → GPUI migration: plan and status
 
-Last updated: 2026-11-11. Branch `gpui-migration`, based on `origin/dev` `c7a5d21`.
+Last updated: 2026-11-12. Branch `dev` (the local `gpui-migration` branch stops at `55bfaf3`), based on `origin/dev` `c7a5d21`.
 
 This file tracks what is done, what is left, and what was found along the way. It merges three sources:
 
@@ -25,9 +25,9 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 | Crate | Role | Tests |
 | --- | --- | --- |
-| `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 311 |
+| `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
 | `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 50 |
-| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel. | 88 |
+| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge. | 90 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
@@ -169,7 +169,7 @@ In dependency order. Each screen subscribes to `Host` and handles the `HostEvent
     - Checked end to end with `app/examples/e2e_settings.rs` in a scratch `HOME` (7 checks pass: edit saves, drag does not save, theme switches live, logging rows appear, reset restores preferences and keeps the account).
     - Not hand-checked: every mouse interaction (switches, sliders, the balance drag, dropdowns inside the scroll area, preview click and sound, buttons), and the logout, change-nickname and change-handle flows against a server. See O-30 to O-33.
   - [x] Version click opens the changelog dialog at the newest release (2026-11-11).
-  - [ ] The dev-build rows (`.devtools-btn`, `.build-hash`) are not drawn.
+  - [x] Dev-build hash row above the version, with the build-time tip (2026-11-12). `settings::Model::build` carries the hash and build time. The "개발자 도구" button is left out on purpose: it opened the webview's devtools, which do not exist here. Compared by eye with `settings_dev_build`.
   - [~] Emoji picker (2026-11-11): `app/src/emoji_picker.rs`, `EmojiPicker`. A 400×306 card with an 8-column grid in a `ScrollArea`, the current emoji highlighted. It takes a `Unit`, so the session profile can reuse it at fixed px later.
     - `SettingsPanel` owns it: the account tab's `TabEvent::PickEmoji` opens it and is no longer forwarded. A choice goes out as an ordinary `TabEvent::Edit` that sets `settings.emoji`, so `Root` and the gallery needed no new code. Escape closes only the picker; a press outside the card closes it; the close droplet stays above it and still closes settings.
     - The list comes from `emoji::picker_ids()` (the `emoji_profile` folder, then `emoji_profile_custom`, each sorted), read from disk on each open.
@@ -209,13 +209,18 @@ In dependency order. Each screen subscribes to `Host` and handles the `HostEvent
   - [x] Leave, public notice, chat notice and pin tip dialogs (2026-11-11, with the session screen).
   - [~] Return dialog (`ViewEffect::ReturnDialog`): a modal with "돌아가기" and "무작위 참가" that closes on a backdrop press. Built 2026-11-11, not exercised: it needs a remembered public seat.
   - [~] Offline popup (2026-11-11): a button-less modal shown while `session.is_offline()`, hidden while settings is open, with a settings droplet drawn above it. Seen in `e2e_session` after killing the server; the reconnect itself (server coming back) is not exercised.
-  - [ ] Update popup, dev-build badge.
+  - [x] Update popup and dev-build badge (2026-11-12): `app/src/overlay.rs`, `UpdatePopup` and `DevBadge`, both fixed px at the top left.
+    - `UpdatePopup` is a pure view of `startup.update_popup()` and reports `UpdateEvent::Start`. `Root` turns that into `startup::Input::StartUpdate` with the room code while joined, and re-syncs on `RefreshUpdatePopup`. It is drawn above settings and below every modal.
+    - `DevBadge` appears when `startup.build_hash()` is not empty (every debug build). Its tip text is built at the moment the cursor enters, as before.
+    - `cargo run -p cloudroom-app --example gallery_overlay [out-dir]` captures the four popup states and the badge tip × 3 themes. Compared by eye with `home_update_*` and `home_dev_build_badge_tip`: positions match within 1–2 px; the popup is about 4 px narrower with the system font.
+    - `e2e_settings` has two more checks (9 in all, all pass): an injected `update-info` shows the popup, and a press removes it with the "이미 최신 버전이에요." toast (a dev build answers "no update" without asking the server).
+    - Not exercised: a real download and install (progress text, the failure state against a server, restart). Not hand-checked: hover on the button and the badge. See O-40.
   - [~] Changelog dialog (2026-11-11): `app/src/changelog.rs`, `ChangelogDialog`. One release at a time in a 520×480 card: heading (tagline, date, version), sections with bullet items, the close X, top and bottom fades, and the two overscroll hints. Paging is driven by `logic::changelog::ChangelogPager` from wheel events anywhere in the window; the 1.8 s idle reset is a timer in the view.
     - `Root` opens it from the settings version click (newest release) and from `startup::Effect::OpenChangelog` (the running version; see 1.1, which means this never fires today). It closes on the X, Escape or a press outside the card, and hands the keyboard back to settings.
     - Compared by eye with `changelog_dialog` in all three themes; `gallery_settings` also captures a long release scrolled to the bottom with the "older" hint and a release with a tagline with the "newer" hint.
     - Not hand-checked: real wheel and trackpad paging (counts, hint timing, the switch landing at the top or bottom), the close button, Escape. See O-34.
 
-Effects still forwarded and waiting for a screen: input-access prompt, update popup, dev badge, chat icon generation, notices anchored on Home's buttons.
+Effects still forwarded and waiting for a screen: input-access prompt, chat icon generation, notices anchored on Home's buttons.
 
 ## Phase 3: platform shell
 
@@ -309,6 +314,12 @@ Effects still forwarded and waiting for a screen: input-access prompt, update po
   - After a dialog closes, the keyboard goes to the session screen, not back to the chat input (`refocusChat`).
   - Chat notifications have no emoji icon until the avatar rasteriser exists (3.16), and the taskbar flash cannot be switched off (O-4).
   - The time texts ("어제 …") are rebuilt when something re-renders after midnight, not at midnight.
+
+- **O-40. Overlay differences from the old client.**
+  - In darkcloud the old badge tip was a white bubble with pale text that could hardly be read (`.dev-badge .tip` hard-codes `#fff` under a themed text colour). Ours uses the surface colour, so it is readable. Deliberate.
+  - The badge and the update popup overlap at the top left, as before. A dev build never checks for updates by itself, so both only show together when the backend sends `update-info`.
+  - The update button's background fade follows the hover scale (O-16).
+  - No "개발자 도구" row in settings.
 
 ### Likely bugs in the original behaviour (ported as-is, marked `FLAG` in `logic/src/`)
 

@@ -739,8 +739,8 @@ pub fn app_version() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct BuildInfo {
     pub hash: String,
-    commit_time: Option<u64>,
-    built_at: Option<u64>,
+    pub commit_time: Option<u64>,
+    pub built_at: Option<u64>,
 }
 
 // 개발 빌드(npm run build:dev)에서만 있는 git 해시, 커밋 시각, 빌드 시각(초). 정식 빌드에서는 None이다.

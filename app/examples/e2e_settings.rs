@@ -2,7 +2,8 @@
 //! 반드시 HOME을 빈 폴더로 두고, 그 안의 settings.json이 로컬 주소(http://localhost:포트)를 가리키게 한 뒤 실행한다.
 //! 실행: HOME=<빈 폴더> cargo run -p cloudroom-app --example e2e_settings <저장폴더>
 use cloudroom_app::settings::{SettingsTab, TabEvent};
-use cloudroom_app::{assets, host::Host, root::Root};
+use cloudroom_app::{assets, host::{Host, Msg}, root::Root};
+use cloudroom_logic::startup;
 use gpui_kit::*;
 use std::{path::PathBuf, time::Duration};
 
@@ -91,6 +92,19 @@ fn main() {
             check("초기화가 설정 창의 값을 되돌림", (s.volume, s.theme.as_str(), s.log_enabled) == (30, "cloudroom", false));
             check("초기화가 계정은 그대로 둠", s.nickname == live(cx).nickname && !s.nickname.is_empty());
             shot(cx, "5_after_reset");
+
+            // 업데이트 팝업: 백엔드가 새 버전을 알린 것처럼 넣고, 버튼을 누른다.
+            // 개발 빌드는 서버에 묻지 않고 "새 버전 없음"을 돌려주므로, 누르면 팝업이 사라지고 최신이라는 알림이 뜬다.
+            let popup = cx.update(|cx| root.read(cx).update_popup().clone());
+            let info = serde_json::from_value(serde_json::json!({ "version": "9.9.9", "sha256": "aa", "url": "http://localhost/none" })).ok();
+            let _ = cx.update(|cx| host.update(cx, |h, cx| h.send(Msg::Startup(startup::Input::UpdateInfo(info)), cx)));
+            wait(300).await;
+            check("새 버전 팝업이 뜸", cx.update(|cx| popup.read(cx).view().is_some_and(|v| v.button == Some("업데이트"))));
+            shot(cx, "6_update_popup");
+            let _ = cx.update(|cx| popup.update(cx, |p, cx| p.press(cx)));
+            wait(800).await;
+            check("최신 버전이면 팝업이 사라짐", cx.update(|cx| popup.read(cx).view().is_none()));
+            shot(cx, "7_update_latest");
             cx.update(|cx| cx.quit());
         })
         .detach();

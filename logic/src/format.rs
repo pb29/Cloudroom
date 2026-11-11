@@ -179,6 +179,31 @@ pub fn login_lock_hint(remaining_ms: i64) -> String {
     format!("비밀번호를 너무 많이 틀렸습니다. {label} 뒤 다시 시도해주세요.")
 }
 
+/// 지난 시간 문구 (formatElapsed, main.js L1537). 0인 시간은 빼고, 분은 시간이 있으면 0이어도 적는다.
+pub fn format_elapsed(seconds: i64) -> String {
+    let total = seconds.max(0);
+    let (hours, minutes, rest) = (total / 3600, total % 3600 / 60, total % 60);
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}시간"));
+    }
+    if hours > 0 || minutes > 0 {
+        parts.push(format!("{minutes}분"));
+    }
+    parts.push(format!("{rest}초"));
+    parts.join(" ")
+}
+
+/// 날짜와 시각 문구 `YYYY.MM.DD HH:MM:SS` (formatDateTime, main.js L1532). 초는 따로 받는다.
+pub fn format_date_time(dt: &LocalDateTime, second: u32) -> String {
+    format!("{}.{:02}.{:02} {:02}:{:02}:{:02}", dt.year, dt.month, dt.day, dt.hour, dt.minute, second)
+}
+
+/// 개발 빌드 해시에 커서를 올렸을 때의 두 줄 (bindBuildTip, main.js L1549): 얼마 전에 빌드했는지와 빌드한 시각.
+pub fn build_tip_text(elapsed_seconds: i64, built: &LocalDateTime, second: u32) -> String {
+    format!("{} 전 빌드\n{}", format_elapsed(elapsed_seconds), format_date_time(built, second))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,5 +347,20 @@ mod tests {
         assert_eq!(login_lock_hint(3_599_000), format!("{p} 60분 뒤 다시 시도해주세요."));
         assert_eq!(login_lock_hint(3_600_000), format!("{p} 1시간 뒤 다시 시도해주세요."));
         assert_eq!(login_lock_hint(7_200_000), format!("{p} 1시간 뒤 다시 시도해주세요."));
+    }
+
+    #[test]
+    fn elapsed_drops_leading_zero_units() {
+        assert_eq!(format_elapsed(-5), "0초");
+        assert_eq!(format_elapsed(59), "59초");
+        assert_eq!(format_elapsed(60), "1분 0초");
+        assert_eq!(format_elapsed(3600), "1시간 0분 0초");
+        assert_eq!(format_elapsed(3725), "1시간 2분 5초");
+    }
+
+    #[test]
+    fn build_tip_has_two_lines() {
+        assert_eq!(format_date_time(&dt(2026, 3, 7, 9, 5), 4), "2026.03.07 09:05:04");
+        assert_eq!(build_tip_text(125, &dt(2026, 11, 11, 23, 30), 0), "2분 5초 전 빌드\n2026.11.11 23:30:00");
     }
 }

@@ -4,6 +4,7 @@ use crate::changelog::{ChangelogDialog, ChangelogEvent};
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::home::{Home, HomeEvent};
 use crate::host::{ChatSend, Host, HostEvent, Msg};
+use crate::overlay::{DevBadge, UpdateEvent, UpdatePopup};
 use crate::prompt::{PromptCard, PromptEvent};
 use crate::session::chat::ChatEvent;
 use crate::session::profile::{self, ProfileDialog, ProfileEvent};
@@ -43,6 +44,10 @@ pub struct Root {
     /// 구름 화면. 구름 밖에서도 만들어 두고 구름 상태만 따라가게 한다.
     session: Entity<SessionScreen>,
     toast: Entity<Toast>,
+    /// 왼쪽 위의 업데이트 팝업. 내용이 없으면 아무것도 그리지 않는다.
+    update_popup: Entity<UpdatePopup>,
+    /// 개발 빌드 표시. 개발 빌드에서만 있다.
+    dev_badge: Option<Entity<DevBadge>>,
     /// 열려 있는 설정 화면.
     settings: Option<Entity<SettingsPanel>>,
     /// 마지막으로 보던 설정 탭. 다시 열 때 그 탭에서 시작한다 (main.js의 settingsTab).
@@ -86,6 +91,8 @@ impl Root {
         let home = cx.new(|cx| Home::new(theme, nickname, window, cx));
         let prompt = cx.new(|cx| PromptCard::new(theme, window, cx));
         let toast = cx.new(|_| Toast::new(theme));
+        let update_popup = cx.new(|_| UpdatePopup::new(theme));
+        cx.subscribe(&update_popup, |this, _, _: &UpdateEvent, cx| this.start_update(cx)).detach();
         let model = host.update(cx, |host, _| cloud_screen::Model::from_host(host, theme, now_ms()));
         let session = cx.new(|cx| SessionScreen::new(model, window, cx));
         let look = Rc::new(Cell::new(theme));
@@ -117,7 +124,7 @@ impl Root {
         })
         .detach();
         let mut this = Self {
-            host, theme, home, prompt, session, toast, settings: None, settings_tab: SettingsTab::default(), changelog: None, guest_confirm: None, account_dialog: None, reset_confirm: None,
+            host, theme, home, prompt, session, toast, update_popup, dev_badge: None, settings: None, settings_tab: SettingsTab::default(), changelog: None, guest_confirm: None, account_dialog: None, reset_confirm: None,
             leave_confirm: None, notice: None, pin_tip: None, return_dialog: None, offline: None, offline_droplet, profile: None, profile_picker: None, in_session: false, waiting_notice: None, look,
             rng: XorShift64(now_ms() as u64),
         };
@@ -156,6 +163,9 @@ impl Root {
             self.theme = theme;
             self.prompt.update(cx, |p, cx| p.set_theme(theme, cx));
             self.toast.update(cx, |t, cx| t.set_theme(theme, cx));
+            if let Some(badge) = &self.dev_badge {
+                badge.update(cx, |b, cx| b.set_theme(theme, cx));
+            }
             if let Some(changelog) = &self.changelog {
                 changelog.update(cx, |c, cx| c.set_theme(theme, cx));
             }
@@ -167,6 +177,7 @@ impl Root {
             self.offline_droplet.update(cx, |_, cx| cx.notify());
         }
         self.sync_session(theme, now, window, cx);
+        self.sync_overlays(window, cx);
         // 설정 창은 테마뿐 아니라 설정 값도 따라간다.
         if let Some(settings) = &self.settings {
             let model = Model::from_host(self.host.read(cx), theme);
@@ -252,6 +263,34 @@ impl Root {
             (false, true) => self.offline = None,
             _ => {}
         }
+    }
+
+    /// 업데이트 팝업과 개발 빌드 표시를 시작 흐름의 상태에 맞춘다 (refreshUpdatePopup, mountDevBadge).
+    fn sync_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (view, hash) = {
+            let startup = &self.host.read(cx).startup;
+            (startup.update_popup(), startup.build_hash().to_owned())
+        };
+        let theme = self.theme;
+        self.update_popup.update(cx, |p, cx| p.set(theme, view, window, cx));
+        if self.dev_badge.is_none() && !hash.is_empty() {
+            let built_at = cloudroom_core::app_build().and_then(|b| b.built_at);
+            self.dev_badge = Some(cx.new(|_| DevBadge::new(theme, &hash, built_at)));
+        }
+    }
+
+    /// 업데이트를 받기 시작한다. 구름 안이면 다시 켠 뒤 돌아오도록 코드를 함께 넘긴다 (startUpdate, main.js L2941).
+    fn start_update(&mut self, cx: &mut Context<Self>) {
+        let room_code = {
+            let session = &self.host.read(cx).session;
+            (session.is_joined() && !session.room_code().is_empty()).then(|| session.room_code().to_owned())
+        };
+        self.send(Msg::Startup(startup::Input::StartUpdate { room_code }), cx);
+    }
+
+    /// 업데이트 팝업. 예제에서 다뤄 볼 때 쓴다.
+    pub fn update_popup(&self) -> &Entity<UpdatePopup> {
+        &self.update_popup
     }
 
     /// 내 프로필에서 이모지 고르는 창을 연다. 고르면 설정에 저장하고 닫는다 (main.js L1524, L1756).
@@ -611,6 +650,11 @@ impl Root {
                 }
                 _ => {}
             },
+            // 팝업의 글자와 버튼이 바뀌었다. 개발 빌드 표시도 여기서 처음 붙는다.
+            HostEvent::Startup(startup::Effect::RefreshUpdatePopup | startup::Effect::MountDevBadge { .. }) => {
+                self.sync_overlays(window, cx);
+                cx.notify();
+            }
             // 업데이트한 뒤 처음 켰을 때 지금 버전의 변경사항을 보여 준다 (main.js L3232).
             HostEvent::Startup(startup::Effect::OpenChangelog { index }) => self.open_changelog(*index, window, cx),
             // 나머지는 해당 화면이 생기면 받는다.
@@ -640,6 +684,8 @@ impl Render for Root {
             }))
             .child(screen)
             .children(self.settings.clone())
+            // 업데이트 팝업은 설정 위, 확인 창 아래에 있다 (css z-index 35).
+            .child(self.update_popup.clone())
             .children(self.changelog.clone())
             .children(offline)
             .children(offline_droplet)
@@ -652,6 +698,8 @@ impl Render for Root {
             .children(self.return_dialog.clone())
             .children(self.profile.clone())
             .children(self.profile_picker.clone())
+            // 개발 빌드 표시는 모든 것 위에 있다 (css z-index 1000).
+            .children(self.dev_badge.clone())
             .child(self.toast.clone())
     }
 }

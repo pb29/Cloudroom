@@ -98,6 +98,7 @@ fn demo_model() -> Model {
         mouse_packs: catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
         notifications: catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
         is_mac: cfg!(target_os = "macos"),
+        build: Some(("abc1234".into(), Some(1_794_400_000))),
     }
 }
 
