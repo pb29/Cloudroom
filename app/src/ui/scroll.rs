@@ -6,7 +6,7 @@
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::Unit;
-use crate::ui::modal::lerp_rgba;
+use crate::ui::style::lerp_rgba;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;

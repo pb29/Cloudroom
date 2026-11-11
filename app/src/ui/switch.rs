@@ -2,6 +2,7 @@
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::Unit;
+use crate::ui::style::lerp_rgba as lerp;
 use gpui_kit::*;
 use std::time::Instant;
 
@@ -65,10 +66,6 @@ pub fn pin_width(t: f32) -> f32 {
 /// 켜짐 진행도(0..1)에서 표시 막대 가운데 x (손잡이 가운데). css L151-152: 13.5 → 37.5.
 pub fn pin_center_x(t: f32, knob: f32) -> f32 {
     knob_x(t) + knob / 2.0
-}
-
-fn lerp(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
 /// 스위치가 알리는 일.
@@ -174,13 +171,7 @@ impl Render for Switch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.variant.metrics();
         let pal = self.theme.pal;
-        let k = match self.unit {
-            Unit::Stage => {
-                let v = window.viewport_size();
-                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
-            }
-            Unit::Fixed => 1.0,
-        };
+        let k = self.unit.k(window);
         let now = Instant::now();
         let t = self.on.value(now);
         let pin = self.pin.value(now);

@@ -1,0 +1,45 @@
+//! 부품과 화면이 함께 쓰는 꾸밈 도우미: 색 섞기, 호버 진행도, 글자 너비.
+use crate::home::FONT;
+use gpui_kit::*;
+
+/// 두 색을 t(0..1)만큼 섞는다.
+pub fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+/// 호버 배율(1..hover_scale)을 색 전환 진행도(0..1)로 바꾼다.
+/// CSS의 색 전환(.15s)이 배율 전환(.14s)과 거의 같아서 배율을 따라가게 한다. 커지지 않는 버튼은 0이다.
+pub fn hover_progress(scale: f32, hover_scale: f32) -> f32 {
+    if hover_scale <= 1.0 { 0.0 } else { ((scale - 1.0) / (hover_scale - 1.0)).clamp(0.0, 1.0) }
+}
+
+/// 한 줄 글자의 너비를 잰다. 크기는 px.
+pub fn measure(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let run = TextRun { len: text.len(), font: Font { family: FONT.into(), weight, ..Font::default() }, color: black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hover_progress, lerp_rgba};
+    use gpui_kit::Rgba;
+
+    #[core::prelude::v1::test]
+    fn hover_progress_follows_scale() {
+        assert_eq!(hover_progress(1.0, 1.04), 0.0);
+        assert!((hover_progress(1.02, 1.04) - 0.5).abs() < 1e-4);
+        assert_eq!(hover_progress(1.5, 1.03), 1.0);
+        // 커지지 않는 버튼.
+        assert_eq!(hover_progress(1.0, 1.0), 0.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn lerp_mixes_channels() {
+        let c = lerp_rgba(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, Rgba { r: 1.0, g: 0.5, b: 1.0, a: 1.0 }, 0.5);
+        assert_eq!((c.r, c.g, c.b, c.a), (0.5, 0.25, 0.5, 0.5));
+    }
+}

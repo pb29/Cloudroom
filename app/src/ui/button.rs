@@ -175,13 +175,7 @@ impl Button {
 impl Render for Button {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let spec = self.spec;
-        let k = match spec.unit {
-            Unit::Stage => {
-                let v = window.viewport_size();
-                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
-            }
-            Unit::Fixed => 1.0,
-        };
+        let k = spec.unit.k(window);
         let now = Instant::now();
         let s = self.scale.value(now);
         if self.scale.running(now) {

@@ -5,7 +5,7 @@ use crate::home::{self, Stage, FONT};
 use crate::svgpath::{self, Seg};
 use crate::theme::{rgba, Theme};
 use crate::ui::button::{Button, ButtonSpec, Face, Unit};
-use crate::ui::modal::{hover_progress, lerp_rgba};
+use crate::ui::style::{hover_progress, lerp_rgba};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::sky;
@@ -382,9 +382,10 @@ impl Render for SettingsPanel {
                 }
             }))
             .child(cloud);
-        for (tab, top) in self.tabs.iter().zip(layout::SETTINGS_TAB_TOPS) {
-            root = root.child(div().absolute().left(st.x(tabs_left)).top(st.y(top)).child(tab.clone()));
-        }
+        // 탭은 첫 탭 자리에서 아래로 쌓는다. 간격은 원본의 top 차이(46)에서 버튼 높이를 뺀 값이다.
+        let tops = layout::SETTINGS_TAB_TOPS;
+        let tab_gap = tops[1] - tops[0] - layout::SETTINGS_TABS_BOX.2;
+        root = root.child(div().absolute().left(st.x(tabs_left)).top(st.y(tops[0])).flex().flex_col().gap(st.s(tab_gap)).children(self.tabs.iter().cloned()));
         root.child(div().absolute().left(st.x(content.x)).top(st.y(content.y)).w(st.s(content.w)).h(st.s(content.h)).child(self.scroll.clone()))
             .child(version)
             .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.close.clone()))

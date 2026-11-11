@@ -4,6 +4,7 @@ use crate::home::FONT;
 use crate::theme::{self, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use crate::ui::style::{self, hover_progress, lerp_rgba};
 use gpui_kit::*;
 use std::rc::Rc;
 use std::time::Instant;
@@ -99,20 +100,9 @@ pub fn split_message(message: &str) -> Vec<Vec<String>> {
     message.split('\n').map(|l| l.split_whitespace().map(str::to_owned).collect()).collect()
 }
 
-/// 두 색을 t(0..1)만큼 섞는다.
-pub fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let t = t.clamp(0.0, 1.0);
-    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
-}
-
 /// 버튼 가로: max(96, 글자 너비 + 좌우 14).
 pub fn button_width(text_w: f32) -> f32 {
     BTN_MIN_W.max(text_w + 2.0 * BTN_PAD_X)
-}
-
-/// 호버 배율(1..1.04)을 색 전환 진행도(0..1)로. 색 전환(.15s)이 배율 전환(.14s)과 거의 같아 배율을 따라간다.
-pub fn hover_progress(scale: f32, hover_scale: f32) -> f32 {
-    ((scale - 1.0) / (hover_scale - 1.0)).clamp(0.0, 1.0)
 }
 
 /// 버튼 얼굴. 호버하면 .modal-confirm은 hl-dark, .modal-cancel은 hl-soft 바탕에 on-accent 글자.
@@ -129,13 +119,9 @@ fn face(theme: Theme, kind: ModalKind, label: SharedString) -> FaceFn {
     })
 }
 
-/// 글자 너비를 잰다.
+/// 굵은 글자의 너비를 잰다.
 fn measure(window: &Window, text: &str, size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let run = TextRun { len: text.len(), font: font(FONT).bold(), color: black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+    style::measure(window, text, size, FontWeight::BOLD)
 }
 
 /// 메시지와 버튼이 있는 확인 카드. 소유 화면이 마지막 자식으로 그리고, 사건을 받으면 버린다.
@@ -259,8 +245,7 @@ impl Render for Modal {
 
 #[cfg(test)]
 mod tests {
-    use super::{button_width, card_width, hover_progress, lerp_rgba, split_message};
-    use gpui_kit::Rgba;
+    use super::{button_width, card_width, split_message};
 
     #[core::prelude::v1::test]
     fn card_width_clamps_to_window() {
@@ -284,16 +269,4 @@ mod tests {
         assert_eq!(button_width(100.0), 128.0);
     }
 
-    #[core::prelude::v1::test]
-    fn hover_progress_follows_scale() {
-        assert_eq!(hover_progress(1.0, 1.04), 0.0);
-        assert!((hover_progress(1.02, 1.04) - 0.5).abs() < 1e-4);
-        assert_eq!(hover_progress(1.04, 1.04), 1.0);
-    }
-
-    #[core::prelude::v1::test]
-    fn lerp_mixes_channels() {
-        let c = lerp_rgba(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, Rgba { r: 1.0, g: 0.5, b: 1.0, a: 1.0 }, 0.5);
-        assert_eq!((c.r, c.g, c.b, c.a), (0.5, 0.25, 0.5, 0.5));
-    }
 }

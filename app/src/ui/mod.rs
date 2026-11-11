@@ -6,6 +6,7 @@ pub mod field;
 pub mod modal;
 pub mod scroll;
 pub mod slider;
+pub mod style;
 pub mod switch;
 pub mod tip;
 pub mod toast;

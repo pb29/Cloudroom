@@ -6,6 +6,7 @@ use crate::home::FONT;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use crate::ui::style::{hover_progress, lerp_rgba};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -285,10 +286,7 @@ impl Toast {
 /// 동작 버튼의 얼굴: 배경 hl, 호버 hl-dark (css L91, L473).
 fn action_face(theme: &Theme, label: &str, f: &Face) -> AnyElement {
     // 호버 배경은 .15s 전환인데 배율 전환(.14s)에 맞춰 섞는다.
-    let t = ((f.scale - 1.0) / 0.03).clamp(0.0, 1.0);
-    let mix = |a: f32, b: f32| a + (b - a) * t;
-    let (a, b) = (theme.hl, theme.hl_dark);
-    let bg = Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) };
+    let bg = lerp_rgba(theme.hl, theme.hl_dark, hover_progress(f.scale, 1.03));
     div()
         .size_full()
         .flex()

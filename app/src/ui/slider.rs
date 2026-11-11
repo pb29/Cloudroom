@@ -162,13 +162,7 @@ impl Slider {
     }
 
     fn k(&self, window: &Window) -> f32 {
-        match self.unit {
-            Unit::Stage => {
-                let v = window.viewport_size();
-                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
-            }
-            Unit::Fixed => 1.0,
-        }
+        self.unit.k(window)
     }
 
     /// 창 좌표의 포인터로 값을 갱신하고 바뀌었으면 알린다.

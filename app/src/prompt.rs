@@ -74,29 +74,14 @@ fn field_colors(t: &Theme) -> FieldColors {
     FieldColors { text: t.hl_text.into(), placeholder: t.hl_text_soft.into(), caret: t.hl_text.into(), selection }
 }
 
-/// 두 색을 t(0..1)만큼 섞는다.
-fn lerp(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let t = t.clamp(0.0, 1.0);
-    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
-}
-
 /// 보조 버튼 크기(설계 단위). 글자 너비 + 좌우 16, 글줄 + 상하 8.
 pub fn pill_size(text_w: f32) -> (f32, f32) {
     (text_w + 2.0 * PILL_PAD_X, PILL_FONT * LH + 2.0 * PILL_PAD_Y)
 }
 
-/// 호버 배율(1..hover)을 색 전환 진행도로 바꾼다. 배경 전환(.15s)이 배율 전환(.14s)과 거의 같아 배율을 따라간다.
-pub fn hover_progress(scale: f32, hover: f32) -> f32 {
-    if hover <= 1.0 { 0.0 } else { ((scale - 1.0) / (hover - 1.0)).clamp(0.0, 1.0) }
-}
-
 /// 글자 너비를 잰다(설계 단위 글자 크기 기준).
 fn measure(window: &Window, text: &str, size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let run = TextRun { len: text.len(), font: font(FONT), color: black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+    crate::ui::style::measure(window, text, size, FontWeight::NORMAL)
 }
 
 /// 선 아이콘. 점은 viewBox 안 좌표이고 s는 viewBox 한 변이 차지하는 창 픽셀 / viewBox 한 변.
@@ -144,7 +129,7 @@ fn eye(window: &mut Window, origin: Point<Pixels>, size: f32, color: Rgba, slash
 fn pill_face(look: Rc<Cell<Look>>, label: String) -> FaceFn {
     Rc::new(move |f: &Face, _, _| {
         let t = look.get().theme;
-        let bg = lerp(t.hl, t.hl_dark, hover_progress(f.scale, 1.03));
+        let bg = crate::ui::style::lerp_rgba(t.hl, t.hl_dark, crate::ui::style::hover_progress(f.scale, 1.03));
         div().size_full().flex().items_center().justify_center().rounded(px(10.0 * f.u)).bg(bg).text_color(t.on_accent)
             .font_family(FONT).text_size(px(PILL_FONT * f.u)).line_height(px(PILL_FONT * f.u * LH)).child(label.clone()).into_any_element()
     })
@@ -318,20 +303,12 @@ impl Render for PromptCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{hover_progress, pill_size};
+    use super::pill_size;
 
     #[test]
     fn pill_adds_padding() {
         let (w, h) = pill_size(100.0);
         assert!((w - 132.0).abs() < 1e-4);
         assert!((h - 33.25).abs() < 1e-3);
-    }
-
-    #[test]
-    fn progress_follows_scale() {
-        assert_eq!(hover_progress(1.0, 1.03), 0.0);
-        assert!((hover_progress(1.015, 1.03) - 0.5).abs() < 1e-4);
-        assert_eq!(hover_progress(1.5, 1.03), 1.0);
-        assert_eq!(hover_progress(1.0, 1.0), 0.0);
     }
 }
