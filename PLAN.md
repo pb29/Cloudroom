@@ -10,6 +10,19 @@ This file tracks what is done, what is left, and what was found along the way. I
 
 Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
+## Where things stand (2026-11-12)
+
+Every screen, overlay and platform piece of the old client now exists in the GPUI client on macOS, and `tools/e2e.sh` passes 86 checks against a local server. What is left needs a person or a Windows machine:
+
+1. **Run it on Windows.** Nothing under `cfg(windows)` has been compiled since the migration began (O-42). Expect small compile errors in `app/src/shell.rs` (`native` module), then check: tray and close-to-tray, single instance against the old client, the resize clamp and blocked maximise, raw input (`WM_INPUT`), taskbar flash, the exe icon and manifest, fonts (O-13), and `cargo run -p cloudroom-package -- win`.
+2. **Hand checks on macOS** that an unattended run cannot do: mouse and keyboard on every screen (the lists under Phase 2 say which), a real tray and Dock click, dragging the window edges, the input-monitoring prompt, a real notification with its avatar, Korean IME in the chat box, a Retina display.
+3. **Open the packaged app** (`cargo run -p cloudroom-package -- mac`) and try a real update from one version to the next.
+4. **Measure with the display on** (Phase 5): the first numbers were taken with the displays asleep.
+5. **Decisions waiting for the user:** what "최소화 시 절전 모드" should do on Windows (Phase 3); whether to re-show one-time notices after the upgrade (Phase 1); whether to fix any of the original-behaviour bugs listed at the end; the DMG background (Phase 4).
+6. **Cutover** (Phase 5): opt-in dev build, then the auto-update switch, then removing `client/`.
+
+Never start the real binary or the packaged app from an unattended session: it uses the real settings and server, can raise the macOS permission prompt, and a release build shares the single-instance lock with the installed app. Use `tools/e2e.sh` and the examples, which run in scratch `HOME`s.
+
 ## Decisions in force
 
 - Faithful recreation, not pixel-exact. Drift in font rendering, edges and shadows is acceptable. Screenshots are a review reference, not an automated per-pixel gate.
