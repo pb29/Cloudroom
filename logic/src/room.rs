@@ -1259,7 +1259,9 @@ mod tests {
     #[test]
     fn placement_json_matches_js_number_format() {
         let json = serde_json::to_value(local_placement(&spatial(true, 60.0))).unwrap();
-        assert_eq!(json.to_string(), r#"{"azimuth":0,"depth":0.3,"eq":true,"left":1,"right":1,"spread":0.3}"#);
+        // 키 순서는 serde_json 빌드 옵션에 따라 달라지므로 정렬해서 비교한다.
+        let sorted: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_value(json).unwrap();
+        assert_eq!(serde_json::to_string(&sorted).unwrap(), r#"{"azimuth":0,"depth":0.3,"eq":true,"left":1,"right":1,"spread":0.3}"#);
     }
 
     #[test]
