@@ -198,7 +198,9 @@ impl Render for Modal {
             }
             row
         });
-        let message = div().w_full().flex().flex_col().mb(px(MSG_GAP)).font_family(FONT).font_weight(FontWeight::BOLD)
+        // 버튼이 없는 카드(연결 끊김)는 메시지 아래 여백도 없다 (css L241).
+        let gap = if self.buttons.is_empty() { 0.0 } else { MSG_GAP };
+        let message = div().w_full().flex().flex_col().mb(px(gap)).font_family(FONT).font_weight(FontWeight::BOLD)
             .text_size(px(MSG_SIZE)).line_height(px(MSG_LINE)).text_color(t.hl_text).children(lines);
         let buttons = div().flex().flex_row().justify_center().gap(px(BTN_GAP)).children(self.buttons.iter().cloned());
 

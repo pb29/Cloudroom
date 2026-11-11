@@ -76,6 +76,8 @@ pub struct Slider {
     width: f32,
     value: f32,
     tooltip: fn(f32) -> String,
+    /// 따라다니는 말풍선을 그릴지.
+    show_tip: bool,
     hovered: bool,
     thumb_hovered: bool,
     dragging: bool,
@@ -103,6 +105,7 @@ impl Slider {
             width: 244.0,
             value: min,
             tooltip: percent_text,
+            show_tip: true,
             hovered: false,
             thumb_hovered: false,
             dragging: false,
@@ -116,6 +119,12 @@ impl Slider {
     /// 가로를 바꾼다 (디자인 단위).
     pub fn with_width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+
+    /// 말풍선 없이 쓴다 (값을 옆에 따로 적는 음소거 팝업).
+    pub fn without_tooltip(mut self) -> Self {
+        self.show_tip = false;
         self
     }
 
@@ -151,7 +160,7 @@ impl Slider {
     }
 
     fn tip_visible(&self) -> bool {
-        self.hovered || self.dragging
+        self.show_tip && (self.hovered || self.dragging)
     }
 
     fn retarget(&mut self) {

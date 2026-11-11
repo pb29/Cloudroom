@@ -85,6 +85,10 @@ pub struct Switch {
     checked: bool,
     pinned: bool,
     enabled: bool,
+    /// 누를 수는 있지만 꺼진 것처럼 흐리게 그린다.
+    dimmed: bool,
+    /// 눌러도 스스로 바뀌지 않고 바꿔 달라고만 알린다.
+    controlled: bool,
     hovered: bool,
     on: Transition,
     pin: Transition,
@@ -103,10 +107,27 @@ impl Switch {
             checked: false,
             pinned: false,
             enabled: true,
+            dimmed: false,
+            controlled: false,
             hovered: false,
             on: Transition::new(0.0, MS_SLIDE, Easing::EASE),
             pin: Transition::new(0.0, MS_PIN, Easing::EASE),
             hover: Transition::new(0.0, MS_HOVER, Easing::EASE),
+        }
+    }
+
+    /// 눌러도 스스로 바뀌지 않게 한다. `Toggled`는 바꾸려는 값을 알리고, 실제 값은 주인이 `set_checked`로 정한다.
+    pub fn controlled(mut self) -> Self {
+        self.controlled = true;
+        self
+    }
+
+    /// 누를 수 있는 채로 흐리게 그린다 (잠긴 채팅 스위치, main.js L1441).
+    pub fn set_dimmed(&mut self, dimmed: bool, cx: &mut Context<Self>) {
+        if self.dimmed != dimmed {
+            self.dimmed = dimmed;
+            self.hover.set(if self.hover_visible() { 1.0 } else { 0.0 }, Instant::now());
+            cx.notify();
         }
     }
 
@@ -163,7 +184,7 @@ impl Switch {
 
     /// 호버 덮개를 보일지. 세션 모양은 비활성이면 없다 (css L488).
     fn hover_visible(&self) -> bool {
-        self.hovered && !(self.variant == SwitchVariant::Session && !self.enabled)
+        self.hovered && !(self.variant == SwitchVariant::Session && (!self.enabled || self.dimmed))
     }
 }
 
@@ -194,7 +215,7 @@ impl Render for Switch {
         overlay_color.a *= hv;
 
         // 비활성은 그룹 투명도 .5 (css L148). div별 투명도는 겹쳐 비치므로 카드 바탕과 섞은 불투명 색으로 대신한다.
-        let (track, knob_bg, shadow_a, pin_color) = if self.enabled {
+        let (track, knob_bg, shadow_a, pin_color) = if self.enabled && !self.dimmed {
             (track, knob_bg, 1.0, pin_color)
         } else {
             let bg = self.theme.surface;
@@ -222,7 +243,9 @@ impl Render for Switch {
                     return;
                 }
                 let next = !this.checked;
-                this.set_checked(next, true, cx);
+                if !this.controlled {
+                    this.set_checked(next, true, cx);
+                }
                 cx.emit(SwitchEvent::Toggled(next));
             }))
             // 호버 덮개: inset 0 0 0 40px (css L488)

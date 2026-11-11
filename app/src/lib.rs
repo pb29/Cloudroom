@@ -8,6 +8,7 @@ pub mod host;
 pub mod notices;
 pub mod prompt;
 pub mod root;
+pub mod session;
 pub mod settings;
 pub mod shadow;
 pub mod sky;

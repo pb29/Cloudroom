@@ -11,7 +11,7 @@
 use std::{collections::{HashMap, VecDeque}, future::Future, time::Duration};
 
 use cloudroom_core::{self as core, shim::{AppHandle, CoreEvent, async_runtime}};
-use cloudroom_logic::{account, fields::PromptStep, room::RoomState, session, settings::Settings, sounds, startup};
+use cloudroom_logic::{account, fields::PromptStep, room::{self, RoomState, XorShift64}, session, settings::Settings, sounds, startup};
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -38,6 +38,8 @@ pub enum HostEvent {
     Session(session::Effect),
     /// 호스트가 쓰지 않는 core 이벤트 (global-input 등).
     Core(CoreEvent),
+    /// 이 자리의 참가자가 방금 입력했다. 구름 화면이 말하는 중 표시를 켠다 (flashSpeaking).
+    Spoke(i64),
 }
 
 impl EventEmitter<HostEvent> for Host {}
@@ -71,6 +73,17 @@ pub struct Host {
     pub min_window_size: Option<(u32, u32)>,
     /// 자리비움 상태 (presence 이벤트).
     pub sleeping: bool,
+    /// 구름 안의 상태: 참가자, 자리 배치, 사용자 음량. 값은 구름 접속 리듀서에서 옮겨 온다.
+    pub room: RoomState,
+    /// 열려 있는 프로필 창의 내용.
+    pub profile: Option<room::ProfileData>,
+    /// 개발 빌드에서 세는 최근 입력 횟수.
+    pub recent_inputs: room::RecentInputs,
+    /// room.members로 옮겨 둔 리듀서의 참가자 목록.
+    mirrored: Vec<session::Member>,
+    rng: XorShift64,
+    /// 내 말하는 중 표시를 마지막으로 켠 시각(ms).
+    last_input_flash: i64,
     split_clicks: sounds::SplitClicksSync,
     queue: VecDeque<Msg>,
     pumping: bool,
@@ -135,6 +148,12 @@ impl Host {
             log_path: None,
             min_window_size: None,
             sleeping: false,
+            room: RoomState::new(),
+            profile: None,
+            recent_inputs: room::RecentInputs::default(),
+            mirrored: Vec::new(),
+            rng: XorShift64(now_ms() as u64 | 1),
+            last_input_flash: 0,
             split_clicks: sounds::SplitClicksSync::default(),
             queue: VecDeque::new(),
             pumping: false,
@@ -167,18 +186,30 @@ impl Host {
         if self.session.view() == session::View::Session { account::View::Session } else { self.account.view() }
     }
 
-    /// 입력 하나를 넣고, 이어지는 입력이 없을 때까지 처리한다.
+    /// 입력 하나를 넣고, 이어지는 입력이 없을 때까지 처리한 뒤 화면에 알린다.
     pub fn send(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        if self.pump(msg, cx) {
+            cx.notify();
+        }
+    }
+
+    /// 입력을 처리하되 화면에는 알리지 않는다. 이미 처리 중이면 줄만 세우고 false를 돌려준다.
+    fn pump(&mut self, msg: Msg, cx: &mut Context<Self>) -> bool {
         self.queue.push_back(msg);
         if self.pumping {
-            return;
+            return false;
         }
         self.pumping = true;
         while let Some(msg) = self.queue.pop_front() {
             self.dispatch(msg, cx);
         }
         self.pumping = false;
-        cx.notify();
+        // 음소거는 구름 안에서만 유효하다. 구름 밖이면 푼다 (render, main.js L407).
+        if self.settings.mute_others && self.view() != account::View::Session {
+            self.settings.mute_others = false;
+            self.persist();
+        }
+        true
     }
 
     fn dispatch(&mut self, msg: Msg, cx: &mut Context<Self>) {
@@ -195,7 +226,10 @@ impl Host {
                 }
             }
             Msg::Session(input) => {
-                for effect in self.session.handle(now, &mut self.settings, input) {
+                let effects = self.session.handle(now, &mut self.settings, input);
+                // 효과가 자리 배치와 소리 상태를 맞추기 전에 구름 상태를 옮겨 둔다.
+                self.mirror_room();
+                for effect in effects {
                     self.run_session(effect, cx);
                 }
                 // 구름에 들어오거나 나간 것을 계정 흐름에 알린다.
@@ -230,6 +264,11 @@ impl Host {
 
     /// 타이머를 건다. 같은 이름이 있으면 바꾼다.
     fn start_timer(&mut self, key: String, every: Duration, repeat: bool, cx: &mut Context<Self>, fire: impl Fn() -> Msg + 'static) {
+        self.start_job(key, every, repeat, cx, move |host, cx| host.send(fire(), cx));
+    }
+
+    /// 정해진 시간 뒤에(또는 그 간격으로) 호스트에서 할 일을 건다. 같은 이름이 있으면 바꾼다.
+    fn start_job(&mut self, key: String, every: Duration, repeat: bool, cx: &mut Context<Self>, job: impl Fn(&mut Self, &mut Context<Self>) + 'static) {
         let name = key.clone();
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -238,7 +277,7 @@ impl Host {
                     if !repeat {
                         host.timers.remove(&name);
                     }
-                    host.send(fire(), cx);
+                    job(host, cx);
                 });
                 if alive.is_err() || !repeat {
                     break;
@@ -265,13 +304,189 @@ impl Host {
         }
     }
 
-    /// 소리 상태를 core에 알린다 (syncSoundState).
-    // 구름 화면을 붙일 때 호스트가 RoomState를 들고 여기에 넘겨야 다른 참가자의 소리 묶음과 자리가 전달된다.
+    /// 소리 상태를 core에 알린다 (syncSoundState). 참가자의 소리 묶음, 음량, 자리도 함께 간다.
     fn sync_sound_state(&mut self) {
         let audio = assets::audio_settings(&self.settings);
-        match assets::core_sound_state(&audio, &RoomState::default()) {
+        match assets::core_sound_state(&audio, &self.room) {
             Ok(state) => core::soundcore::set_sound_state(self.core.clone(), state),
             Err(error) => eprintln!("sound state: {error}"),
+        }
+    }
+
+    // ----- 구름 안 -----
+
+    /// 구름 접속 리듀서의 값을 구름 상태로 옮긴다. 자리 배치와 이번 구름의 음량은 구름 상태가 주인이다.
+    fn mirror_room(&mut self) {
+        let (s, r) = (&self.session, &mut self.room);
+        r.joined = s.is_joined();
+        if r.code != s.room_code() {
+            r.code = s.room_code().to_owned();
+        }
+        (r.my_slot, r.host, r.public, r.chat, r.chat_lock_at) = (s.my_slot(), s.room_host(), s.room_public(), s.room_chat(), s.chat_lock_at());
+        if s.members() != self.mirrored.as_slice() {
+            self.mirrored = s.members().to_vec();
+            // 자리 번호가 없는 참가자는 화면에 둘 곳이 없어 뺀다.
+            r.members = self.mirrored.iter().filter_map(|m| serde_json::to_value(m).ok().and_then(|v| serde_json::from_value(v).ok())).collect();
+        }
+        // 내 이모지는 서버 값이 아니라 지금 설정과 자리비움 상태를 따른다 (refreshMembers, main.js L1772).
+        r.apply_my_emoji(self.sleeping, Some(&self.settings.emoji));
+        let saved = &self.settings.user_volumes;
+        if saved.len() != r.volumes.persistent.len() || saved.iter().any(|(uid, v)| r.volumes.persistent.get(uid) != Some(&f64::from(*v))) {
+            r.volumes.persistent = saved.iter().map(|(uid, v)| (uid.clone(), f64::from(*v))).collect();
+        }
+    }
+
+    /// 화면에 토스트를 띄운다.
+    fn toast(&self, text: &str, cx: &mut Context<Self>) {
+        cx.emit(HostEvent::Session(session::Effect::Toast(text.to_owned())));
+    }
+
+    /// 구름 서버에 글자 메시지를 보낸다. 보내지 못하면 fail을 토스트로 알린다.
+    fn send_room_text(&self, text: String, fail: Option<&'static str>, cx: &mut Context<Self>) {
+        let session = self.core.state::<core::SessionState>();
+        let handle = async_runtime::spawn(core::send_session_text(session, text));
+        cx.spawn(async move |this, cx| {
+            if !matches!(handle.await, Ok(Ok(())))
+                && let Some(text) = fail
+            {
+                let _ = this.update(cx, |host, cx| host.toast(text, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// 공개 구름을 켜거나 끈다 (setRoomPublic, main.js L1341). 스위치는 서버가 알려 준 뒤에 넘어간다.
+    pub fn set_room_public(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.send_room_text(room::visibility_message(on), Some(room::TOAST_PUBLIC_FAILED), cx);
+    }
+
+    /// 채팅을 켜거나 끈다 (sendChatEnabled, main.js L1308).
+    pub fn set_room_chat(&mut self, on: bool, cx: &mut Context<Self>) {
+        let fail = if on { room::TOAST_CHAT_ENABLE_FAILED } else { room::TOAST_CHAT_DISABLE_FAILED };
+        self.send_room_text(room::chat_enabled_message(on).to_owned(), Some(fail), cx);
+    }
+
+    /// 한 번만 보여 주는 안내의 기록을 구름 로직이 읽는 모양으로 만든다.
+    pub fn notice_book(&self) -> room::NoticeBook {
+        let mut book = room::NoticeBook::default();
+        for notice in [startup::Notice::Public, startup::Notice::Chat, startup::Notice::PinTip] {
+            if self.notices.seen(notice) {
+                book.mark(notice.key());
+            }
+        }
+        book
+    }
+
+    /// 스위치를 우클릭해 기본값 고정을 켜거나 끈다 (togglePin, main.js L1380).
+    pub fn toggle_pin(&mut self, kind: room::SwitchKind, cx: &mut Context<Self>) {
+        let (pinned, flag) = match kind {
+            room::SwitchKind::Public => (self.settings.pin_public, self.room.public),
+            room::SwitchKind::Chat => (self.settings.pin_chat, self.room.chat),
+        };
+        let Some(next) = room::toggle_pin(pinned, flag) else { return };
+        match kind {
+            room::SwitchKind::Public => self.settings.pin_public = next,
+            room::SwitchKind::Chat => self.settings.pin_chat = next,
+        }
+        self.persist();
+        cx.notify();
+    }
+
+    /// 다른 사용자의 입력 소리를 모두 끄거나 켠다. 내 소리와 알림음은 그대로다 (toggleMuteOthers, main.js L904).
+    pub fn toggle_mute_others(&mut self, cx: &mut Context<Self>) {
+        self.settings.mute_others = !self.settings.mute_others;
+        self.persist();
+        // 안내음은 음소거나 알림음 설정과 상관없이 스피커 음량으로 낸다 (playSystemSound, main.js L2427).
+        let id = if self.settings.mute_others { "mute" } else { "unmute" };
+        let gain = (f32::from(self.settings.volume) / 100.0).clamp(0.0, 1.0);
+        if gain > 0.0
+            && let Some(url) = self.catalog.system_sound_url(id).map(str::to_owned)
+        {
+            let engine = self.core.state::<core::audio::AudioEngine>();
+            self.call(cx, core::play_sound(self.core.clone(), engine, url, gain, None, None, None, None, None, None), |_| None);
+        }
+        cx.notify();
+    }
+
+    /// 참가자 한 명의 음량(0~100)을 바꾼다. save가 거짓이면 슬라이더를 끄는 중이라 저장하지 않는다 (setUserVolume, main.js L800).
+    pub fn set_user_volume(&mut self, slot: i64, value: f64, save: bool, cx: &mut Context<Self>) {
+        let Some(member) = self.room.member(slot).cloned() else { return };
+        let change = self.room.volumes.set(&member, value, self.room.my_slot);
+        if change.persistent_changed {
+            self.settings.user_volumes = self.room.volumes.persistent.iter().map(|(uid, v)| (uid.clone(), *v as u8)).collect();
+        } else {
+            // 계정이 없는 참가자의 음량은 이번 구름에서만 기억한다. 입장음 판단에 쓰이므로 리듀서에도 알린다.
+            let key = member.key_id();
+            let volume = self.room.volumes.session.get(&key).copied();
+            self.pump(Msg::Session(session::Input::SessionVolume { key, volume }), cx);
+        }
+        if save { self.persist() } else { self.sync_sound_state() }
+        cx.notify();
+    }
+
+    /// 참가자 메뉴의 음소거 단추: 음소거 중이면 100, 아니면 0으로 바꾸고 저장한다 (main.js L2151).
+    pub fn toggle_user_mute(&mut self, slot: i64, cx: &mut Context<Self>) {
+        let muted = self.room.is_muted(self.room.member(slot));
+        self.set_user_volume(slot, if muted { 100.0 } else { 0.0 }, true, cx);
+    }
+
+    /// 프로필을 서버에 요청한다. 내 프로필도 같다. 4초 안에 답이 없으면 알린다 (requestProfile, main.js L2109).
+    pub fn request_profile(&mut self, slot: i64, cx: &mut Context<Self>) {
+        self.start_job("profile:timeout".to_owned(), Duration::from_millis(u64::from(room::PROFILE_TIMEOUT_MS)), false, cx, |host, cx| {
+            host.toast(room::TOAST_PROFILE_FAILED, cx);
+        });
+        let session = self.core.state::<core::SessionState>();
+        let handle = async_runtime::spawn(core::send_session_text(session, room::profile_request_message(slot)));
+        cx.spawn(async move |this, cx| {
+            if !matches!(handle.await, Ok(Ok(()))) {
+                let _ = this.update(cx, |host, cx| {
+                    if host.timers.remove("profile:timeout").is_some() {
+                        host.toast(room::TOAST_PROFILE_FAILED, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 프로필 창을 닫는다.
+    pub fn close_profile(&mut self, cx: &mut Context<Self>) {
+        self.clear_profile();
+        cx.notify();
+    }
+
+    fn clear_profile(&mut self) {
+        self.profile = None;
+        self.timers.remove("profile:timeout");
+        self.timers.remove("profile:refresh");
+    }
+
+    /// 서버가 보낸 프로필을 받는다. 같은 사람의 창이 열려 있으면 숫자만 바뀐다 (main.js L2303).
+    fn on_profile(&mut self, message: Value, view: session::View, cx: &mut Context<Self>) {
+        self.timers.remove("profile:timeout");
+        let Ok(data) = serde_json::from_value::<room::ProfileData>(message) else { return };
+        let arrival = room::profile_arrival(self.profile.as_ref().map(|p| p.slot), data.slot, self.profile.is_some());
+        self.profile = Some(data);
+        if arrival == room::ProfileArrival::ShowDialog && view == session::View::Session {
+            // 창이 열려 있는 동안 1초마다 다시 물어 머문 시간과 입력 횟수를 새로 받는다 (startProfileRefresh, main.js L1504).
+            self.start_job("profile:refresh".to_owned(), Duration::from_millis(u64::from(room::PROFILE_REFRESH_MS)), true, cx, |host, cx| {
+                if let Some(slot) = host.profile.as_ref().map(|p| p.slot) {
+                    host.send_room_text(room::profile_request_message(slot), None, cx);
+                }
+            });
+        }
+    }
+
+    /// 입력 소리 묶음을 받아 말하는 중 표시를 켠다 (receiveSoundEvents, main.js L2508).
+    // 소리는 core가 받자마자 낸다. core가 내지 못한 경우(played가 거짓)에 화면 쪽에서 대신 내는 길은 아직 없다.
+    fn on_sound_events(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        let (now, dev) = (now_ms(), core::is_dev_build());
+        for event in data.chunks_exact(3) {
+            let slot = i64::from(event[0]);
+            self.recent_inputs.record(slot, now, dev);
+            if !self.room.is_muted(self.room.member(slot)) {
+                cx.emit(HostEvent::Spoke(slot));
+            }
         }
     }
 
@@ -282,6 +497,11 @@ impl Host {
         let before = self.settings.clone();
         apply(&mut self.settings);
         self.apply_setting_changes(&before, cx);
+        self.mirror_room();
+        // 열려 있는 내 프로필의 이모지도 따라 바꾼다 (main.js L1759).
+        if let Some(profile) = self.profile.as_mut().filter(|p| p.slot == self.room.my_slot) {
+            profile.emoji = Some(self.settings.emoji.clone());
+        }
         if save { self.persist() } else { self.sync_sound_state() }
         cx.notify();
     }
@@ -292,6 +512,7 @@ impl Host {
         let pack = |category| self.catalog.default_pack(category);
         self.settings.reset_preferences(pack(sounds::Category::Key), pack(sounds::Category::Mouse), pack(sounds::Category::Pen));
         self.apply_setting_changes(&before, cx);
+        self.mirror_room();
         self.persist();
         cx.notify();
     }
@@ -630,8 +851,23 @@ impl Host {
                 self.queue.push_back(Msg::Account(account::Input::ViewChanged(account_view(view))));
                 cx.emit(HostEvent::Session(E::View(session::ViewEffect::Changed(view))));
             }
-            // 입력 권한 안내, 알림, 채팅, 프로필, 자리 배치, 화면 갱신은 구름 화면이 맡는다.
-            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::Chat(_) | E::Profile(_) | E::Audio(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
+            E::Profile(session::ProfileEffect::Message { message, view }) => self.on_profile(message, view, cx),
+            E::Profile(session::ProfileEffect::Clear) => self.clear_profile(),
+            E::Audio(session::AudioEffect::ResetSeats) => {
+                // 새로 들어온 구름이다. 자리와 이번 구름의 음량을 비운다 (main.js L2271, L2277).
+                self.room.seats.clear();
+                self.room.volumes.session.clear();
+            }
+            E::Audio(session::AudioEffect::SyncSeats) => {
+                self.room.sync_seats(&mut self.rng);
+                self.sync_sound_state();
+            }
+            E::Audio(session::AudioEffect::SyncSoundState) => self.sync_sound_state(),
+            E::Audio(session::AudioEffect::Receive { data, .. }) => self.on_sound_events(&data, cx),
+            // 구름을 완전히 떠났다. 들어옴 애니메이션의 기억까지 비운다.
+            E::View(session::ViewEffect::ClearShownMembers) => self.room.leave(),
+            // 입력 권한 안내, 알림, 채팅, 팝업 닫기는 화면이 맡는다.
+            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::Chat(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
         }
     }
 
@@ -650,7 +886,19 @@ impl Host {
             }),
             "session-binary" => {
                 let data = p.get("data").and_then(|v| serde_json::from_value::<Vec<u8>>(v.clone()).ok()).unwrap_or_default();
-                Msg::Session(session::Input::ServerBinary { connection_id, data, played: flag("played") })
+                // 입력 소리는 자주 온다. 말하는 중 표시만 바뀌므로 화면 전체에는 알리지 않는다.
+                self.pump(Msg::Session(session::Input::ServerBinary { connection_id, data, played: flag("played") }), cx);
+                return;
+            }
+            "global-input" => {
+                // 소리와 서버 전송은 core가 했다. 구름 안이면 내 말하는 중 표시를 켠다 (main.js L2646).
+                let now = now_ms();
+                if self.session.is_joined() && now - self.last_input_flash >= 100 {
+                    self.last_input_flash = now;
+                    cx.emit(HostEvent::Spoke(self.room.my_slot));
+                }
+                cx.emit(HostEvent::Core(event));
+                return;
             }
             "session-closed" => Msg::Session(session::Input::Closed { connection_id, reason: text(p, "reason").unwrap_or_default() }),
             "server-unreachable" => Msg::Session(session::Input::ServerUnreachable),

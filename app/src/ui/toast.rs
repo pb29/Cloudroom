@@ -264,6 +264,14 @@ impl Toast {
         }
     }
 
+    /// 이 글자의 토스트를 숨긴다. 저절로 사라지지 않는 대기 알림을 거둘 때 쓴다.
+    pub fn hide_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.items.iter().filter(|i| i.visible && i.spec.text == text).map(|i| i.id).collect();
+        for id in ids {
+            self.hide_one(id, cx);
+        }
+    }
+
     /// 모든 토스트를 숨긴다.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<u64> = self.items.iter().filter(|i| i.visible).map(|i| i.id).collect();

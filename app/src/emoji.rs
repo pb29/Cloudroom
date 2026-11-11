@@ -85,8 +85,13 @@ pub fn picker_ids() -> Vec<String> {
 
 /// 한 변이 size(px)인 이모지 요소. 그림이 없으면 빈 자리만 차지한다.
 pub fn emoji(id: &str, size: f32) -> AnyElement {
+    emoji_styled(id, size, false, 1.0)
+}
+
+/// 흑백이나 반투명으로 그리는 이모지 (음소거한 구름의 멤버, 오프라인 멤버).
+pub fn emoji_styled(id: &str, size: f32, grayscale: bool, opacity: f32) -> AnyElement {
     match image(id, if size <= SMALL_UP_TO { RASTER_SMALL } else { RASTER }) {
-        Some(image) => img(image).flex_none().size(px(size)).into_any_element(),
+        Some(image) => img(image).flex_none().size(px(size)).grayscale(grayscale).opacity(opacity).into_any_element(),
         None => div().flex_none().size(px(size)).into_any_element(),
     }
 }

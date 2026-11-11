@@ -38,7 +38,7 @@ fn chrono_hour() -> u32 {
     (((secs + offset).rem_euclid(86400)) / 3600) as u32
 }
 
-/// 홈에서 사용자가 고른 동작. 받아서 리듀서에 넣는 쪽은 아직 없다.
+/// 홈에서 사용자가 고른 동작. 뿌리 화면이 받아 구름 접속 리듀서에 넣는다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeEvent {
     /// 구름 띄우기.

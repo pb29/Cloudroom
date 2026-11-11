@@ -90,6 +90,8 @@ pub struct ScrollArea {
     theme: Theme,
     /// 페이드에 쓸 바탕색. None이면 페이드를 그리지 않는다.
     fade: Option<Rgba>,
+    /// 아래쪽 페이드만 다른 색일 때. 바탕이 세로 그라데이션인 구름 위에서 쓴다.
+    fade_bottom: Option<Rgba>,
     /// 스크롤바를 그릴지. 끄면 페이드만 남는다 (.scroll-area).
     bar: bool,
     content: ContentFn,
@@ -113,6 +115,7 @@ impl ScrollArea {
             spec,
             theme,
             fade: None,
+            fade_bottom: None,
             bar: true,
             content,
             handle: ScrollHandle::new(),
@@ -145,6 +148,12 @@ impl ScrollArea {
         self.theme = theme;
         self.fade = fade;
         cx.notify();
+    }
+
+    /// 위와 아래 페이드의 바탕색을 따로 정한다. 다시 그리라고 알리지 않으니 주인이 그릴 때 부른다.
+    pub fn set_fades(&mut self, top: Rgba, bottom: Rgba) {
+        self.fade = Some(top);
+        self.fade_bottom = Some(bottom);
     }
 
     /// 내용 함수를 바꾼다.
@@ -327,6 +336,7 @@ impl Render for ScrollArea {
         // 페이드와 손잡이는 이번 프레임의 스크롤 범위로 그린다. 범위는 prepaint에서야 정해진다.
         let (handle, view, overflowing) = (self.handle.clone(), self.view.clone(), self.overflowing.clone());
         let (spec, fade, bar, dragging) = (self.spec, self.fade, self.bar, self.drag.is_some());
+        let fade_bottom = self.fade_bottom;
         let entity = cx.entity();
         let for_prepaint = entity.clone();
         let overlay = canvas(
@@ -352,7 +362,8 @@ impl Render for ScrollArea {
                     }
                     if below {
                         let r = Bounds { origin: point(b.origin.x, b.origin.y + b.size.height - h), size: size(b.size.width, h) };
-                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(clear, 0.0), linear_color_stop(c, 1.0))));
+                        let c = fade_bottom.unwrap_or(c);
+                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(Rgba { a: 0.0, ..c }, 0.0), linear_color_stop(c, 1.0))));
                     }
                 }
                 if bar && max > 0.0 && thumb_color.a > 0.001 {
