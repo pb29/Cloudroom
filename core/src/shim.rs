@@ -14,7 +14,10 @@ struct Shared {
     sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     resources: Mutex<PathBuf>,
+    main_thread: Mutex<Option<MainThreadDispatcher>>,
 }
+
+type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
@@ -26,9 +29,14 @@ pub struct AppHandle {
 /// 백엔드를 초기화하고 UI가 받을 이벤트 수신기를 돌려준다. 한 번만 부른다.
 pub fn init(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedReceiver<CoreEvent>) {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let shared = Arc::new(Shared { sender, states: Mutex::new(HashMap::new()), resources: Mutex::new(resources) });
+    let shared = Arc::new(Shared { sender, states: Mutex::new(HashMap::new()), resources: Mutex::new(resources), main_thread: Mutex::new(None) });
     let _ = SHARED.set(shared.clone());
     (AppHandle { shared }, receiver)
+}
+
+/// UI가 메인 스레드에서 작업을 실행해 주는 함수를 등록한다. macOS 권한 요청처럼 메인 스레드가 필요한 곳에서 쓴다. `init` 뒤에 부른다.
+pub fn set_main_thread_dispatcher(f: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static) {
+    if let Some(shared) = SHARED.get() { if let Ok(mut slot) = shared.main_thread.lock() { *slot = Some(Arc::new(f)); } }
 }
 
 pub trait Emitter {
@@ -66,6 +74,12 @@ impl AppHandle {
         AssetResolver { root: self.shared.resources.lock().map(|p| p.clone()).unwrap_or_default() }
     }
     pub fn resources_dir(&self) -> PathBuf { self.shared.resources.lock().map(|p| p.clone()).unwrap_or_default() }
+    /// 메인 스레드에서 실행하도록 UI에 맡긴다. 등록된 dispatcher가 없으면 Err.
+    pub fn run_on_main_thread(&self, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        let dispatcher = self.shared.main_thread.lock().ok().and_then(|slot| slot.clone()).ok_or_else(|| "no_main_thread_dispatcher".to_owned())?;
+        dispatcher(Box::new(f));
+        Ok(())
+    }
     /// 앱 종료 요청. UI가 처리하도록 이벤트로 알린다.
     pub fn exit(&self, _code: i32) { let _ = self.emit("exit", serde_json::Value::Null); }
 }

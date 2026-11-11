@@ -1236,7 +1236,144 @@ pub fn set_window_shown(app: &AppHandle, shown: bool) {
     if shown { flush_pending_messages(app); }
 }
 
+/// 시스템 시작(--minimized)으로 켜졌는지. 창은 UI가 숨기거나 최소화하고, 숨겼다면 `set_window_shown(app, false)`도 불러야 한다.
+pub fn started_minimized() -> bool {
+    static MINIMIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MINIMIZED.get_or_init(|| std::env::args().any(|argument| argument == "--minimized"))
+}
+
 /// 로컬 시간대의 UTC 오프셋(초).
 pub fn local_utc_offset_seconds() -> i64 {
     chrono::Local::now().offset().local_minus_utc() as i64
+}
+
+#[cfg(test)]
+mod legacy_notice_tests {
+    use super::*;
+
+    #[test]
+    fn notice_flags_are_not_written_unless_set_by_an_old_file() {
+        let fresh = serde_json::to_value(Preferences::default()).unwrap();
+        assert!(fresh.get("chatNoticeSeen").is_none() && fresh.get("publicNoticeSeen").is_none() && fresh.get("pinTipSeen").is_none());
+        let old: Preferences = serde_json::from_str(r#"{"chatNoticeSeen":true}"#).unwrap();
+        let value = serde_json::to_value(&old).unwrap();
+        assert_eq!(value.get("chatNoticeSeen"), Some(&serde_json::Value::Bool(true)));
+        assert!(value.get("publicNoticeSeen").is_none());
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cloudroom-migrate-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn copies_legacy_config_file_and_cleans_empty_dirs() {
+        let root = temp("a");
+        let legacy = root.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "{\"nickname\":\"x\"}").unwrap();
+        let new_path = root.join("Local").join("Cloudroom").join("settings.json");
+        migrate_settings_file(&new_path, &[legacy.clone()]);
+        assert_eq!(fs::read_to_string(&new_path).unwrap(), "{\"nickname\":\"x\"}");
+        assert!(!legacy.exists());
+        assert!(!root.join("Roaming").join("Cloudroom").exists());
+        assert!(root.join("Roaming").exists());
+    }
+
+    #[test]
+    fn keeps_other_files_and_existing_new_settings() {
+        let root = temp("b");
+        let legacy = root.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "old").unwrap();
+        fs::write(legacy.parent().unwrap().join("other.txt"), "keep").unwrap();
+        let new_path = root.join("Local").join("Cloudroom").join("settings.json");
+        fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        fs::write(&new_path, "new").unwrap();
+        migrate_settings_file(&new_path, &[legacy.clone()]);
+        assert_eq!(fs::read_to_string(&new_path).unwrap(), "new");
+        assert!(legacy.exists());
+        let root2 = temp("c");
+        let legacy2 = root2.join("Roaming").join("Cloudroom").join("Cloudroom").join("config").join("settings.json");
+        fs::create_dir_all(legacy2.parent().unwrap()).unwrap();
+        fs::write(&legacy2, "old").unwrap();
+        fs::write(legacy2.parent().unwrap().join("other.txt"), "keep").unwrap();
+        let new2 = root2.join("Local").join("Cloudroom").join("settings.json");
+        migrate_settings_file(&new2, &[legacy2.clone()]);
+        assert_eq!(fs::read_to_string(&new2).unwrap(), "old");
+        assert!(legacy2.parent().unwrap().join("other.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod event_format_tests {
+    use super::*;
+
+    #[test]
+    fn compact_frames_expand_to_the_three_byte_form_the_rest_of_the_app_uses() {
+        assert_eq!(expand_compact_events(&[3, 16, 5, 40]), vec![3, 16, 255, 5, 40, 255]);
+        assert_eq!(expand_compact_events(&[3, 16, 9]), vec![3, 16, 255], "끝에 남는 한 바이트는 버린다");
+        assert!(expand_compact_events(&[]).is_empty());
+    }
+
+    #[test]
+    fn outgoing_events_drop_the_velocity_only_on_compact_connections() {
+        // 이 테스트가 전역 값을 바꾸므로 같은 값을 쓰는 다른 테스트가 없어야 한다.
+        COMPACT_EVENTS.store(false, Ordering::Relaxed);
+        assert_eq!(wire_client_events(vec![16, 255]), vec![16, 255]);
+        COMPACT_EVENTS.store(true, Ordering::Relaxed);
+        assert_eq!(wire_client_events(vec![16, 255, 40, 255]), vec![16, 40]);
+        COMPACT_EVENTS.store(false, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod deferral_tests {
+    use super::*;
+
+    #[test]
+    fn only_display_messages_are_deferred() {
+        for kind in ["members", "chat", "ticket"] {
+            assert!(deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
+        }
+        for kind in ["joined", "resume", "left", "error", "profile", "chat_blocked", "other"] {
+            assert!(!deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
+        }
+        assert!(!deferrable_message("not json"));
+        assert!(!deferrable_message("{}"));
+    }
+}
+
+#[cfg(test)]
+mod session_split_tests {
+    use super::*;
+
+    #[test]
+    fn session_values_move_to_their_own_file_and_merge_back() {
+        let mut all = serde_json::to_value(Preferences::default()).unwrap();
+        all["resumeCode"] = "ABCDEF".into();
+        all["resumeKey"] = "key".into();
+        all["roomTicket"] = serde_json::json!({ "code": "ABCDEF", "token": "t" });
+        all["volume"] = 33.into();
+        let (settings, session) = split_session(all.clone());
+        for key in SESSION_KEYS { assert!(settings.get(key).is_none() && session.get(key).is_some(), "{key}"); }
+        assert_eq!(settings["volume"], 33);
+        assert_eq!(merge_session(settings, Some(session)), all);
+    }
+
+    #[test]
+    fn old_settings_file_keeps_its_session_values_until_a_session_file_exists() {
+        let mut old = serde_json::to_value(Preferences::default()).unwrap();
+        old["resumeKey"] = "old-key".into();
+        assert_eq!(merge_session(old.clone(), None)["resumeKey"], "old-key");
+        let session = serde_json::json!({ "resumeKey": "new-key" });
+        assert_eq!(merge_session(old, Some(session))["resumeKey"], "new-key");
+    }
 }
