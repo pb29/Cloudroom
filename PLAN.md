@@ -33,7 +33,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
 
-`tools/e2e.sh [out-dir]` (macOS, added 2026-11-12) runs every end-to-end check in one go with scratch `HOME`s and a local server on port 58231: `guest_rejoin`, `e2e_settings` (11 checks), `e2e_shell` (15), `e2e_account` (18) and `e2e_session` with a second participant (39). All pass as of 2026-11-12. Windows flash on screen while it runs. It never touches the real settings or server, and never starts the real binary.
+`tools/e2e.sh [out-dir]` (macOS, added 2026-11-12) runs every end-to-end check in one go with scratch `HOME`s and a local server on port 58231: `guest_rejoin`, `e2e_settings` (11 checks), `e2e_shell` (15), `e2e_account` (18), resume at startup (1) and `e2e_session` with a second participant (39). All 84 pass as of 2026-11-12. Windows flash on screen while it runs. It never touches the real settings or server, and never starts the real binary.
 
 Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` and `e2e_shell` (work offline; give them `"isGuest": true` and a nickname so they land on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
 
@@ -133,7 +133,8 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
 - [x] Event pump and effect executor (`app/src/host.rs`). Core events are drained on the main thread; core futures stay on core's tokio runtime; every reducer effect is either executed or forwarded as a `HostEvent`.
   - Verified in a sandboxed home folder: offline start with retries; guest → home and no account → username prompt against a local `cloudroom-server`.
   - Verified on 2026-11-11 with `e2e_session` against a local server: create a cloud, leave, rejoin by code into the kept seat, and the reconnect popup after the server is killed.
-  - [ ] Not yet exercised in the running app: resume at startup (the reducer side is covered by `core/tests/guest_rejoin.rs`) and a real update download. Login is covered by `e2e_account` since 2026-11-12.
+  - Resume at startup is checked by `tools/e2e.sh` since 2026-11-12: it starts a cloud with the `soak` example, kills the process, starts it again and expects the same cloud. Login is covered by `e2e_account`.
+  - [ ] Not yet exercised: a real update download and install.
 - [x] Layout module (`logic::layout`) and theme tokens (`logic::palette`).
 - [x] Assets are inside the binary (2026-11-12). `app/build.rs` writes a table of `include_bytes!` entries for `client/resources/sounds` (111 wav, 8 json, 2.3 MB) and the three `client/assets/emoji_*` folders (174 files, 0.7 MB); `app/src/embedded.rs` looks files up in it. Word lists, changelog, icons and tray icons were already embedded.
   - `assets::resources_dir()` now returns an empty path, which tells core's asset resolver and the catalog loader to use the embedded files. Setting `CLOUDROOM_RESOURCES` to a folder that contains `sounds/` reads from disk instead (for trying new sounds without a rebuild). Emoji have no disk override.

@@ -11,7 +11,7 @@ PORT="${CLOUDROOM_E2E_PORT:-58231}"
 SERVER="http://localhost:$PORT"
 
 cargo build -q -p cloudroom-server
-cargo build -q -p cloudroom-app --example e2e_settings --example e2e_shell --example e2e_session --example e2e_account
+cargo build -q -p cloudroom-app --example e2e_settings --example e2e_shell --example e2e_session --example e2e_account --example soak
 cargo build -q -p cloudroom-core --example e2e_peer
 
 # 점검마다 새 HOME을 쓴다. 게스트로 홈에서 시작하게 한다.
@@ -45,7 +45,23 @@ mkdir -p "$ACCOUNT_HOME/Library/Application Support/Cloudroom"
 printf '{"serverUrl":"%s"}\n' "$SERVER" > "$ACCOUNT_HOME/Library/Application Support/Cloudroom/settings.json"
 HOME="$ACCOUNT_HOME" target/debug/examples/e2e_account "$OUT/account" 2>&1 | grep -E "PASS|FAIL|panicked" || true
 
+echo "== 켤 때 구름으로 돌아오기 (구름 안에서 프로세스를 죽인 뒤 다시 켠다)"
+RESUME_HOME="$(home resume)"
+rm -rf "$OUT/resume"
+HOME="$RESUME_HOME" target/debug/examples/soak 60 --create "$OUT/resume" > "$OUT/resume-first.log" 2>&1 &
+FIRST=$!
+tries=0
+while [ ! -s "$OUT/resume/code.txt" ] && [ $tries -lt 100 ]; do sleep 0.2; tries=$((tries + 1)); done
+sleep 2
+kill -9 $FIRST 2>/dev/null || true
+wait $FIRST 2>/dev/null || true
+CODE="$(cat "$OUT/resume/code.txt" 2>/dev/null || true)"
+HOME="$RESUME_HOME" target/debug/examples/soak 6 > "$OUT/resume-second.log" 2>&1 || true
+if [ -n "$CODE" ] && grep -q "view=Session code=$CODE" "$OUT/resume-second.log"; then echo "PASS 다시 켜면 같은 구름($CODE)으로 돌아옴"; else echo "FAIL 다시 켜면 같은 구름으로 돌아옴: $(grep 'soak: view' "$OUT/resume-second.log" || echo '기록 없음')"; fi
+
 echo "== e2e_session (로컬 서버와 상대역)"
+# 지난번의 코드가 남아 있으면 상대역이 없는 구름으로 들어가려 한다.
+rm -f "$OUT/session/code.txt" "$OUT/session/peer-leave.txt"
 target/debug/examples/e2e_peer "$SERVER" "$OUT/session" > "$OUT/peer.log" 2>&1 &
 HOME="$(home session)" target/debug/examples/e2e_session "$OUT/session" "$SERVER_PID" 2>&1 | grep -E "PASS|FAIL|SKIP|panicked" || true
 wait 2>/dev/null || true

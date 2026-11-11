@@ -47,7 +47,14 @@ fn main() {
                 let _ = std::fs::write(dir.join("code.txt"), &code);
                 println!("soak: created {code}");
             }
-            executor.timer(Duration::from_secs(seconds)).await;
+            // 켠 지 4초 뒤의 화면을 적는다. 구름 안에서 꺼졌다가 다시 켜졌을 때 그 구름으로 돌아왔는지 볼 때 쓴다.
+            executor.timer(Duration::from_secs(4.min(seconds))).await;
+            let (view, code, members) = cx.update(|cx| {
+                let host = host.read(cx);
+                (host.view(), host.room.code.clone(), host.room.members.len())
+            });
+            println!("soak: view={view:?} code={code} members={members}");
+            executor.timer(Duration::from_secs(seconds.saturating_sub(4))).await;
             cx.update(|cx| cx.quit());
         })
         .detach();
