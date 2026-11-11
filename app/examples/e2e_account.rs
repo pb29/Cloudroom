@@ -130,11 +130,32 @@ fn main() {
             check("바꾼 별명이 저장되고 홈으로 돌아옴", view(cx) == View::Home && saved().nickname == "느긋한 고래");
             shot(cx, "4_renamed_home");
 
-            // 게스트: 로그아웃한 뒤 아래 링크로 간다. 확인 창을 지나 별명을 정하면 홈이다.
+            // 잠금: 틀린 비밀번호를 다섯 번 넣으면 입력 칸이 잠기고 남은 시간을 알려 준다.
             send(cx, Input::Logout);
             wait(300).await;
             send(cx, Input::DialogConfirm);
             wait(1500).await;
+            fill(cx, &id);
+            wait(200).await;
+            send(cx, Input::Submit);
+            wait(1500).await;
+            for _ in 0..5 {
+                fill(cx, "wrong-password");
+                wait(200).await;
+                send(cx, Input::Submit);
+                wait(1200).await;
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            let locked = cx.update(|cx| host.read(cx).account.prompt_view(now).map(|v| (v.input_disabled, v.submit_enabled, v.hint)));
+            println!("     잠금 안내: {:?}", locked.as_ref().map(|l| l.2.as_str()));
+            check("다섯 번 틀리면 입력 칸이 잠기고 남은 시간을 알림", locked.is_some_and(|(disabled, submit, hint)| disabled && !submit && hint.contains("분")));
+            shot(cx, "4b_locked");
+            // "← ID 다시 입력"은 아래 링크다.
+            send(cx, Input::LinkClicked);
+            wait(500).await;
+            check("잠긴 뒤에도 ID 입력으로 돌아갈 수 있음", step(cx) == Some(PromptStep::Username));
+
+            // 게스트: 아래 링크로 간다. 확인 창을 지나 별명을 정하면 홈이다.
             send(cx, Input::LinkClicked);
             wait(300).await;
             check("게스트 확인 창이 뜸", cx.update(|cx| host.read(cx).account.guest_confirm_view().is_some()));
