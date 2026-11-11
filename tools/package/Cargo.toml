@@ -1,0 +1,14 @@
+[package]
+name = "cloudroom-package"
+version = "0.1.0"
+edition = "2024"
+description = "GPUI 클라이언트의 배포 파일(macOS 앱·DMG·업데이트 묶음, Windows 설치 파일)을 만든다"
+publish = false
+
+[dependencies]
+brotli = "8"
+sha2 = "0.10"
+serde_json = "1"
+
+[dev-dependencies]
+brotli-decompressor = "5"

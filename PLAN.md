@@ -28,6 +28,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 | `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
 | `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 51 |
 | `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell, embedded assets, notification icons. | 108 |
+| `tools/package/` (`cloudroom-package`) | Builds and packages the GPUI client: macOS app, DMG and update archive; Windows setup exe; dev build. | 4 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
@@ -119,7 +120,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [~] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9). Written in `shell/windows.rs`, never run.
   - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
   - [~] Stale `/assets/...` URLs (3.11): the comment is fixed; the soundcore tests still build `/assets/...` URLs, which is harmless there.
-  - [ ] Exe icon and manifest (`winresource`) (3.15).
+  - [ ] Exe icon and manifest (`winresource`) (3.15). Needs the Windows SDK's `rc.exe`, so it has to be added and tried on Windows. Without it the exe has no icon and `shell/windows.rs` `set_window_icons` finds nothing to set.
   - [x] Notification avatar rasteriser (3.16, 2026-11-12): `app/src/chat_icons.rs` draws each picker emoji to a 128 px PNG with `resvg` 0.46 (the version GPUI already links) and saves it through `core::save_chat_icon`. The host runs it on a background thread 3 s after start, as `EnsureChatIcons` asks. A test renders all 172 emoji. Not checked: a real notification showing the avatar.
   - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
@@ -247,9 +248,16 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
 
 ## Phase 4: packaging and update path
 
-- [ ] Windows: `cargo build --release`, same installer, same `Cloudroom64Setup.exe` and `client-version.json`.
-- [ ] macOS: assemble `Cloudroom.app` and the DMG without Tauri's bundler; keep the update archive and version JSON. Builds are ad-hoc signed and not notarised, so input-monitoring permission resets on every rebuild (2.6).
-- [ ] Rewrite `make-version.mjs`, `make-mac-release.mjs`, `dev-build.mjs` paths.
+Packaging is one Rust tool, `tools/package` (`cloudroom-package`, 2026-11-12), which replaces the three Node scripts for the GPUI client. The old scripts and `client/release/` are untouched. Output goes to `release-gpui/` (ignored by git) unless `--out` or `CLOUDROOM_RELEASE_DIR` says otherwise. It builds with the new `dist` profile (`release` plus thin LTO, one codegen unit and `strip`), which lives in the root `Cargo.toml` and does not change the old client's release builds.
+
+- [~] Windows: `cargo run -p cloudroom-package -- win` builds the app and the unchanged installer stub, then writes `Cloudroom64Setup.exe` and `client-version.json` in the old format (brotli quality 11, window 24, same trailer). A test reads the file back the way `installer/src/payload.rs` does. Never run on Windows.
+  - The installer expects the app to be `cloudroom.exe`; the GPUI binary is `cloudroom-app.exe` (the name `cloudroom` is taken by the Tauri crate in the same workspace). The payload is just bytes, so the installer writes it under its own name and nothing needs renaming, but check `installer/src/sys.rs` `APP_EXE` once on Windows.
+  - [ ] Exe icon and manifest are still missing (3.15).
+- [x] macOS: `cargo run -p cloudroom-package -- mac` assembles `Cloudroom.app` (same bundle ID, executable name `cloudroom`, icon), signs it ad hoc, and writes `Cloudroom.dmg`, `Cloudroom.app.tar.gz` and `client-version-mac.json`. Run on 2026-11-12: signature verifies, the plist lints, the archive holds the bundle at its root as the updater expects. Builds are not notarised, so input-monitoring permission resets on every rebuild (2.6).
+  - Sizes on arm64: binary 25.5 MB (37 MB without the `dist` profile; the Tauri binary was 22 MB plus the system WebView), update archive 12.5 MB, DMG 14.3 MB.
+  - Not done: the DMG has no background picture or icon layout (Tauri drove Finder with AppleScript for that); it is a plain window with the app and an Applications link. No universal build; the tool builds for the host architecture only.
+  - Not done: nobody has opened the packaged app. Launching it from here would use the real settings and server and raise the input-monitoring prompt, so it is left for a person.
+- [x] `cargo run -p cloudroom-package -- dev` replaces `dev-build.mjs`: it builds with the git hash in the environment and starts the binary. It does not kill a running copy first.
 - [ ] Check dev-build notifications on macOS (hard-coded bundle ID, 3.12).
 
 ## Phase 5: parity QA and cutover
