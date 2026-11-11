@@ -267,7 +267,11 @@ Packaging is one Rust tool, `tools/package` (`cloudroom-package`, 2026-11-12), w
 ## Phase 5: parity QA and cutover
 
 - [ ] Full visual pass over the matrix; animation timing check at sampled frames.
-- [ ] Soak test in a live room for input latency and memory.
+- [~] Soak test in a live room for input latency and memory. First numbers, 2026-11-12, arm64 macOS, `dist` profile, **both displays asleep** (so no frames were presented and rendering cost is not included):
+  - Tool: `app/examples/soak.rs` opens the window like the real binary but without the single-instance check, tray or input-monitoring prompt, so it cannot disturb the installed app. `HOME=<scratch> target/dist/examples/soak <seconds> [--create <dir>]`; with `--create` it starts a cloud and `e2e_peer` can join it.
+  - Memory (`footprint -p`, physical footprint): new client 47 MB in one process at Home, a few seconds after launch. The installed Tauri 0.1.x app, running in the background at the time, was 34 MB + WebKit GPU 16 MB + WebContent 36 MB + Networking 6 MB = about 92 MB. `ps` RSS is not comparable (new 112 MB resident; the old app's pages were mostly compressed after hours in the background).
+  - CPU: 0.11 s of CPU over 20 s idle at Home; 0.15 s over 20 s in a cloud with one peer sending about 7 key events a second.
+  - Still to do with a person at the machine: the same measurements with the display on (O-37, the speaking redraw, only costs when frames are drawn), both apps freshly launched and in the same cloud, and input-to-sound latency.
 - [ ] Ship as an opt-in dev build before the auto-update cutover.
 - [ ] Remove `client/src`, `client/src-tauri` and the Node toolchain after one stable release.
 
