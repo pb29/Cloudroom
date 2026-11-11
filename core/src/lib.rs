@@ -9,7 +9,7 @@ pub mod input;
 #[cfg(target_os = "macos")]
 mod macos_input;
 #[cfg(target_os = "macos")]
-mod macos_window;
+pub mod macos_window;
 pub mod updater;
 pub mod mixer;
 pub mod audio;
@@ -1095,9 +1095,7 @@ static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 /// 백엔드를 켠다. 화면 프레임워크와 무관하며, UI는 돌려받은 수신기로 이벤트(session-message, global-input 등)를 받는다.
 pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedReceiver<shim::CoreEvent>) {
     let _ = APP_STARTED.set(std::time::Instant::now());
-    if std::env::args().any(|argument| argument == "--relaunch") {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-    }
+    wait_for_relaunch();
     migrate_settings_location();
     remove_legacy_cache_files();
     updater::startup_housekeeping();
@@ -1117,6 +1115,25 @@ pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedRece
     input::start(app.clone());
     shim::async_runtime::spawn(background_checks(app.clone()));
     (app, receiver)
+}
+
+/// 앱이 스스로 다시 실행한 경우(--relaunch), 이전 인스턴스가 끝날 때까지 한 번만 기다린다.
+pub fn wait_for_relaunch() {
+    static WAITED: std::sync::Once = std::sync::Once::new();
+    WAITED.call_once(|| {
+        if std::env::args().any(|argument| argument == "--relaunch") {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    });
+}
+
+/// "최소화 시 절전 모드 사용" 설정을 알린다. macOS에서는 꺼져 있으면 창이 숨겨져 있어도 화면용 메시지를 미루지 않는다.
+pub fn set_sleep_on_minimize(enabled: bool) {
+    SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
+    // 끄는 순간 미뤄 둔 메시지가 남지 않게 한다.
+    if !enabled && let Some(shared) = shim::current() {
+        flush_pending_messages(&shared);
+    }
 }
 
 /// 창이 화면에 보이는지 UI가 알려 준다. 숨겨진 동안에는 화면용 메시지를 모아 둔다.

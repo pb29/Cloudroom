@@ -12,6 +12,7 @@ pub mod root;
 pub mod session;
 pub mod settings;
 pub mod shadow;
+pub mod shell;
 pub mod sky;
 pub mod svgpath;
 pub mod theme;

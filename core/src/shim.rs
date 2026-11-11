@@ -34,6 +34,11 @@ pub fn init(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedRecei
     (AppHandle { shared }, receiver)
 }
 
+/// `init`으로 만든 핸들. 아직 초기화하지 않았으면 None.
+pub fn current() -> Option<AppHandle> {
+    SHARED.get().map(|shared| AppHandle { shared: shared.clone() })
+}
+
 /// UI가 메인 스레드에서 작업을 실행해 주는 함수를 등록한다. macOS 권한 요청처럼 메인 스레드가 필요한 곳에서 쓴다. `init` 뒤에 부른다.
 pub fn set_main_thread_dispatcher(f: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static) {
     if let Some(shared) = SHARED.get() { if let Ok(mut slot) = shared.main_thread.lock() { *slot = Some(Arc::new(f)); } }

@@ -11,11 +11,15 @@ anyhow = "1"
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["sync"] }
+tray-icon = "0.25"
+futures = "0.3"
+raw-window-handle = "0.6"
+auto-launch = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Security"] }
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", features = ["test-support"] }
-tray-icon = "0.25"
-futures = "0.3"
 objc2 = "0.6"
-raw-window-handle = "0.6"

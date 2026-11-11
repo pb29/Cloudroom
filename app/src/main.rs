@@ -1,4 +1,4 @@
-use cloudroom_app::{assets, host, root};
+use cloudroom_app::{assets, host, root, shell};
 use gpui_kit::*;
 
 /// 호스트를 앱이 끝날 때까지 붙잡아 둔다. 화면은 여기서 꺼내 구독한다.
@@ -7,9 +7,13 @@ struct HostHandle(#[allow(dead_code)] Entity<host::Host>);
 impl Global for HostHandle {}
 
 fn main() {
+    // 이미 켜져 있으면 그 창을 앞으로 부르고 끝낸다.
+    let Some(claim) = shell::claim_single_instance() else { return };
     // 화면보다 먼저 백엔드를 켠다. 이벤트는 호스트가 받아 간다.
     let (core, events) = cloudroom_core::start(assets::resources_dir());
-    gpui_kit::application().run(move |cx| {
+    let app = gpui_kit::application();
+    let pending = shell::prepare(&app, claim);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         let host = cx.new(|cx| host::Host::new(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
@@ -21,16 +25,14 @@ fn main() {
             ..Default::default()
         };
         let for_window = host.clone();
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| {
             host::Host::attach_window(&for_window, window, cx);
-            // 시스템 시작으로 켜졌으면 최소화해 둔다. 가려진 것은 창 표시 관찰자가 core에 알린다.
-            if cloudroom_core::started_minimized() {
-                window.minimize_window();
-            }
             // 뿌리 화면이 호스트를 보고 입력 단계와 홈을 바꿔 그린다.
             cx.new(|cx| root::Root::new(for_window.clone(), window, cx))
         })
         .expect("window");
         host.update(cx, |host, cx| host.begin(cx));
+        // 설정을 읽은 뒤에 트레이, 닫기 동작, 창 제한을 붙인다. 시스템 시작으로 켜졌으면 여기서 숨긴다.
+        shell::attach(pending, host, window, cx);
     });
 }

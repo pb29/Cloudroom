@@ -27,12 +27,12 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 | --- | --- | --- |
 | `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
 | `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 50 |
-| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge. | 90 |
+| `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell. | 100 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
 
 Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
 
-Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` (works offline; give it `"isGuest": true` and a nickname so it lands on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
+Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` and `e2e_shell` (work offline; give them `"isGuest": true` and a nickname so they land on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
 
 ## Housekeeping
 
@@ -115,9 +115,9 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [x] `set_window_shown` wired through GPUI's window-visibility observer (3.7). See O-3.
   - [x] `exit` and `flash-taskbar` events handled (3.8). See O-4.
   - [x] Server URL reaches `background_checks` at startup through the sound state (3.17).
-  - [ ] Missing commands and runtime setters for tray, menu-bar-only, start-with-system, sleep-on-minimise, minimum window size (3.5, 3.6). Platform shell.
-  - [ ] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9).
-  - [ ] `macos_window::restrict` rewritten for a GPUI window (3.10).
+  - [x] Tray, menu-bar-only, start-with-system and sleep-on-minimise (3.5, 3.6) are handled by the platform shell in `app/` (2026-11-12); core only gained `set_sleep_on_minimize`. The minimum window size is fixed at window creation; `SetMinWindowSize` from the reducer is stored and not applied, since the value never changes.
+  - [~] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9). Written in `shell/windows.rs`, never run.
+  - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
   - [ ] Stale `/assets/...` URLs in soundcore tests and comments (3.11).
   - [ ] Exe icon and manifest (`winresource`) (3.15).
   - [ ] Notification avatar rasteriser (`resvg`) (3.16).
@@ -224,13 +224,22 @@ Effects still forwarded and waiting for a screen: input-access prompt, chat icon
 
 ## Phase 3: platform shell
 
-- [ ] Tray and menu bar item; close and hide behaviour; Dock visibility.
-- [ ] Autostart with `--minimized`; single instance.
-- [ ] Taskbar flash (on only today, see O-4); notification avatars.
+The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_single_instance` first, `prepare` before `run`, and `attach` after the window is open and the host has begun. `Shell` observes the host and follows four settings by itself: tray, menu-bar-only, start-with-system and sleep-on-minimise.
+
+- [~] Tray and menu bar item; close and hide behaviour; Dock visibility. `tray-icon` 0.25 with the old icons, one menu item ("Cloudroom 종료"), left click shows the window. Close hides on macOS always and on Windows while the tray is on; otherwise it quits. The Dock icon hides only with "메뉴 막대에서만 표시" and the tray both on, and returns on show or Dock reopen. Cmd+Q and an app menu with one quit item are new (Tauri supplied them before).
+  - `e2e_shell` (macOS, scratch `HOME`, no server needed) passes 16 checks: hide on close, show, tray on and off, Dock policy, second instance.
+  - Not exercised: a real click on the tray icon and its menu, a real Dock click, Cmd+Q. Windows: nothing.
+- [~] Autostart with `--minimized`; single instance.
+  - Autostart uses `auto-launch` 0.6 with the same name ("Cloudroom"), path rule and LaunchAgent mode as `tauri-plugin-autostart`, so it rewrites the entry the old client made. A failed change rolls the switch back with the old toast. Checked in `e2e_shell`: the plist appears with `--minimized` and is removed again.
+  - Single instance uses the same socket (`/tmp/com_cloudroom_desktop_si.sock`) and, on Windows, the same mutex, window class and `WM_COPYDATA` mark as `tauri-plugin-single-instance`, so the old and new clients also exclude each other. Dev builds use their own name (`…_si_dev.sock`, `…-dev`), so a debug build can run next to the installed app. See O-41.
+  - `--minimized` now hides the window on macOS (and on Windows with the tray on) instead of minimising it (closes O-11). Smoke-run only: the process stays up; nobody looked at the Dock.
+- [~] Taskbar flash: Windows now uses `FlashWindowEx` and can stop (unverified); macOS still only asks for attention (O-4). Notification avatars: not started.
 - [ ] macOS input-monitoring prompt.
-- [ ] Window minimum size (714×519 is set at creation) and aspect limits; no maximise or fullscreen.
+- [~] Window minimum size (714×519 is set at creation) and aspect limits; no maximise or fullscreen. macOS: `core::macos_window::restrict` is applied to the GPUI window and now also greys the green button. Windows: `shell/windows.rs` subclasses the window (`WM_SIZING` clamp, `SC_MAXIMIZE` and caption double-click blocked, `WS_MAXIMIZEBOX` cleared, `WM_INPUT` forwarded to core, window icons). The clamp maths has tests that run on any platform.
+  - Not hand-checked on macOS in the real app: drag every edge and corner (the spike passed the same code path).
+  - Windows code is type-checked only, and only `shell/windows.rs` by itself against `windows-sys` (see O-42). Nothing was run.
 - [~] Follow system light/dark theme. `Root` picks the theme with `ThemeId::effective(settings, system_dark)` from `window.appearance()` and re-syncs on `observe_window_appearance` (2026-11-11). Not hand-checked by switching the OS appearance.
-- [ ] Decide what "최소화 시 절전 모드" means natively: remove it, or stop rendering while hidden. It was a WebView2 memory mode.
+- [~] "최소화 시 절전 모드": the switch now reaches core (`set_sleep_on_minimize`). On macOS it keeps its old second meaning: when off, display messages are not held back while the window is hidden. On Windows it only chose the WebView2 memory mode, so it does nothing now. **Decision for the user:** hide the row on Windows, or give it a new meaning.
 
 ## Phase 4: packaging and update path
 
@@ -260,7 +269,7 @@ Effects still forwarded and waiting for a screen: input-access prompt, chat icon
 - **O-8. Home details not yet confirmed against the CSS:** whether the cloud gradient spans cloud-local y 8..318 (4.5), and whether the greeting still uses the hand-rolled local-time helper (4.10).
 - **O-9. Resolved 2026-11-11.** `room::tests::placement_json_matches_js_number_format` now sorts keys before comparing, so it passes with or without serde_json's `preserve_order`.
 - **O-10. Running the app uses the real settings file and server.** For experiments, run with `HOME` pointed at a scratch folder and `serverUrl` pointed at a local `cloudroom-server` (`PORT=… CLOUDROOM_DATA=…`).
-- **O-11. `--minimized` should hide, not minimise, on macOS.** `main.rs` calls `minimize_window()`. The Tauri client hides the window when started minimised (always on macOS; on Windows only with the tray on). Fix together with the tray.
+- **O-11. Resolved 2026-11-12.** `--minimized` hides the window on macOS, and on Windows while the tray is on.
 - **O-12. The window opened one pixel wide.** The window-limits spike read back a 952×692 content size for a 951×692 request.
 - **O-13. Windows font order.** The CSS stack lists NanumBarunGothic before Malgun Gothic, so Windows users with Nanum installed see Nanum in the Tauri app; the GPUI app goes straight to Malgun.
 - **O-14. Spike examples are throwaway.** `app/examples/spike_*.rs` and the `[dev-dependencies]` block (`gpui-pre` with `test-support`, `image`, `tray-icon`, `futures`, `objc2`, `raw-window-handle`) are committed for reference. Promote what the real code needs and delete the rest.
@@ -286,7 +295,7 @@ Effects still forwarded and waiting for a screen: input-access prompt, chat icon
   - Home's right column (greeting, "구름 찾기", code entry, search) is absolute. The entry row could be flex; the rest sits on cloud art and should stay.
   - Two ways to name a colour: `t.hl` and `rgba(t.pal.hl_soft)`. Converting the whole palette once in `Theme` would remove the `rgba(..)` calls.
 
-- **O-30. Four system toggles only save.** "시스템과 함께 자동 실행", tray / menu bar, "앱을 닫으면 메뉴 막대에서만 표시" and "최소화 시 절전 모드" change `settings.json` but nothing else, because core has no commands for them yet (3.5, 3.6). The old client also rolled the autostart toggle back with a toast when the command failed; add that with the command.
+- **O-30. Resolved 2026-11-12.** The four system toggles are followed by the platform shell, including the autostart roll-back with its toast.
 - **O-31. Settings details that differ from the old client.** The volume dropdowns sit 2 px lower than a centred row would put them, matched with a margin. The disabled balance slider is covered by an invisible blocker instead of `pointer-events: none`. The chat sample's clock is read at each repaint, not when the tab is drawn. The device and pack dropdowns have no disabled state (the CSS has one, the old markup never used it). The diagnostic log lines for "listen-self" and "logging enabled" are not written.
 - **O-32. Every settings change re-syncs all five tabs.** `Root::sync` builds a new `Model` (a full `Settings` clone per tab) on each host notify, including every slider drag step. It is cheap today; if it shows up, pass the model as an `Rc`.
 - **O-33. Emoji SVGs are rasterised at a fixed size.** GPUI draws an SVG image at its intrinsic size, so `emoji.rs` writes a width and height into the root tag: 96 px for emoji shown at 48 px or less, 144 px above that. Sharpness on Retina is not hand-checked. Images load asynchronously, and the picker's first open is visibly slow in a debug build: after 600 ms only the already-cached emoji was drawn in the capture, the other 47 visible cells were still empty. Later opens are instant. Measure in a release build; if it is still visible, load the images when settings opens.
@@ -320,6 +329,15 @@ Effects still forwarded and waiting for a screen: input-access prompt, chat icon
   - The badge and the update popup overlap at the top left, as before. A dev build never checks for updates by itself, so both only show together when the backend sends `update-info`.
   - The update button's background fade follows the hover scale (O-16).
   - No "개발자 도구" row in settings.
+
+- **O-41. Platform shell notes.**
+  - A debug build registers itself for autostart under the name "Cloudroom", replacing the installed app's entry, exactly as the old dev build did. Do not switch "시스템과 함께 자동 실행" on in a debug build with the real `HOME`.
+  - Dev builds do not share the single-instance lock with release builds. The old dev build did.
+  - A process killed with a signal leaves its socket file in `/tmp`; the next start finds nobody listening, removes it and carries on.
+  - If the tray icon cannot be created on Windows, close quits instead of hiding, so the window cannot become unreachable. The old client hid it anyway.
+  - `Shell` reads the settings right after `host.begin()`. This relies on the startup reducer loading settings in the same turn, which it does today.
+  - Hiding is `orderOut:` on macOS and `ShowWindow(SW_HIDE)` on Windows, because GPUI cannot hide one window. The shell tells the host directly, and GPUI's visibility observer reports the same thing a moment later.
+- **O-42. Windows code cannot be built on this Mac.** `core/` and `app/` pull in C code (`aws-lc-sys` through `reqwest`'s rustls), which needs the MSVC headers, so `cargo check --target x86_64-pc-windows-msvc` stops there. The `x86_64-pc-windows-msvc` Rust target is installed, and `app/src/shell/windows.rs` is written to depend on `windows-sys` alone so that it can be type-checked from a scratch crate that includes it with `#[path]`. Everything else under `cfg(windows)` (the `native` module in `shell.rs`, core's Windows paths) has never been compiled since the migration began. The first Windows build should expect small compile errors there.
 
 ### Likely bugs in the original behaviour (ported as-is, marked `FLAG` in `logic/src/`)
 

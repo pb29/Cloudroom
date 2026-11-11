@@ -1335,6 +1335,7 @@ name = "cloudroom-app"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "auto-launch",
  "cloudroom-core",
  "cloudroom-logic",
  "futures",
@@ -1347,6 +1348,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tray-icon",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

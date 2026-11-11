@@ -220,6 +220,17 @@ impl Host {
             .detach();
     }
 
+    /// 백엔드 핸들. 플랫폼 셸이 원시 입력을 등록할 때 쓴다.
+    pub fn core(&self) -> &AppHandle {
+        &self.core
+    }
+
+    /// 창을 숨기거나 다시 보였다고 플랫폼 셸이 알린다. 숨긴 동안에는 화면용 메시지를 미룬다.
+    pub fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
+        core::set_window_shown(&self.core, visible);
+    }
+
     /// 지금 보여 줄 큰 화면. 구름 안이면 구름, 아니면 계정 흐름이 정한 화면.
     pub fn view(&self) -> account::View {
         if self.session.view() == session::View::Session { account::View::Session } else { self.account.view() }
@@ -376,7 +387,7 @@ impl Host {
     }
 
     /// 화면에 토스트를 띄운다.
-    fn toast(&self, text: &str, cx: &mut Context<Self>) {
+    pub fn toast(&self, text: &str, cx: &mut Context<Self>) {
         cx.emit(HostEvent::Session(session::Effect::Toast(text.to_owned())));
     }
 
@@ -722,7 +733,7 @@ impl Host {
     }
 
     /// 바뀐 값 가운데 백엔드가 바로 알아야 하는 것을 알린다 (main.js L2781-2812).
-    // 시스템 시작, 트레이, 메뉴 막대, 절전은 core에 명령이 아직 없다. 값만 저장되고 플랫폼 셸을 만들 때 붙인다.
+    // 시스템 시작, 트레이, 메뉴 막대, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 스스로 맞춘다.
     fn apply_setting_changes(&mut self, before: &Settings, cx: &mut Context<Self>) {
         let now = &self.settings;
         if now.log_enabled != before.log_enabled {
@@ -925,7 +936,7 @@ impl Host {
             }
             E::Log(line) => core::write_diagnostic_log(line),
             E::Console(line) => eprintln!("{line}"),
-            // 트레이, 시스템 시작, 절전은 플랫폼 셸을 만들 때 붙인다. 지금은 화면 쪽에 그대로 알린다.
+            // 트레이, 시스템 시작, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
             E::SetMinimizeToTray { request, .. } | E::SetSleepOnMinimize { request, .. } => {
                 self.queue.push_back(done(request));
                 cx.emit(HostEvent::Startup(effect));
@@ -1123,11 +1134,14 @@ impl Host {
                 return;
             }
             "flash-taskbar" => {
-                // GPUI에는 깜빡임을 끄는 호출이 없어 켤 때만 주의를 끈다.
-                if flag("on")
-                    && let Some(window) = self.window
-                {
-                    let _ = window.update(cx, |_, window, _| window.request_attention());
+                // Windows는 작업표시줄 버튼을 직접 깜빡이고 멈춘다. 그 밖에는 끄는 호출이 없어 켤 때만 주의를 끈다.
+                let on = flag("on");
+                if let Some(window) = self.window {
+                    let _ = window.update(cx, |_, window, _| {
+                        if !crate::shell::flash_taskbar(window, on) && on {
+                            window.request_attention();
+                        }
+                    });
                 }
                 return;
             }

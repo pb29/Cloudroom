@@ -1,7 +1,7 @@
 // macOS 창 제한. Windows의 constrain_live_resize(WM_SIZING)와 같은 규칙을 적용한다.
 // - 창 비율(제목 표시줄 포함)을 MIN_ASPECT..=MAX_ASPECT 안으로 제한한다.
 // - 전체화면과 최대화(초록 버튼, 메뉴, 제목 표시줄 더블클릭)를 막는다.
-// tao가 이미 쓰는 창 delegate 클래스에 windowWillResize:toSize:와 windowShouldZoom:toFrame:을 런타임에 추가한다.
+// 창이 이미 쓰는 delegate 클래스(GPUI는 창 자신)에 windowWillResize:toSize:와 windowShouldZoom:toFrame:을 런타임에 추가한다.
 use std::{
     ffi::{c_char, c_void, CString},
     sync::{atomic::{AtomicU64, Ordering}, OnceLock},
@@ -200,7 +200,84 @@ pub fn restrict(ns_window: *mut c_void) {
             window_should_zoom as *const c_void,
             c"c@:@{CGRect={CGPoint=dd}{CGSize=dd}}".as_ptr(),
         );
+        // 초록 버튼(NSWindowZoomButton = 2)도 눌리지 않게 한다.
+        let send_button: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_set_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) = std::mem::transmute(objc_msgSend as *const ());
+        let zoom_button = send_button(ns_window, selector("standardWindowButton:"), 2);
+        if !zoom_button.is_null() {
+            send_set_bool(zoom_button, selector("setEnabled:"), false);
+        }
         crate::diagnostic_log(format!("macOS window limits: resize={resize_added} zoom={zoom_added}"));
+    }
+}
+
+/// 창 하나를 숨기거나(orderOut:) 다시 앞으로 가져온다(makeKeyAndOrderFront:). 메인 스레드에서 부른다.
+pub fn set_visible(ns_window: *mut c_void, visible: bool) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        let send_arg: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        let name = if visible { c"makeKeyAndOrderFront:" } else { c"orderOut:" };
+        send_arg(ns_window, sel_registerName(name.as_ptr()), std::ptr::null_mut());
+    }
+}
+
+/// 창이 화면에 올라와 있는지 (isVisible). 점검용.
+pub fn is_visible(ns_window: *mut c_void) -> bool {
+    if ns_window.is_null() {
+        return false;
+    }
+    unsafe {
+        let send_bool: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool = std::mem::transmute(objc_msgSend as *const ());
+        send_bool(ns_window, sel_registerName(c"isVisible".as_ptr()))
+    }
+}
+
+/// 앱의 활성화 정책 (0 = 보통, 1 = Dock 아이콘 없음). 점검용.
+pub fn activation_policy() -> isize {
+    unsafe {
+        let send_class: unsafe extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(objc_getClass as *const ());
+        let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_isize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize = std::mem::transmute(objc_msgSend as *const ());
+        let app = send_object(send_class(c"NSApplication".as_ptr()), sel_registerName(c"sharedApplication".as_ptr()));
+        send_isize(app, sel_registerName(c"activationPolicy".as_ptr()))
+    }
+}
+
+/// 닫기 버튼을 누른 것처럼 한다 (performClose:). 점검용. 창을 고치는 중에는 부르지 않는다.
+pub fn perform_close(ns_window: *mut c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        let send_arg: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        send_arg(ns_window, sel_registerName(c"performClose:".as_ptr()), std::ptr::null_mut());
+    }
+}
+
+/// 창이 최소화(Dock)되어 있으면 되돌린다.
+pub fn deminiaturize(ns_window: *mut c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        let send_bool: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool = std::mem::transmute(objc_msgSend as *const ());
+        let send_arg: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+        if send_bool(ns_window, sel_registerName(c"isMiniaturized".as_ptr())) {
+            send_arg(ns_window, sel_registerName(c"deminiaturize:".as_ptr()), std::ptr::null_mut());
+        }
+    }
+}
+
+/// NSView에서 그 창(NSWindow)을 얻는다. GPUI의 원시 핸들은 뷰를 준다.
+pub fn window_of_view(ns_view: *mut c_void) -> *mut c_void {
+    if ns_view.is_null() {
+        return ns_view;
+    }
+    unsafe {
+        let send_object: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        send_object(ns_view, sel_registerName(c"window".as_ptr()))
     }
 }
 
