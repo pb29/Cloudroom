@@ -1,0 +1,12 @@
+//! Cloudroom GPUI 앱의 모듈 모음. 실행 파일과 예제가 함께 쓴다.
+pub mod assets;
+pub mod home;
+pub mod host;
+pub mod notices;
+pub mod prompt;
+pub mod root;
+pub mod shadow;
+pub mod sky;
+pub mod svgpath;
+pub mod theme;
+pub mod ui;

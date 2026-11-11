@@ -1,11 +1,4 @@
-mod assets;
-mod home;
-mod host;
-mod notices;
-mod sky;
-mod svgpath;
-mod theme;
-
+use cloudroom_app::{assets, host, root};
 use gpui_kit::*;
 
 /// 호스트를 앱이 끝날 때까지 붙잡아 둔다. 화면은 여기서 꺼내 구독한다.
@@ -28,28 +21,16 @@ fn main() {
             ..Default::default()
         };
         let for_window = host.clone();
-        let (_, home) = gpui_kit::open_window(options, cx, move |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             host::Host::attach_window(&for_window, window, cx);
             // 시스템 시작으로 켜졌으면 최소화해 둔다. 가려진 것은 창 표시 관찰자가 core에 알린다.
             if cloudroom_core::started_minimized() {
                 window.minimize_window();
             }
-            cx.new(|_| home::Home { theme: theme::Theme::get(theme::ThemeId::Cloudroom), nickname: "게스트".into() })
+            // 뿌리 화면이 호스트를 보고 입력 단계와 홈을 바꿔 그린다.
+            cx.new(|cx| root::Root::new(for_window.clone(), window, cx))
         })
         .expect("window");
-        // 설정이 바뀌면 홈 화면의 테마와 별명을 맞춘다.
-        cx.observe(&host, move |host, cx| {
-            let (theme, nickname) = {
-                let settings = &host.read(cx).settings;
-                (theme::Theme::get(theme::ThemeId::from_setting(&settings.theme)), settings.display_name())
-            };
-            home.update(cx, |home, cx| {
-                home.theme = theme;
-                home.nickname = nickname;
-                cx.notify();
-            });
-        })
-        .detach();
         host.update(cx, |host, cx| host.begin(cx));
     });
 }

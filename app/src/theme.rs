@@ -18,6 +18,8 @@ impl ThemeId {
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub id: ThemeId,
+    /// 테마의 모든 색. 아래 필드에 없는 값은 `rgba`로 바꿔 쓴다.
+    pub pal: Palette,
     pub sky: Rgba, pub surface: Rgba, pub on_accent: Rgba, pub droplet: Rgba, pub entry: Rgba,
     pub hl: Rgba, pub hl_text: Rgba, pub hl_text_soft: Rgba, pub hl_dark: Rgba,
     pub cloud_top: Rgba, pub cloud_base: Rgba, pub cloud_bottom: Rgba,
@@ -27,19 +29,32 @@ pub struct Theme {
     pub greeting: Rgba,
     /// 코드 입력 안내와 아이콘의 대기 색.
     pub home_idle_fg: Rgba,
+    /// 코드 입력 글자색.
+    pub code_input: Rgba,
+    /// 참가 버튼 호버 배경.
+    pub enter_hover_bg: Rgba,
+    /// 참가 버튼 호버 아이콘 색.
+    pub enter_hover_fg: Rgba,
 }
 
 /// 팔레트의 0..255 채널을 GPUI의 0..1 채널로 바꾼다.
-fn c(v: pal::Rgba) -> Rgba { Rgba { r: v.r / 255.0, g: v.g / 255.0, b: v.b / 255.0, a: v.a } }
+pub fn rgba(v: pal::Rgba) -> Rgba { Rgba { r: v.r / 255.0, g: v.g / 255.0, b: v.b / 255.0, a: v.a } }
 
 impl Theme {
     pub fn get(id: ThemeId) -> Self {
         let p: Palette = pal::palette(id.logic());
         Self {
-            id, sky: c(p.sky), surface: c(p.surface), on_accent: c(p.on_accent), droplet: c(p.droplet), entry: c(p.entry),
-            hl: c(p.hl), hl_text: c(p.hl_text), hl_text_soft: c(p.hl_text_soft), hl_dark: c(p.hl_dark),
-            cloud_top: c(p.cloud_top), cloud_base: c(p.cloud_base), cloud_bottom: c(p.cloud_bottom),
-            cloud_shadow: c(p.cloud_shadow_rgb), greeting: c(p.greeting_color), home_idle_fg: c(p.home_idle_fg),
+            id, pal: p, sky: rgba(p.sky), surface: rgba(p.surface), on_accent: rgba(p.on_accent), droplet: rgba(p.droplet), entry: rgba(p.entry),
+            hl: rgba(p.hl), hl_text: rgba(p.hl_text), hl_text_soft: rgba(p.hl_text_soft), hl_dark: rgba(p.hl_dark),
+            cloud_top: rgba(p.cloud_top), cloud_base: rgba(p.cloud_base), cloud_bottom: rgba(p.cloud_bottom),
+            cloud_shadow: rgba(p.cloud_shadow_rgb), greeting: rgba(p.greeting_color), home_idle_fg: rgba(p.home_idle_fg),
+            code_input: rgba(p.code_input_color), enter_hover_bg: rgba(p.enter_hover_bg), enter_hover_fg: rgba(p.enter_hover_fg),
         }
     }
+}
+
+/// 팔레트의 그림자를 GPUI 상자 그림자로 바꾼다. u는 길이에 곱할 배율이다.
+/// GPUI의 blur_radius는 가우시안 sigma라서 CSS blur의 절반을 준다.
+pub fn box_shadow(s: pal::Shadow, u: f32) -> BoxShadow {
+    BoxShadow { color: rgba(s.color).into(), offset: point(px(s.dx * u), px(s.dy * u)), blur_radius: px(s.blur * u / 2.0), spread_radius: px(0.0), inset: false }
 }

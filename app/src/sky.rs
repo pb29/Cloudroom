@@ -1,8 +1,8 @@
 //! 하늘 배경과 구름 그림. main.js의 drawCloud/paintSky를 GPUI 경로 그리기로 옮겼다.
-use crate::{svgpath::{self, Seg}, theme::Theme};
+use crate::{shadow, svgpath::{self, Seg}, theme::Theme};
 use cloudroom_logic::layout;
 use gpui_kit::*;
-use std::sync::OnceLock;
+use std::{cell::RefCell, collections::HashMap, sync::{Arc, OnceLock}};
 
 pub const CLOUD_PATH: &str = "M388.527 317.44H101.915C54.679 317.44 16.386 279.073 16.386 231.744c0-42.356 30.678-77.512 70.979-84.436-.747-4.387-1.158-8.888-1.158-13.489 0-44 35.6-79.669 79.513-79.669 14.343 0 27.786 3.824 39.404 10.482C226.646 30.651 264.524 8.095 307.663 8.095c63.092 0 114.932 48.241 120.801 109.916 37.233 15.702 63.375 52.597 63.375 95.613 0 57.208-46.238 103.593-103.312 103.69Z";
 
@@ -24,30 +24,64 @@ fn build(builder: &mut PathBuilder, ox: f32, oy: f32, s: f32) {
     }
 }
 
+/// 구름 로컬 단위 sigma를 양자화하는 간격(창 크기 변화의 부동소수 잡음이 캐시 키를 늘리지 않게).
+const SIGMA_QUANT: f32 = 64.0;
+/// 캐시 항목 상한. 넘으면 비운다.
+const CACHE_LIMIT: usize = 32;
+
+/// 구워 둔 그림자 이미지와 로컬 단위 위치·크기.
+struct Baked { img: Arc<RenderImage>, origin: (f32, f32), size: (f32, f32) }
+
+/// 그림자 캐시. 같은 색 항목만 유지한다.
+#[derive(Default)]
+struct ShadowCache { color: [u32; 3], entries: HashMap<(u32, u32), Baked> }
+
+thread_local! {
+    static CACHE: RefCell<ShadowCache> = RefCell::new(ShadowCache::default());
+}
+
+/// 마스크를 구워 이미지로 만든다.
+fn bake(color: Rgba, alpha: f32, sigma_units: f32) -> Option<Baked> {
+    let mask = shadow::build_mask(segs(), shadow::TEXELS_PER_UNIT, sigma_units)?;
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let data = shadow::to_bgra(&mask, [to_u8(color.r), to_u8(color.g), to_u8(color.b)], alpha);
+    // RenderImage는 BGRA 바이트를 그대로 받는다.
+    let buf = image::RgbaImage::from_raw(mask.width as u32, mask.height as u32, data)?;
+    Some(Baked { img: Arc::new(RenderImage::new(vec![image::Frame::new(buf)])), origin: mask.origin, size: mask.size })
+}
+
+/// 캐시에서 이미지를 가져온다. 색이 바뀌면 이전 색 항목은 아틀라스에서도 내린다.
+fn cached(window: &mut Window, color: Rgba, alpha: f32, sigma_units: f32) -> Option<(Arc<RenderImage>, (f32, f32), (f32, f32))> {
+    let color_key = [color.r.to_bits(), color.g.to_bits(), color.b.to_bits()];
+    let key = (((sigma_units * SIGMA_QUANT).round() / SIGMA_QUANT).to_bits(), alpha.to_bits());
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.color != color_key || c.entries.len() >= CACHE_LIMIT {
+            for (_, b) in c.entries.drain() { let _ = window.drop_image(b.img); }
+            c.color = color_key;
+        }
+        if !c.entries.contains_key(&key) {
+            let baked = bake(color, alpha, f32::from_bits(key.0))?;
+            c.entries.insert(key, baked);
+        }
+        let b = &c.entries[&key];
+        Some((b.img.clone(), b.origin, b.size))
+    })
+}
+
 /// 구름 하나를 그린다. (ox, oy)는 창 좌표의 구름 원점, k는 스테이지 배율, s는 구름 배율(k 포함)이다.
 /// 캔버스 그림자의 흐림과 y 오프셋은 구름 배율이 아니라 캔버스 전체(k)만 따라간다.
 pub fn paint_cloud(window: &mut Window, theme: &Theme, ox: f32, oy: f32, k: f32, s: f32, alpha: f32, sigma: f32) {
-    // 캔버스의 그림자 흐림을 겹친 굵은 선으로 흉내 낸다.
-    let dy = layout::SHADOW_OFFSET_Y * k;
-    if alpha > 0.0 {
-        const LAYERS: usize = 7;
-        let blur = sigma * layout::SHADOW_BLUR_PER_SIGMA * k;
-        for i in 0..LAYERS {
-            let width = blur * (i as f32 + 1.0) / LAYERS as f32 * 1.4;
-            let mut stroke = PathBuilder::stroke(px(width));
-            build(&mut stroke, ox, oy + dy, s);
-            if let Ok(path) = stroke.build() {
-                let mut color = theme.cloud_shadow;
-                color.a = alpha / LAYERS as f32 * 1.6;
-                window.paint_path(path, color);
-            }
-        }
-        let mut fill = PathBuilder::fill();
-        build(&mut fill, ox, oy + dy, s);
-        if let Ok(path) = fill.build() {
-            let mut color = theme.cloud_shadow;
-            color.a = alpha * 0.8;
-            window.paint_path(path, color);
+    if alpha > 0.0 && s > 0.0 {
+        // 가우시안 sigma(창 px)를 구름 로컬 단위로 바꾼다.
+        let sigma_units = sigma * layout::SHADOW_BLUR_PER_SIGMA / 2.0 * k / s;
+        if let Some((img, origin, size_u)) = cached(window, theme.cloud_shadow, alpha, sigma_units) {
+            let dy = layout::SHADOW_OFFSET_Y * k;
+            let bounds = Bounds {
+                origin: point(px(ox + origin.0 * s), px(oy + dy + origin.1 * s)),
+                size: size(px(size_u.0 * s), px(size_u.1 * s)),
+            };
+            let _ = window.paint_image(bounds, bounds, Corners::default(), img, 0, false);
         }
     }
     let mut body = PathBuilder::fill();
