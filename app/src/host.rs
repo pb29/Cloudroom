@@ -1,0 +1,601 @@
+//! 로직(cloudroom-logic)의 리듀서와 백엔드(cloudroom-core)를 잇는 호스트.
+//!
+//! - core가 보내는 이벤트를 메인 스레드에서 받아 리듀서 입력으로 바꾼다.
+//! - 리듀서가 돌려준 효과를 core 호출로 실행하고, 결과를 다시 입력으로 넣는다.
+//! - 화면이 할 일(전환, 토스트, 채팅, 프로필 등)은 `HostEvent`로 내보낸다. 화면은 이 엔티티를 구독한다.
+//!
+//! 세 리듀서는 main.js의 같은 구간을 겹쳐 옮긴 곳이 있어, 흐름마다 주인을 하나로 정했다.
+//! - 시작 순서와 업데이트: `startup`. (`session::Input::Start`는 쓰지 않는다)
+//! - 입력 단계와 계정 대화상자: `account`.
+//! - 연결, 연결 끊김 팝업과 재시도, 구름 안: `session`. 다른 둘의 `ShowOffline`과 `OfflineCheck` 타이머는 여기로 넘긴다.
+use std::{collections::{HashMap, VecDeque}, future::Future, time::Duration};
+
+use cloudroom_core::{self as core, shim::{AppHandle, CoreEvent, async_runtime}};
+use cloudroom_logic::{account, fields::PromptStep, room::RoomState, session, settings::Settings, sounds, startup};
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::{assets, notices::NoticeStore};
+
+/// 리듀서 하나에 넣을 입력.
+pub enum Msg {
+    /// 시작 흐름.
+    Startup(startup::Input),
+    /// 계정 흐름.
+    Account(account::Input),
+    /// 구름 접속.
+    Session(session::Input),
+}
+
+/// 화면이 처리할 일. 호스트가 직접 실행하지 않는 효과와 core 이벤트가 그대로 나온다.
+#[derive(Debug, Clone)]
+pub enum HostEvent {
+    /// 시작 흐름의 화면 효과.
+    Startup(startup::Effect),
+    /// 계정 흐름의 화면 효과.
+    Account(account::Effect),
+    /// 구름 접속의 화면 효과.
+    Session(session::Effect),
+    /// 호스트가 쓰지 않는 core 이벤트 (global-input 등).
+    Core(CoreEvent),
+}
+
+impl EventEmitter<HostEvent> for Host {}
+
+/// 구름 복귀(resumeSession)를 요청한 쪽.
+enum ResumeWaiter {
+    Startup(u64),
+    Account(u64),
+}
+
+/// 리듀서와 설정을 들고 효과를 실행한다.
+pub struct Host {
+    core: AppHandle,
+    /// 설정 전체. 리듀서가 고치고 `Persist` 효과로 저장한다.
+    pub settings: Settings,
+    /// 시작 순서와 업데이트 팝업.
+    pub startup: startup::Startup,
+    /// 입력 단계와 계정.
+    pub account: account::Account,
+    /// 구름 접속.
+    pub session: session::Session,
+    /// 소리 묶음 목록.
+    pub catalog: sounds::SoundCatalog,
+    /// 한 번만 보여 주는 안내의 기록.
+    pub notices: NoticeStore,
+    /// 설정 창에 보일 출력 장치.
+    pub audio_devices: Vec<startup::OutputDevice>,
+    /// 진단 로그 파일 경로.
+    pub log_path: Option<String>,
+    /// 시작 흐름이 정한 최소 창 크기.
+    pub min_window_size: Option<(u32, u32)>,
+    /// 자리비움 상태 (presence 이벤트).
+    pub sleeping: bool,
+    split_clicks: sounds::SplitClicksSync,
+    queue: VecDeque<Msg>,
+    pumping: bool,
+    timers: HashMap<String, Task<()>>,
+    resume_waiters: VecDeque<ResumeWaiter>,
+    was_joined: bool,
+    window: Option<AnyWindowHandle>,
+    _tasks: Vec<Task<()>>,
+}
+
+/// 지금 시각(ms). 리듀서는 시계를 직접 읽지 않는다.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// JSON에서 문자열 필드를 꺼낸다.
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// 구름 쪽 화면 이름을 계정 쪽 이름으로 바꾼다.
+fn account_view(view: session::View) -> account::View {
+    match view {
+        session::View::Home => account::View::Home,
+        session::View::Prompt => account::View::Prompt,
+        session::View::Session => account::View::Session,
+    }
+}
+
+impl Host {
+    /// core를 켠 뒤 한 번 만든다. `events`는 `core::start`가 돌려준 수신기다.
+    pub fn new(core: AppHandle, mut events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>, cx: &mut Context<Self>) -> Self {
+        let catalog = assets::load_sound_catalog(&core.resources_dir());
+        let startup = startup::Startup::new(assets::changelog(), assets::startup_catalog(&catalog));
+        // core 이벤트를 메인 스레드로 옮긴다.
+        let drain = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                if this.update(cx, |host, cx| host.on_core_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        // core가 메인 스레드에서 해야 하는 일(macOS 권한 요청 등)을 받아 실행한다.
+        let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Box<dyn FnOnce() + Send>>();
+        core::shim::set_main_thread_dispatcher(move |job| {
+            let _ = main_tx.send(job);
+        });
+        let main_jobs = cx.spawn(async move |_, _| {
+            while let Some(job) = main_rx.recv().await {
+                job();
+            }
+        });
+        Self {
+            core,
+            settings: Settings::default(),
+            startup,
+            account: account::Account::new(),
+            session: session::Session::new(cfg!(target_os = "macos")),
+            catalog,
+            notices: NoticeStore::load(NoticeStore::default_path().unwrap_or_default()),
+            audio_devices: Vec::new(),
+            log_path: None,
+            min_window_size: None,
+            sleeping: false,
+            split_clicks: sounds::SplitClicksSync::default(),
+            queue: VecDeque::new(),
+            pumping: false,
+            timers: HashMap::new(),
+            resume_waiters: VecDeque::new(),
+            was_joined: false,
+            window: None,
+            _tasks: vec![drain, main_jobs],
+        }
+    }
+
+    /// 시작 순서를 돌리기 시작한다 (initialize).
+    pub fn begin(&mut self, cx: &mut Context<Self>) {
+        self.send(Msg::Startup(startup::Input::Begin), cx);
+    }
+
+    /// 창을 붙인다. 창이 가려지거나 다시 보일 때 core에 알리고, 작업표시줄 깜빡임에 이 창을 쓴다.
+    pub fn attach_window(host: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        host.update(cx, |host, _| host.window = Some(window.window_handle()));
+        let weak = host.downgrade();
+        window
+            .observe_window_visibility(move |visibility, _, cx| {
+                let _ = weak.update(cx, |host, _| core::set_window_shown(&host.core, visibility.is_visible()));
+            })
+            .detach();
+    }
+
+    /// 지금 보여 줄 큰 화면. 구름 안이면 구름, 아니면 계정 흐름이 정한 화면.
+    pub fn view(&self) -> account::View {
+        if self.session.view() == session::View::Session { account::View::Session } else { self.account.view() }
+    }
+
+    /// 입력 하나를 넣고, 이어지는 입력이 없을 때까지 처리한다.
+    pub fn send(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        self.queue.push_back(msg);
+        if self.pumping {
+            return;
+        }
+        self.pumping = true;
+        while let Some(msg) = self.queue.pop_front() {
+            self.dispatch(msg, cx);
+        }
+        self.pumping = false;
+        cx.notify();
+    }
+
+    fn dispatch(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        let now = now_ms();
+        match msg {
+            Msg::Startup(input) => {
+                for effect in self.startup.handle(now, &mut self.settings, input) {
+                    self.run_startup(effect, cx);
+                }
+            }
+            Msg::Account(input) => {
+                for effect in self.account.handle(now, &mut self.settings, input) {
+                    self.run_account(effect, cx);
+                }
+            }
+            Msg::Session(input) => {
+                for effect in self.session.handle(now, &mut self.settings, input) {
+                    self.run_session(effect, cx);
+                }
+                // 구름에 들어오거나 나간 것을 계정 흐름에 알린다.
+                let joined = self.session.is_joined();
+                if joined != self.was_joined {
+                    self.was_joined = joined;
+                    self.queue.push_back(Msg::Account(account::Input::SessionJoined(joined)));
+                }
+            }
+        }
+    }
+
+    // ----- 실행 도우미 -----
+
+    /// core의 비동기 호출을 tokio에서 돌리고, 끝나면 결과를 입력으로 넣는다.
+    fn call<F, T>(&self, cx: &mut Context<Self>, future: F, done: impl FnOnce(Result<T, String>) -> Option<Msg> + 'static)
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let handle = async_runtime::spawn(future);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await.map_err(|e| e.to_string());
+            let _ = this.update(cx, |host, cx| {
+                if let Some(msg) = done(result) {
+                    host.send(msg, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 타이머를 건다. 같은 이름이 있으면 바꾼다.
+    fn start_timer(&mut self, key: String, every: Duration, repeat: bool, cx: &mut Context<Self>, fire: impl Fn() -> Msg + 'static) {
+        let name = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(every).await;
+                let alive = this.update(cx, |host, cx| {
+                    if !repeat {
+                        host.timers.remove(&name);
+                    }
+                    host.send(fire(), cx);
+                });
+                if alive.is_err() || !repeat {
+                    break;
+                }
+            }
+        });
+        self.timers.insert(key, task);
+    }
+
+    /// 설정을 저장하고 소리 상태를 다시 맞춘다 (persist, main.js L3045). 저장 오류는 JS처럼 콘솔에만 남긴다.
+    fn persist(&mut self) {
+        if let Err(error) = core::save_settings(self.settings.clone()) {
+            eprintln!("{error}");
+        }
+        self.sync_split_clicks();
+        self.sync_sound_state();
+    }
+
+    /// 누르고 뗄 때 소리가 나뉘는 입력 목록을 core에 알린다 (syncSplitClicks).
+    fn sync_split_clicks(&mut self) {
+        let audio = assets::audio_settings(&self.settings);
+        if let Some(args) = self.split_clicks.sync(&self.catalog, &audio) {
+            core::set_split_clicks(args.kinds.iter().filter_map(|&kind| u8::try_from(kind).ok()).collect());
+        }
+    }
+
+    /// 소리 상태를 core에 알린다 (syncSoundState).
+    // 구름 화면을 붙일 때 호스트가 RoomState를 들고 여기에 넘겨야 다른 참가자의 소리 묶음과 자리가 전달된다.
+    fn sync_sound_state(&mut self) {
+        let audio = assets::audio_settings(&self.settings);
+        match assets::core_sound_state(&audio, &RoomState::default()) {
+            Ok(state) => core::soundcore::set_sound_state(self.core.clone(), state),
+            Err(error) => eprintln!("sound state: {error}"),
+        }
+    }
+
+    /// 서버 API를 부른다.
+    fn api(&self, cx: &mut Context<Self>, server_url: String, method: account::Method, path: String, token: Option<String>, body: Option<Value>, done: impl FnOnce(Result<Value, String>) -> Option<Msg> + 'static) {
+        let future = core::api_request(server_url, method.as_str().to_owned(), path, token, body);
+        self.call(cx, future, move |result| done(result.and_then(|inner| inner)));
+    }
+
+    /// 구름 복귀를 시작하고, 결과를 받을 쪽을 적어 둔다.
+    fn resume(&mut self, waiter: ResumeWaiter) {
+        self.resume_waiters.push_back(waiter);
+        self.queue.push_back(Msg::Session(session::Input::Resume));
+    }
+
+    /// 연결 끊김 팝업 상태를 시작·계정 흐름에 알린다.
+    fn offline_changed(&mut self, offline: bool) {
+        self.queue.push_back(Msg::Startup(startup::Input::OfflineChanged(offline)));
+        self.queue.push_back(Msg::Account(account::Input::OfflineChanged(offline)));
+    }
+
+    /// 알림음을 재생한다 (playNotification, main.js L2411).
+    fn play_notification(&self, id: &str, cx: &mut Context<Self>) {
+        let s = &self.settings;
+        if (s.mute_on_idle && self.sleeping) || (s.mute_others && s.mute_notifications_on_mute) || s.notification_sounds.get(id) == Some(&false) {
+            return;
+        }
+        let Some(url) = self.catalog.notification_url(id).map(str::to_owned) else { return };
+        let gain = (f32::from(s.volume) / 100.0).clamp(0.0, 1.0);
+        if gain <= 0.0 {
+            return;
+        }
+        let engine = self.core.state::<core::audio::AudioEngine>();
+        self.call(cx, core::play_sound(self.core.clone(), engine, url, gain, None, None, None, None, None, None), |_| None);
+    }
+
+    // ----- 시작 흐름의 효과 -----
+
+    fn run_startup(&mut self, effect: startup::Effect, cx: &mut Context<Self>) {
+        use startup::{Effect as E, Input as I};
+        let done = |request: u64| Msg::Startup(I::Done { request, result: Ok(()) });
+        match effect {
+            E::GetDiagnosticLogPath { request } => {
+                let result = core::get_diagnostic_log_path();
+                self.log_path = result.clone().ok();
+                self.queue.push_back(Msg::Startup(I::LogPath { request, result }));
+            }
+            // 이벤트는 처음부터 한 통로로 받고 있다.
+            E::InstallEventListeners { request } | E::ListenUpdateProgress { request } => self.queue.push_back(done(request)),
+            E::AppVersion { request } => self.queue.push_back(Msg::Startup(I::VersionKnown { request, result: Ok(core::app_version()) })),
+            E::AppBuild { request } => {
+                let build = core::app_build().map(|build| startup::BuildInfo { hash: Some(build.hash) });
+                self.queue.push_back(Msg::Startup(I::BuildKnown { request, result: Ok(build) }));
+            }
+            E::LoadSettings { request } => {
+                let result = serde_json::to_value(core::load_settings()).map_err(|e| e.to_string());
+                self.queue.push_back(Msg::Startup(I::SettingsLoaded { request, result }));
+            }
+            E::MarkNoticeSeen(notice) => self.notices.mark(notice),
+            E::Persist { request } => {
+                self.persist();
+                if let Some(request) = request {
+                    self.queue.push_back(done(request));
+                }
+            }
+            // 예전 채팅 기록은 webview 저장소에 있어 여기서는 옮길 것이 없다.
+            E::MigrateLegacyChatCache => {}
+            E::SetMinWindowSize { width, height } => self.min_window_size = Some((width, height)),
+            E::SendSoundCatalog => {
+                match assets::core_catalog(&self.catalog) {
+                    Ok(catalog) => core::soundcore::set_sound_catalog(catalog),
+                    Err(error) => eprintln!("sound catalog: {error}"),
+                }
+                self.sync_sound_state();
+            }
+            // 네이티브 오디오는 사용자 동작으로 깨울 필요가 없다.
+            E::ArmAudioUnlock => {}
+            E::ListOutputDevices { request } => {
+                let future = async { core::list_output_devices() };
+                self.call(cx, future, move |result| {
+                    let result = result.map(|list| list.into_iter().map(|d| startup::OutputDevice { id: d.id, name: d.name }).collect());
+                    Some(Msg::Startup(I::DevicesListed { request, result }))
+                });
+            }
+            E::SetAudioDevices(devices) => self.audio_devices = devices,
+            E::SetOutputDevice { request, name } => {
+                let engine = self.core.state::<core::audio::AudioEngine>();
+                self.call(cx, core::set_output_device(engine, name), move |result| {
+                    Some(Msg::Startup(I::Done { request, result: result.and_then(|inner| inner).map(|_| ()) }))
+                });
+            }
+            E::SetRandomAlphaRows { request, enabled } => {
+                core::set_random_alpha_rows(enabled);
+                self.queue.push_back(done(request));
+            }
+            E::SetChatAlerts { tray, flash } => core::set_chat_alerts(tray, flash),
+            E::SyncSplitClicks => self.sync_split_clicks(),
+            E::ResumeSession { request } => self.resume(ResumeWaiter::Startup(request)),
+            E::PingServer { request, server_url } => {
+                self.call(cx, core::ping_server(server_url), move |result| Some(Msg::Startup(I::PingFinished { request, reachable: result.unwrap_or(false) })));
+            }
+            E::CheckUpdate { request, server_url } => {
+                self.call(cx, core::check_update(server_url), move |result| {
+                    let result = result.and_then(|inner| inner).and_then(|info| match info {
+                        Some(info) => serde_json::to_value(info).and_then(serde_json::from_value).map(Some).map_err(|e| e.to_string()),
+                        None => Ok(None),
+                    });
+                    Some(Msg::Startup(I::UpdateChecked { request, result }))
+                });
+            }
+            E::UpdateState { request } => {
+                let result = match core::update_state() {
+                    Some(state) => serde_json::from_value(state).map(Some).map_err(|e| e.to_string()),
+                    None => Ok(None),
+                };
+                self.queue.push_back(Msg::Startup(I::UpdateStateFetched { request, result }));
+            }
+            E::ApplyUpdate { request, info } => {
+                let core_info = serde_json::to_value(&info).and_then(serde_json::from_value::<core::updater::UpdateInfo>);
+                match core_info {
+                    Ok(info) => {
+                        self.call(cx, core::apply_update(self.core.clone(), info), move |result| {
+                            Some(Msg::Startup(I::UpdateApplied { request, result: result.and_then(|inner| inner) }))
+                        });
+                    }
+                    Err(error) => self.queue.push_back(Msg::Startup(I::UpdateApplied { request, result: Err(error.to_string()) })),
+                }
+            }
+            E::Api { request, server_url, method, path, token, body } => {
+                self.api(cx, server_url, method, path, token, body, move |result| {
+                    Some(Msg::Startup(I::ApiFinished { request, result: result.map_err(account::ApiError) }))
+                });
+            }
+            E::EnterHome => self.queue.push_back(Msg::Account(account::Input::EnterHome)),
+            E::ShowPrompt { step, error } => self.show_prompt(step, error),
+            E::ShowOffline => self.queue.push_back(Msg::Session(session::Input::ShowOffline)),
+            E::StartTimer { id, interval_ms, repeat } => {
+                self.start_timer(format!("startup:{id:?}"), Duration::from_millis(interval_ms), repeat, cx, move || Msg::Startup(I::Timer(id)));
+            }
+            E::Log(line) => core::write_diagnostic_log(line),
+            E::Console(line) => eprintln!("{line}"),
+            // 트레이, 시스템 시작, 절전은 플랫폼 셸을 만들 때 붙인다. 지금은 화면 쪽에 그대로 알린다.
+            E::SetMinimizeToTray { request, .. } | E::SetSleepOnMinimize { request, .. } => {
+                self.queue.push_back(done(request));
+                cx.emit(HostEvent::Startup(effect));
+            }
+            E::SetStartWithSystem { .. }
+            | E::MountDevBadge { .. }
+            | E::ApplyTheme
+            | E::ListenSystemTheme
+            | E::EnsureChatIcons { .. }
+            | E::OpenChangelog { .. }
+            | E::RefreshUpdatePopup
+            | E::Toast(_) => cx.emit(HostEvent::Startup(effect)),
+        }
+    }
+
+    /// 입력 단계를 연다 (showPrompt). 계정 흐름이 화면을 맡는다.
+    fn show_prompt(&mut self, step: PromptStep, error: String) {
+        self.queue.push_back(Msg::Account(account::Input::Show { step, value: String::new(), error, cancelable: false }));
+    }
+
+    // ----- 계정 흐름의 효과 -----
+
+    fn run_account(&mut self, effect: account::Effect, cx: &mut Context<Self>) {
+        use account::{Effect as E, Input as I};
+        match effect {
+            E::Api { request, server_url, method, path, token, body } => {
+                self.api(cx, server_url, method, path, token, body, move |result| {
+                    Some(Msg::Account(I::ApiFinished { request, result: result.map_err(account::ApiError) }))
+                });
+            }
+            E::Persist { request } => {
+                self.persist();
+                if let Some(request) = request {
+                    self.queue.push_back(Msg::Account(I::PersistFinished { request }));
+                }
+            }
+            E::StartTimer { id, interval_ms, repeat } => {
+                self.start_timer(format!("account:{id:?}"), Duration::from_millis(interval_ms), repeat, cx, move || Msg::Account(I::Timer(id)));
+            }
+            E::CancelTimer(id) => {
+                self.timers.remove(&format!("account:{id:?}"));
+            }
+            E::SendNick => {
+                // sendNick (main.js L1787): 구름 안일 때만 바뀐 별명을 알린다.
+                if self.session.is_joined() {
+                    let message = serde_json::json!({ "t": "nick", "nick": self.settings.display_name() }).to_string();
+                    let session = self.core.state::<core::SessionState>();
+                    self.call(cx, core::send_session_text(session, message), |_| None);
+                }
+            }
+            E::LeaveSession => self.queue.push_back(Msg::Session(session::Input::Leave { keep_seat: false })),
+            E::ClearChatCache => core::cachefile::clear_chat_cache(),
+            E::ShowOffline => self.queue.push_back(Msg::Session(session::Input::ShowOffline)),
+            E::ResumeSession { request } => self.resume(ResumeWaiter::Account(request)),
+            E::Log(line) => core::write_diagnostic_log(line),
+            E::ConsoleError(line) => eprintln!("{line}"),
+            E::SetView(_) | E::FocusInput | E::CloseSettings | E::OpenSettingsAccountTab => cx.emit(HostEvent::Account(effect)),
+        }
+    }
+
+    // ----- 구름 접속의 효과 -----
+
+    fn run_session(&mut self, effect: session::Effect, cx: &mut Context<Self>) {
+        use session::{Effect as E, Input as I};
+        match effect {
+            E::Connect(params) => {
+                let p = *params;
+                let attempt = p.connection_id;
+                let session = self.core.state::<core::SessionState>();
+                let future = core::connect_session(
+                    self.core.clone(), session, p.server_url, p.nickname, p.token, p.key_sound, p.mouse_sound, p.pen_sound, p.create, p.code,
+                    Some(p.random), Some(p.emoji), p.resume_key, p.ticket, p.gid, Some(p.public), Some(p.chat), p.connection_id,
+                );
+                self.call(cx, future, move |result| Some(Msg::Session(I::ConnectFinished { attempt, result: result.and_then(|inner| inner) })));
+            }
+            E::Disconnect { leave } => {
+                let session = self.core.state::<core::SessionState>();
+                self.call(cx, core::disconnect_session(session, Some(leave)), |result| {
+                    Some(Msg::Session(I::DisconnectFinished { result: result.and_then(|inner| inner) }))
+                });
+            }
+            E::CheckReachable { check, server_url } => {
+                self.call(cx, core::ping_server(server_url), move |result| Some(Msg::Session(I::Reachable { check, ok: result.unwrap_or(false) })));
+            }
+            E::Persist => self.persist(),
+            E::StartTimer { id, after_ms } => {
+                let fire = id.clone();
+                self.start_timer(format!("session:{id:?}"), Duration::from_millis(after_ms), false, cx, move || Msg::Session(I::Timer(fire.clone())));
+            }
+            E::CancelTimer(id) => {
+                self.timers.remove(&format!("session:{id:?}"));
+            }
+            E::PlayNotification(id) => self.play_notification(id, cx),
+            E::Log(line) => core::write_diagnostic_log(line),
+            E::ConsoleError(line) => eprintln!("{line}"),
+            E::ShowOffline { .. } => {
+                self.offline_changed(true);
+                cx.emit(HostEvent::Session(effect));
+            }
+            E::ClearOffline => {
+                self.offline_changed(false);
+                cx.emit(HostEvent::Session(effect));
+            }
+            // 네이티브 오디오는 깨울 필요가 없다.
+            E::UnlockAudio => {}
+            E::CheckForUpdate => self.queue.push_back(Msg::Startup(startup::Input::CheckForUpdate)),
+            E::FetchMe => {
+                let (server_url, token) = (self.settings.server_url.clone(), self.settings.token.clone());
+                self.api(cx, server_url, account::Method::Get, "api/me".to_owned(), token, None, |result| {
+                    let me = result.map(|v| session::Me { username: text(&v, "username"), nickname: text(&v, "nickname"), handle: text(&v, "handle") });
+                    Some(Msg::Session(I::MeFetched(me)))
+                });
+            }
+            E::ShowPrompt { step, error } => {
+                let step = match step {
+                    session::PromptStep::Username => PromptStep::Username,
+                    session::PromptStep::Nickname => PromptStep::Nickname,
+                };
+                self.show_prompt(step, error.unwrap_or_default());
+            }
+            E::ResumeFinished { joined } => match self.resume_waiters.pop_front() {
+                Some(ResumeWaiter::Startup(request)) => self.queue.push_back(Msg::Startup(startup::Input::Resumed { request, joined })),
+                Some(ResumeWaiter::Account(request)) => self.queue.push_back(Msg::Account(account::Input::Resumed { request, joined })),
+                None => {}
+            },
+            E::View(session::ViewEffect::Changed(view)) => {
+                self.queue.push_back(Msg::Account(account::Input::ViewChanged(account_view(view))));
+                cx.emit(HostEvent::Session(E::View(session::ViewEffect::Changed(view))));
+            }
+            // 입력 권한 안내, 알림, 채팅, 프로필, 자리 배치, 화면 갱신은 구름 화면이 맡는다.
+            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::Chat(_) | E::Profile(_) | E::Audio(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
+        }
+    }
+
+    // ----- core 이벤트 -----
+
+    fn on_core_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        let p = &event.payload;
+        let connection_id = p.get("connectionId").and_then(Value::as_u64).unwrap_or(0);
+        let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let msg = match event.name.as_str() {
+            "session-message" => Msg::Session(session::Input::ServerMessage {
+                connection_id,
+                raw: text(p, "text").unwrap_or_default(),
+                notified: flag("notified"),
+                toasted: flag("toasted"),
+            }),
+            "session-binary" => {
+                let data = p.get("data").and_then(|v| serde_json::from_value::<Vec<u8>>(v.clone()).ok()).unwrap_or_default();
+                Msg::Session(session::Input::ServerBinary { connection_id, data, played: flag("played") })
+            }
+            "session-closed" => Msg::Session(session::Input::Closed { connection_id, reason: text(p, "reason").unwrap_or_default() }),
+            "server-unreachable" => Msg::Session(session::Input::ServerUnreachable),
+            "update-info" => Msg::Startup(startup::Input::UpdateInfo(serde_json::from_value(p.clone()).ok())),
+            "update-state" => Msg::Startup(startup::Input::UpdateState(serde_json::from_value(p.clone()).ok())),
+            "update-progress" => {
+                let number = |key: &str| p.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+                Msg::Startup(startup::Input::UpdateProgress { received: number("received"), total: number("total") })
+            }
+            "presence" => {
+                self.sleeping = flag("sleeping");
+                cx.emit(HostEvent::Core(event.clone()));
+                Msg::Session(session::Input::SleepingChanged(self.sleeping))
+            }
+            "exit" => {
+                cx.quit();
+                return;
+            }
+            "flash-taskbar" => {
+                // GPUI에는 깜빡임을 끄는 호출이 없어 켤 때만 주의를 끈다.
+                if flag("on")
+                    && let Some(window) = self.window
+                {
+                    let _ = window.update(cx, |_, window, _| window.request_attention());
+                }
+                return;
+            }
+            _ => {
+                cx.emit(HostEvent::Core(event));
+                return;
+            }
+        };
+        self.send(msg, cx);
+    }
+}

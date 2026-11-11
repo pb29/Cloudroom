@@ -1207,7 +1207,11 @@ name = "cloudroom-app"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "cloudroom-core",
+ "cloudroom-logic",
  "gpui-kit",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1216,6 +1220,7 @@ version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cloudroom-logic",
  "cpal",
  "directories",
  "futures-util",
@@ -1232,6 +1237,14 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cloudroom-logic"
+version = "0.1.10"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
