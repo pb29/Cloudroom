@@ -2,6 +2,7 @@
 //! 반드시 HOME을 빈 폴더로 두고, 그 안의 settings.json이 로컬 서버(http://localhost:포트)를 가리키고 게스트 별명이 있게 한 뒤 실행한다.
 //! 실행: HOME=<빈 폴더> cargo run -p cloudroom-app --example e2e_session <저장폴더> [서버 PID]
 //! 띄운 구름의 코드를 <저장폴더>/code.txt에 적는다. 그 코드로 다른 참가자가 들어와 입력을 보내면 참가자 줄과 말하는 중 표시, 사용자 음량도 확인한다.
+//! 다른 참가자는 `cargo run -p cloudroom-core --example e2e_peer <서버 주소> <저장폴더>`가 맡는다. tools/e2e.sh가 서버와 함께 띄운다.
 //! 서버 PID를 주면 마지막에 서버를 꺼서 연결 끊김 창이 뜨는지 본다.
 use cloudroom_app::home::HomeEvent;
 use cloudroom_app::session::chat::ChatEvent;
@@ -21,6 +22,7 @@ fn main() {
     let server_pid = std::env::args().nth(2);
     std::fs::create_dir_all(&out).ok();
     let _ = std::fs::remove_file(out.join("code.txt"));
+    let _ = std::fs::remove_file(out.join("peer-leave.txt"));
     // 실제 서버와 실제 설정을 건드리지 않게, 켜기 전에 설정 파일이 로컬 주소를 가리키는지 확인한다.
     let url = cloudroom_core::load_settings().server_url;
     assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
@@ -231,6 +233,8 @@ fn main() {
                     emit(cx, SessionEvent::ToggleUserMute(guest));
                     wait(700).await;
                     check("음소거를 풀면 다시 켜짐", spoke.get() > before);
+                    // 상대역(core의 e2e_peer 예제)에게 이제 나가라고 알린다.
+                    let _ = std::fs::write(out.join("peer-leave.txt"), "leave");
                     // 서버는 나간 사람의 자리를 얼마 동안 남겨 둔다. 그동안 줄은 오프라인으로 흐리게 남는다.
                     let gone = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).room.member(guest).is_none_or(|m| m.offline));
                     for _ in 0..80 {
