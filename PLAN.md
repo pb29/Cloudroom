@@ -26,7 +26,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 | Crate | Role | Tests |
 | --- | --- | --- |
 | `logic/` (`cloudroom-logic`) | Pure reducers, rules, layout, palette, settings model. No clock, I/O or platform deps. | 313 |
-| `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 51 |
+| `core/` (`cloudroom-core`) | Backend: network, audio, input hook, updater, settings files. Emits events on one channel. | 51 + 1 against a local server |
 | `app/` (`cloudroom-app`) | GPUI app, built as a library plus a thin binary so examples and tests can use its modules: host glue, assets, notices, `ui/` primitives, home screen, prompt card, settings shell and its five tabs, emoji picker, changelog dialog, session screen with its member menu, profile dialog and chat panel, update popup and dev-build badge, platform shell, embedded assets, notification icons. | 108 |
 | `tools/package/` (`cloudroom-package`) | Builds and packages the GPUI client: macOS app, DMG and update archive; Windows setup exe; dev build. | 4 |
 | `tools/ui-baseline/` | Runs the real `main.js` in headless Chrome with a mocked Tauri bridge: 101 scenarios × 3 themes × 4 viewports. Lives on the local branch `ui-baseline-tool` (commit `d1c6af1`), not on `gpui-migration`. | n/a |
@@ -38,7 +38,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
 ## Housekeeping
 
 - [x] Re-authored all local commits with the local git identity (2026-11-11). Nothing is pushed.
-- [ ] Decide whether `HANDOFF.md` is still needed now that this file exists.
+- [x] `HANDOFF.md` is not in the tree any more; this file is the only status document.
 
 ## Phase 0: baseline, harness, spikes
 
@@ -124,7 +124,9 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [x] Notification avatar rasteriser (3.16, 2026-11-12): `app/src/chat_icons.rs` draws each picker emoji to a 128 px PNG with `resvg` 0.46 (the version GPUI already links) and saves it through `core::save_chat_icon`. The host runs it on a background thread 3 s after start, as `EnsureChatIcons` asks. A test renders all 172 emoji. Not checked: a real notification showing the avatar.
   - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
-  - [ ] `guest-rejoin.test.js` (7 end-to-end scenarios against the real server) is not ported. It is possible now that the session reducer and host exist.
+  - [x] `guest-rejoin.test.js` is ported (2026-11-12): `core/tests/guest_rejoin.rs` runs the session reducer against the real local server with a small WebSocket transport of its own, and all seven scenarios pass, including the server restart with tickets. It needs `cargo build -p cloudroom-server` first and skips itself when the server binary is missing. Run: `cargo test -p cloudroom-core --test guest_rejoin`.
+    - The harness runs each `Disconnect` to the end before the next input, so the "rapid re-entry waits for the previous disconnect" scenario cannot fail in it; the ordering inside `Host` is only covered by `e2e_session`.
+    - Found while porting: when the first server message is not `joined` (a new guest's `gid`, or an error), `core::connect_session` returns that one message and the rest arrive as events. So a guest's very first connection shows the "waiting" notice for a moment and the seat key arrives after the call returns. Same code as the old client; not changed.
 - [x] One typed settings model. `logic::settings::Settings` replaces `SessionPrefs`, `AccountPrefs`, `StartupPrefs`, `SeatSettings`, and is re-exported as `core::Preferences`. A test pins the full key list. See O-2.
 - [x] Event pump and effect executor (`app/src/host.rs`). Core events are drained on the main thread; core futures stay on core's tokio runtime; every reducer effect is either executed or forwarded as a `HostEvent`.
   - Verified in a sandboxed home folder: offline start with retries; guest → home and no account → username prompt against a local `cloudroom-server`.
@@ -251,7 +253,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
 Packaging is one Rust tool, `tools/package` (`cloudroom-package`, 2026-11-12), which replaces the three Node scripts for the GPUI client. The old scripts and `client/release/` are untouched. Output goes to `release-gpui/` (ignored by git) unless `--out` or `CLOUDROOM_RELEASE_DIR` says otherwise. It builds with the new `dist` profile (`release` plus thin LTO, one codegen unit and `strip`), which lives in the root `Cargo.toml` and does not change the old client's release builds.
 
 - [~] Windows: `cargo run -p cloudroom-package -- win` builds the app and the unchanged installer stub, then writes `Cloudroom64Setup.exe` and `client-version.json` in the old format (brotli quality 11, window 24, same trailer). A test reads the file back the way `installer/src/payload.rs` does. Never run on Windows.
-  - The installer expects the app to be `cloudroom.exe`; the GPUI binary is `cloudroom-app.exe` (the name `cloudroom` is taken by the Tauri crate in the same workspace). The payload is just bytes, so the installer writes it under its own name and nothing needs renaming, but check `installer/src/sys.rs` `APP_EXE` once on Windows.
+  - The installer expects the app to be `cloudroom.exe`; the GPUI binary is `cloudroom-app.exe` (the name `cloudroom` is taken by the Tauri crate in the same workspace). The payload is just bytes and `installer/src/install.rs` writes it as `APP_EXE` (`cloudroom.exe`), so nothing needs renaming.
   - [ ] Exe icon and manifest are still missing (3.15).
 - [x] macOS: `cargo run -p cloudroom-package -- mac` assembles `Cloudroom.app` (same bundle ID, executable name `cloudroom`, icon), signs it ad hoc, and writes `Cloudroom.dmg`, `Cloudroom.app.tar.gz` and `client-version-mac.json`. Run on 2026-11-12: signature verifies, the plist lints, the archive holds the bundle at its root as the updater expects. Builds are not notarised, so input-monitoring permission resets on every rebuild (2.6).
   - Sizes on arm64: binary 25.5 MB (37 MB without the `dist` profile; the Tauri binary was 22 MB plus the system WebView), update archive 12.5 MB, DMG 14.3 MB.
