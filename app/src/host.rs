@@ -275,6 +275,93 @@ impl Host {
         }
     }
 
+    // ----- 설정 창 -----
+
+    /// 설정 창에서 값을 고친다. save가 거짓이면 슬라이더를 끄는 중이라 소리만 맞추고 저장은 하지 않는다 (main.js L2760, L2774).
+    pub fn edit_settings(&mut self, apply: &dyn Fn(&mut Settings), save: bool, cx: &mut Context<Self>) {
+        let before = self.settings.clone();
+        apply(&mut self.settings);
+        self.apply_setting_changes(&before, cx);
+        if save { self.persist() } else { self.sync_sound_state() }
+        cx.notify();
+    }
+
+    /// 설정 창의 모든 값을 기본값으로 되돌린다 (resetAllSettings, main.js L3110).
+    pub fn reset_settings(&mut self, cx: &mut Context<Self>) {
+        let before = self.settings.clone();
+        let pack = |category| self.catalog.default_pack(category);
+        self.settings.reset_preferences(pack(sounds::Category::Key), pack(sounds::Category::Mouse), pack(sounds::Category::Pen));
+        self.apply_setting_changes(&before, cx);
+        self.persist();
+        cx.notify();
+    }
+
+    /// 바뀐 값 가운데 백엔드가 바로 알아야 하는 것을 알린다 (main.js L2781-2812).
+    // 시스템 시작, 트레이, 메뉴 막대, 절전은 core에 명령이 아직 없다. 값만 저장되고 플랫폼 셸을 만들 때 붙인다.
+    fn apply_setting_changes(&mut self, before: &Settings, cx: &mut Context<Self>) {
+        let now = &self.settings;
+        if now.log_enabled != before.log_enabled {
+            core::set_logging(now.log_enabled);
+        }
+        if now.input_log_enabled != before.input_log_enabled {
+            core::set_input_logging(now.input_log_enabled);
+        }
+        if now.random_alpha_rows != before.random_alpha_rows {
+            core::set_random_alpha_rows(now.random_alpha_rows);
+        }
+        if (now.chat_tray_notify, now.chat_taskbar_flash) != (before.chat_tray_notify, before.chat_taskbar_flash) {
+            core::set_chat_alerts(now.chat_tray_notify, now.chat_taskbar_flash);
+        }
+        if now.speaker_device != before.speaker_device {
+            // applyAudioOutput (main.js L3123): 장치를 바꾸지 못하면 알린다.
+            let engine = self.core.state::<core::audio::AudioEngine>();
+            let handle = async_runtime::spawn(core::set_output_device(engine, now.speaker_device.clone()));
+            cx.spawn(async move |this, cx| {
+                if !matches!(handle.await, Ok(Ok(true))) {
+                    let _ = this.update(cx, |_, cx| cx.emit(HostEvent::Startup(startup::Effect::Toast("선택한 출력 장치로 소리를 내보내지 못했습니다.".to_owned()))));
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// 출력 장치 목록을 새로 읽는다 (loadAudioDevices, main.js L3082). 저장된 장치가 목록에 없으면 맨 앞에 끼워 넣는다.
+    pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let handle = async_runtime::spawn(async { core::list_output_devices() });
+        cx.spawn(async move |this, cx| {
+            let Ok(list) = handle.await else { return };
+            let _ = this.update(cx, |host, cx| {
+                let mut devices: Vec<_> = list.into_iter().map(|d| startup::OutputDevice { id: d.id, name: d.name }).collect();
+                if let Some(id) = host.settings.speaker_device.clone().filter(|id| !id.is_empty() && !devices.iter().any(|d| &d.id == id)) {
+                    let name = host.settings.speaker_device_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "현재 선택된 출력 장치".to_owned());
+                    devices.insert(0, startup::OutputDevice { id, name });
+                }
+                if devices != host.audio_devices {
+                    host.audio_devices = devices;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 알림음을 미리 듣는다. 음소거와 알림음별 끄기를 따지지 않고 스피커 음량으로 낸다 (playNotification의 force).
+    pub fn preview_notification(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(url) = self.catalog.notification_url(id).map(str::to_owned) else { return };
+        let gain = (f32::from(self.settings.volume) / 100.0).clamp(0.0, 1.0);
+        if gain > 0.0 {
+            let engine = self.core.state::<core::audio::AudioEngine>();
+            self.call(cx, core::play_sound(self.core.clone(), engine, url, gain, None, None, None, None, None, None), |_| None);
+        }
+    }
+
+    /// 로그 폴더를 연다. 열지 못하면 알린다 (main.js L2821).
+    pub fn open_log_folder(&self, cx: &mut Context<Self>) {
+        if let Err(error) = core::open_log_folder() {
+            cx.emit(HostEvent::Startup(startup::Effect::Toast(format!("로그 폴더를 열지 못했습니다. ({error})"))));
+        }
+    }
+
     /// 서버 API를 부른다.
     fn api(&self, cx: &mut Context<Self>, server_url: String, method: account::Method, path: String, token: Option<String>, body: Option<Value>, done: impl FnOnce(Result<Value, String>) -> Option<Msg> + 'static) {
         let future = core::api_request(server_url, method.as_str().to_owned(), path, token, body);

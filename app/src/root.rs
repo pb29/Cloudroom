@@ -2,7 +2,7 @@
 use crate::home::{Home, HomeEvent};
 use crate::host::{Host, HostEvent, Msg};
 use crate::prompt::{PromptCard, PromptEvent};
-use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
+use crate::settings::{Model, SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
 use crate::theme::{Theme, ThemeId};
 use crate::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use crate::ui::toast::{Toast, ToastSpec};
@@ -19,6 +19,12 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// 설정과 시스템의 밝기에 맞는 테마.
+fn current_theme(host: &Host, window: &Window) -> Theme {
+    let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+    Theme::get(ThemeId::effective(&host.settings, dark))
+}
+
 /// 창 하나에 하나 있는 뿌리 화면.
 pub struct Root {
     host: Entity<Host>,
@@ -32,18 +38,24 @@ pub struct Root {
     settings_tab: SettingsTab,
     /// 게스트로 쓸지 묻는 확인 창.
     guest_confirm: Option<Entity<Modal>>,
+    /// 계정 확인 창 (로그아웃, 구름에서 떠나야 하는 변경).
+    account_dialog: Option<Entity<Modal>>,
+    /// 설정 초기화를 묻는 확인 창.
+    reset_confirm: Option<Entity<Modal>>,
     rng: XorShift64,
 }
 
 impl Root {
     /// 화면들을 만들고 호스트를 구독한다.
     pub fn new(host: Entity<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let theme = Theme::get(ThemeId::from_setting(&host.read(cx).settings.theme));
+        let theme = current_theme(host.read(cx), window);
         let nickname = host.read(cx).settings.display_name();
         let home = cx.new(|cx| Home::new(theme, nickname, window, cx));
         let prompt = cx.new(|cx| PromptCard::new(theme, window, cx));
         let toast = cx.new(|_| Toast::new(theme));
         cx.observe_in(&host, window, |this, _, window, cx| this.sync(window, cx)).detach();
+        // 시스템 연동 테마는 시스템의 밝기가 바뀔 때도 다시 고른다.
+        cx.observe_window_appearance(window, |this, window, cx| this.sync(window, cx)).detach();
         cx.subscribe_in(&host, window, |this, _, event: &HostEvent, window, cx| this.on_host_event(event, window, cx)).detach();
         cx.subscribe_in(&prompt, window, |this, _, event: &PromptEvent, _, cx| this.on_prompt_event(event, cx)).detach();
         // 구름을 띄우고 찾는 동작은 구름 화면이 생길 때까지 리듀서로 보내지 않는다. 보이지 않는 구름에 갇히기 때문이다.
@@ -53,7 +65,7 @@ impl Root {
             }
         })
         .detach();
-        let mut this = Self { host, theme, home, prompt, toast, settings: None, settings_tab: SettingsTab::default(), guest_confirm: None, rng: XorShift64(now_ms() as u64) };
+        let mut this = Self { host, theme, home, prompt, toast, settings: None, settings_tab: SettingsTab::default(), guest_confirm: None, account_dialog: None, reset_confirm: None, rng: XorShift64(now_ms() as u64) };
         this.sync(window, cx);
         this
     }
@@ -66,20 +78,22 @@ impl Root {
     /// 호스트 상태를 화면들에 옮긴다.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = now_ms();
-        let (theme, nickname, view, confirm) = {
+        let (theme, nickname, view, confirm, dialog) = {
             let host = self.host.read(cx);
-            (Theme::get(ThemeId::from_setting(&host.settings.theme)), host.settings.display_name(), host.account.prompt_view(now), host.account.guest_confirm_view())
+            (current_theme(host, window), host.settings.display_name(), host.account.prompt_view(now), host.account.guest_confirm_view(), host.account.dialog_view())
         };
         if theme.id != self.theme.id {
             self.theme = theme;
             self.prompt.update(cx, |p, cx| p.set_theme(theme, cx));
             self.toast.update(cx, |t, cx| t.set_theme(theme, cx));
-            if let Some(settings) = &self.settings {
-                settings.update(cx, |s, cx| s.set_theme(theme, cx));
-            }
-            if let Some(modal) = &self.guest_confirm {
+            for modal in [&self.guest_confirm, &self.account_dialog, &self.reset_confirm].into_iter().flatten() {
                 modal.update(cx, |m, cx| m.set_theme(theme, cx));
             }
+        }
+        // 설정 창은 테마뿐 아니라 설정 값도 따라간다.
+        if let Some(settings) = &self.settings {
+            let model = Model::from_host(self.host.read(cx), theme);
+            settings.update(cx, |s, cx| s.set_model(model, cx));
         }
         self.home.update(cx, |home, cx| home.set_look(theme, nickname, cx));
         if let Some(view) = view {
@@ -92,24 +106,89 @@ impl Root {
             (None, true) => self.guest_confirm = None,
             _ => {}
         }
+        match (dialog, self.account_dialog.is_some()) {
+            (Some(dialog), false) => {
+                let modal = self.confirm_modal(dialog.text, dialog.confirm, dialog.cancel, false, window, cx);
+                cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| {
+                    let confirmed = matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok");
+                    this.send(Msg::Account(if confirmed { account::Input::DialogConfirm } else { account::Input::DialogCancel }), cx);
+                })
+                .detach();
+                self.account_dialog = Some(modal);
+            }
+            (None, true) => self.account_dialog = None,
+            _ => {}
+        }
         cx.notify();
     }
 
-    /// 설정 화면을 연다. 탭 내용은 아직 없어서 틀만 보인다.
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 확인과 취소 버튼이 있는 창을 만든다. 누른 버튼은 "ok" 또는 "cancel"로 나온다.
+    fn confirm_modal(&mut self, text: &str, confirm: &str, cancel: &str, dismiss_on_escape: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Modal> {
+        let spec = ModalSpec {
+            message: text.to_owned().into(),
+            buttons: vec![ModalButton::confirm(confirm, "ok"), ModalButton::cancel(cancel, "cancel")],
+            dismiss_on_backdrop: false,
+            dismiss_on_escape,
+            wide: false,
+            animate: true,
+            theme: self.theme,
+        };
+        cx.new(|cx| Modal::new(spec, window, cx))
+    }
+
+    /// 열려 있는 설정 화면. 예제에서 탭을 다뤄 볼 때 쓴다.
+    pub fn settings(&self) -> Option<&Entity<SettingsPanel>> {
+        self.settings.as_ref()
+    }
+
+    /// 설정 화면을 연다.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
-        let (theme, tab) = (self.theme, self.settings_tab);
-        let panel = cx.new(|cx| SettingsPanel::new(theme, tab, window, cx));
-        cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| match event {
+        let (model, tab) = (Model::from_host(self.host.read(cx), self.theme), self.settings_tab);
+        let panel = cx.new(|cx| SettingsPanel::new(model, tab, window, cx));
+        cx.subscribe_in(&panel, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Close => this.close_settings(cx),
             // 변경사항 창이 생기면 연다.
             SettingsEvent::OpenChangelog => {}
+            SettingsEvent::Tab(event) => this.on_tab_event(event, window, cx),
         })
         .detach();
         self.settings = Some(panel);
         cx.notify();
+    }
+
+    /// 설정 탭에서 생긴 일을 호스트와 계정 흐름에 넘긴다.
+    fn on_tab_event(&mut self, event: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            TabEvent::Edit { apply, save } => self.host.update(cx, |host, cx| host.edit_settings(apply.as_ref(), *save, cx)),
+            TabEvent::RefreshDevices => self.host.update(cx, |host, cx| host.refresh_devices(cx)),
+            TabEvent::PreviewNotification(id) => self.host.update(cx, |host, cx| host.preview_notification(id, cx)),
+            TabEvent::OpenLogs => self.host.update(cx, |host, cx| host.open_log_folder(cx)),
+            TabEvent::Reset => {
+                // Esc로도 닫힌다 (main.js L2195).
+                let modal = self.confirm_modal("설정에서 변경한 모든 값을\n초기화 할까요?", "초기화", "취소", true, window, cx);
+                cx.subscribe_in(&modal, window, |this, _, event: &ModalEvent, window, cx| {
+                    this.reset_confirm = None;
+                    if matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok") {
+                        this.host.update(cx, |host, cx| host.reset_settings(cx));
+                    }
+                    if let Some(panel) = &this.settings {
+                        panel.update(cx, |panel, cx| panel.focus(window, cx));
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.reset_confirm = Some(modal);
+                cx.notify();
+            }
+            // 이모지 고르는 창이 생기면 연다.
+            TabEvent::PickEmoji => {}
+            TabEvent::ChangeNickname => self.send(Msg::Account(account::Input::ChangeNickname), cx),
+            TabEvent::ChangeHandle => self.send(Msg::Account(account::Input::ChangeHandle), cx),
+            TabEvent::Logout => self.send(Msg::Account(account::Input::Logout), cx),
+        }
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -120,16 +199,7 @@ impl Root {
     }
 
     fn open_guest_confirm(&mut self, view: account::ModalView, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = ModalSpec {
-            message: view.text.into(),
-            buttons: vec![ModalButton::confirm(view.confirm, "ok"), ModalButton::cancel(view.cancel, "cancel")],
-            dismiss_on_backdrop: false,
-            dismiss_on_escape: false,
-            wide: false,
-            animate: true,
-            theme: self.theme,
-        };
-        let modal = cx.new(|cx| Modal::new(spec, window, cx));
+        let modal = self.confirm_modal(view.text, view.confirm, view.cancel, false, window, cx);
         cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| {
             let input = match event {
                 ModalEvent::Chosen(id) if id.as_ref() == "ok" => account::Input::GuestConfirmed,
@@ -170,6 +240,12 @@ impl Root {
     fn on_host_event(&mut self, event: &HostEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             HostEvent::Account(account::Effect::FocusInput) => self.prompt.update(cx, |p, cx| p.focus_input(window, cx)),
+            HostEvent::Account(account::Effect::CloseSettings) => self.close_settings(cx),
+            // 설정에서 연 입력 단계를 취소하면 계정 탭으로 돌아온다 (main.js L670).
+            HostEvent::Account(account::Effect::OpenSettingsAccountTab) => {
+                self.settings_tab = SettingsTab::Account;
+                self.open_settings(window, cx);
+            }
             HostEvent::Startup(startup::Effect::Toast(text)) | HostEvent::Session(session::Effect::Toast(text)) => {
                 let spec = ToastSpec::text(text.clone());
                 self.toast.update(cx, |t, cx| t.show(spec, cx));
@@ -187,6 +263,6 @@ impl Render for Root {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home | account::View::Session => self.home.clone().into_any_element(),
         };
-        div().size_full().relative().child(screen).children(self.settings.clone()).children(self.guest_confirm.clone()).child(self.toast.clone())
+        div().size_full().relative().child(screen).children(self.settings.clone()).children(self.guest_confirm.clone()).children(self.account_dialog.clone()).children(self.reset_confirm.clone()).child(self.toast.clone())
     }
 }

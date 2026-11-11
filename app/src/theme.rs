@@ -10,6 +10,22 @@ impl ThemeId {
     pub fn from_setting(s: &str) -> Self {
         match s { "pastel" => Self::Pastel, "darkcloud" => Self::Darkcloud, _ => Self::Cloudroom }
     }
+    /// 설정과 시스템의 밝기에서 지금 쓸 테마를 고른다 (effectiveTheme, main.js L322).
+    /// 시스템 연동을 켜면 라이트/다크 테마 중 하나를, 끄면 일반 테마를 쓴다. 고를 수 없는 값은 기본으로 돌린다.
+    pub fn effective(settings: &cloudroom_logic::settings::Settings, system_dark: bool) -> Self {
+        if !settings.system_theme {
+            return Self::from_setting(&settings.theme);
+        }
+        if system_dark { Self::Darkcloud } else if settings.light_theme == "pastel" { Self::Pastel } else { Self::Cloudroom }
+    }
+    /// 설정 파일에 쓰는 이름.
+    pub fn setting(self) -> &'static str {
+        match self { Self::Cloudroom => "cloudroom", Self::Pastel => "pastel", Self::Darkcloud => "darkcloud" }
+    }
+    /// 설정 화면에 보이는 이름 (THEMES, main.js L315).
+    pub fn name(self) -> &'static str {
+        match self { Self::Cloudroom => "구름", Self::Pastel => "파스텔", Self::Darkcloud => "먹구름" }
+    }
     fn logic(self) -> pal::Theme {
         match self { Self::Cloudroom => pal::Theme::Cloudroom, Self::Pastel => pal::Theme::Pastel, Self::Darkcloud => pal::Theme::Darkcloud }
     }

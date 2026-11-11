@@ -1,6 +1,6 @@
 //! 설정 화면의 틀: 가림막, 뒤집힌 구름, 왼쪽 탭, 스크롤되는 내용 영역, 버전, 닫기 물방울.
 //! style.css의 .settings-* (L154-170, L227)와 main.js settingsMarkup / bindSettings를 옮겼다.
-//! 탭의 내용은 `set_body`로 끼운다. 끼우지 않은 탭은 제목만 보인다.
+//! 탭의 내용은 `settings/` 아래의 다섯 화면이다. 설정 값(`Model`)을 받아 그리고, 바꿀 일은 `TabEvent`로 알린다.
 use crate::home::{Stage, FONT};
 use crate::svgpath::{self, Seg};
 use crate::theme::{rgba, Theme};
@@ -11,11 +11,98 @@ use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::sky;
 use cloudroom_logic::layout;
+use cloudroom_logic::settings::Settings;
+use cloudroom_logic::sounds::Category;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
+
+pub mod account;
+pub mod display;
+pub mod notify;
+mod rows;
+pub mod sound;
+pub mod system;
+
+/// 드롭다운 선택지 (id, 보이는 이름).
+pub type Choices = Vec<(SharedString, SharedString)>;
+
+/// 탭 내용이 보는 값. 설정이 바뀔 때마다 새로 만들어 `SettingsPanel::set_model`로 넘긴다.
+#[derive(Clone)]
+pub struct Model {
+    /// 지금 테마.
+    pub theme: Theme,
+    /// 설정 전체.
+    pub settings: Settings,
+    /// 출력 장치. 기본 장치는 넣지 않는다.
+    pub devices: Choices,
+    /// 키보드 소리 묶음.
+    pub keyboard_packs: Choices,
+    /// 마우스 소리 묶음.
+    pub mouse_packs: Choices,
+    /// 알림음.
+    pub notifications: Choices,
+    /// macOS인지. 몇몇 줄의 이름과 유무가 달라진다.
+    pub is_mac: bool,
+}
+
+impl Model {
+    /// 호스트의 지금 상태에서 만든다.
+    pub fn from_host(host: &crate::host::Host, theme: Theme) -> Self {
+        let pair = |(id, name): (String, String)| (SharedString::from(id), SharedString::from(name));
+        Self {
+            theme,
+            settings: host.settings.clone(),
+            devices: host.audio_devices.iter().map(|d| pair((d.id.clone(), d.name.clone()))).collect(),
+            keyboard_packs: host.catalog.pack_choices(Category::Key).into_iter().map(pair).collect(),
+            mouse_packs: host.catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
+            notifications: host.catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
+            is_mac: cfg!(target_os = "macos"),
+        }
+    }
+
+    /// 스피커 드롭다운의 선택지. 맨 앞은 기본 출력 장치다 (main.js L1798).
+    pub fn device_choices(&self) -> Choices {
+        std::iter::once(("".into(), "기본 출력 장치".into())).chain(self.devices.iter().cloned()).collect()
+    }
+}
+
+/// 탭 내용이 알리는 일. 탭은 설정을 직접 고치지 않는다.
+#[derive(Clone)]
+pub enum TabEvent {
+    /// 설정을 고친다. save가 거짓이면 슬라이더를 끄는 중이라 저장하지 않는다.
+    Edit { apply: Rc<dyn Fn(&mut Settings)>, save: bool },
+    /// 출력 장치 목록을 새로 읽는다.
+    RefreshDevices,
+    /// 알림음을 미리 듣는다.
+    PreviewNotification(SharedString),
+    /// 로그 폴더를 연다.
+    OpenLogs,
+    /// 설정 초기화를 묻는다.
+    Reset,
+    /// 프로필 이모지를 고른다.
+    PickEmoji,
+    /// 별명을 바꾼다.
+    ChangeNickname,
+    /// 사용자명을 바꾼다.
+    ChangeHandle,
+    /// 로그아웃을 묻는다.
+    Logout,
+}
+
+impl TabEvent {
+    /// 고치고 저장한다.
+    pub fn edit(apply: impl Fn(&mut Settings) + 'static) -> Self {
+        Self::Edit { apply: Rc::new(apply), save: true }
+    }
+
+    /// 끄는 동안의 값. 저장은 놓을 때 한다.
+    pub fn drag(apply: impl Fn(&mut Settings) + 'static) -> Self {
+        Self::Edit { apply: Rc::new(apply), save: false }
+    }
+}
 
 /// 설정의 탭. 순서는 왼쪽 메뉴와 같다 (main.js L1580).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -52,26 +139,17 @@ impl SettingsTab {
             Self::Account => "계정",
         }
     }
-
-    /// 내용의 첫 제목 (main.js settingsContent).
-    pub fn heading(self) -> &'static str {
-        match self {
-            Self::Sound => "스피커",
-            Self::Display => "테마",
-            Self::Notify => "알림",
-            Self::System => "시스템",
-            Self::Account => "계정",
-        }
-    }
 }
 
 /// 설정 화면이 알리는 일.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum SettingsEvent {
     /// 닫기 (물방울, 구름 밖 클릭, Esc).
     Close,
     /// 버전을 눌러 변경사항을 보려 함.
     OpenChangelog,
+    /// 탭 내용에서 생긴 일.
+    Tab(TabEvent),
 }
 
 /// 버전 글자 크기와 줄 높이 (css L227, line-height normal).
@@ -165,10 +243,19 @@ struct Look {
     tab: SettingsTab,
 }
 
+/// 다섯 탭의 내용.
+pub struct Tabs {
+    pub sound: Entity<sound::SoundTab>,
+    pub display: Entity<display::DisplayTab>,
+    pub notify: Entity<notify::NotifyTab>,
+    pub system: Entity<system::SystemTab>,
+    pub account: Entity<account::AccountTab>,
+}
+
 /// 설정 화면. 소유 화면이 다른 화면 위에 그리고, `Close`를 받으면 버린다.
 pub struct SettingsPanel {
     look: Rc<Cell<Look>>,
-    bodies: Rc<RefCell<[Option<AnyView>; 5]>>,
+    contents: Tabs,
     tabs: Vec<Entity<Button>>,
     close: Entity<Button>,
     scroll: Entity<ScrollArea>,
@@ -181,7 +268,8 @@ impl EventEmitter<SettingsEvent> for SettingsPanel {}
 
 impl SettingsPanel {
     /// 설정 화면을 만들고 키보드 포커스를 가져온다.
-    pub fn new(theme: Theme, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Model, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = model.theme;
         let look = Rc::new(Cell::new(Look { theme, tab }));
         let bodies: Rc<RefCell<[Option<AnyView>; 5]>> = Rc::default();
         let me = cx.weak_entity();
@@ -227,30 +315,44 @@ impl SettingsPanel {
             })
         });
 
+        // 탭 내용은 스크롤 영역보다 나중에 만들어지므로 빈 채로 시작한다.
         let (l, b) = (look.clone(), bodies.clone());
-        let content = Rc::new(move |window: &mut Window, _: &mut App| {
-            let k = Unit::Stage.k(window);
-            let Look { theme: t, tab } = l.get();
-            let inner = div().relative().w(px(layout::SETTINGS_INNER_WIDTH * k));
-            match b.borrow()[tab.index()].clone() {
-                Some(body) => inner.child(body).into_any_element(),
-                // 내용이 아직 없는 탭은 제목만 그린다.
-                None => inner
-                    .h(px((layout::HEADING_TOP + layout::HEADING_LINE + layout::SETTINGS_BOTTOM_PAD) * k))
-                    .child(
-                        div().absolute().left(px(layout::HEADING_LEFT * k)).top(px(layout::HEADING_TOP * k))
-                            .font_family(FONT).font_weight(FontWeight::BOLD).text_color(t.hl_text)
-                            .text_size(px(layout::HEADING_FONT * k)).line_height(px(layout::HEADING_LINE * k))
-                            .child(tab.heading()),
-                    )
-                    .into_any_element(),
-            }
-        });
+        let content = Rc::new(move |_: &mut Window, _: &mut App| div().children(b.borrow()[l.get().tab.index()].clone()).into_any_element());
         let scroll = cx.new(|_| ScrollArea::new(ScrollSpec::SETTINGS, theme, content).with_fade(rgba(theme.pal.settings_cloud_fill)));
+
+        // 드롭다운은 내용 영역을 기준으로 위로 열지 정한다.
+        let clip = scroll.read(cx).viewport();
+        let contents = Tabs {
+            sound: cx.new(|cx| sound::SoundTab::new(model.clone(), clip.clone(), cx)),
+            display: cx.new(|cx| display::DisplayTab::new(model.clone(), clip.clone(), cx)),
+            notify: cx.new(|cx| notify::NotifyTab::new(model.clone(), cx)),
+            system: cx.new(|cx| system::SystemTab::new(model.clone(), clip, cx)),
+            account: cx.new(|cx| account::AccountTab::new(model, cx)),
+        };
+        fn forward<T: EventEmitter<TabEvent> + 'static>(tab: &Entity<T>, cx: &mut Context<SettingsPanel>) {
+            cx.subscribe(tab, |_, _, event: &TabEvent, cx| cx.emit(SettingsEvent::Tab(event.clone()))).detach();
+        }
+        forward(&contents.sound, cx);
+        forward(&contents.display, cx);
+        forward(&contents.notify, cx);
+        forward(&contents.system, cx);
+        forward(&contents.account, cx);
+        *bodies.borrow_mut() = [
+            Some(contents.sound.clone().into()),
+            Some(contents.display.clone().into()),
+            Some(contents.notify.clone().into()),
+            Some(contents.system.clone().into()),
+            Some(contents.account.clone().into()),
+        ];
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { look, bodies, tabs, close, scroll, focus, version_tip: TipState::hover(), version_hovered: false }
+        Self { look, contents, tabs, close, scroll, focus, version_tip: TipState::hover(), version_hovered: false }
+    }
+
+    /// 키보드 포커스를 다시 가져온다. 위에 떴던 확인 창이 닫힌 뒤에 Esc가 다시 듣게 한다.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// 지금 탭.
@@ -258,9 +360,14 @@ impl SettingsPanel {
         self.look.get().tab
     }
 
-    /// 내용 스크롤 영역. 탭 내용이 드롭다운의 기준 영역(`viewport`)을 얻을 때 쓴다.
+    /// 내용 스크롤 영역.
     pub fn scroll(&self) -> &Entity<ScrollArea> {
         &self.scroll
+    }
+
+    /// 탭 내용들. 갤러리가 드롭다운을 열어 볼 때 쓴다.
+    pub fn contents(&self) -> &Tabs {
+        &self.contents
     }
 
     /// 탭을 바꾸고 내용을 맨 위로 되돌린다 (main.js L2751).
@@ -275,19 +382,24 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// 탭의 내용을 끼운다. 내용은 폭 550, 높이는 가장 아래 요소 + 25(`SETTINGS_BOTTOM_PAD`)인 상자를 그려야 한다.
-    pub fn set_body(&mut self, tab: SettingsTab, body: AnyView, cx: &mut Context<Self>) {
-        self.bodies.borrow_mut()[tab.index()] = Some(body);
-        self.scroll.update(cx, |_, cx| cx.notify());
-        cx.notify();
-    }
-
-    /// 테마를 바꾼다. 탭 내용의 테마는 내용이 스스로 맡는다.
-    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+    /// 새 설정과 테마를 탭 내용과 틀에 옮긴다.
+    pub fn set_model(&mut self, model: Model, cx: &mut Context<Self>) {
+        let theme = model.theme;
         let mut look = self.look.get();
-        look.theme = theme;
-        self.look.set(look);
-        self.scroll.update(cx, |s, cx| s.set_theme(theme, Some(rgba(theme.pal.settings_cloud_fill)), cx));
+        if look.theme.id != theme.id {
+            look.theme = theme;
+            self.look.set(look);
+            self.scroll.update(cx, |s, cx| s.set_theme(theme, Some(rgba(theme.pal.settings_cloud_fill)), cx));
+            for tab in self.tabs.iter().chain([&self.close]) {
+                tab.update(cx, |_, cx| cx.notify());
+            }
+        }
+        let c = &self.contents;
+        c.sound.update(cx, |t, cx| t.set_model(model.clone(), cx));
+        c.display.update(cx, |t, cx| t.set_model(model.clone(), cx));
+        c.notify.update(cx, |t, cx| t.set_model(model.clone(), cx));
+        c.system.update(cx, |t, cx| t.set_model(model.clone(), cx));
+        c.account.update(cx, |t, cx| t.set_model(model, cx));
         cx.notify();
     }
 }
