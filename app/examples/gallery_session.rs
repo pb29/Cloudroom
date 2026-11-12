@@ -12,7 +12,9 @@ use cloudroom_logic::chat::{ChatState, IncomingChat, ReceiveCtx};
 use cloudroom_logic::room::{self, Member, ProfileData, RoomState, SwitchKind};
 use gpui_kit::*;
 use serde_json::json;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+
+mod common;
 
 /// 기준 화면을 찍을 때 쓴 참가자들 (tools/ui-baseline/fixtures).
 fn roster(count: usize) -> Vec<Member> {
@@ -397,12 +399,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
-            window_min_size: Some(size(px(714.0), px(519.0))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_session".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::app_window_options(Some("gallery_session"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let theme = Theme::get(ThemeId::Cloudroom);
@@ -419,7 +416,7 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            for (theme, id) in [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)] {
+            for (theme, id) in common::themes() {
                 for (name, room, prepare) in scenes() {
                     let _ = cx.update(|cx| {
                         cx.update_window(handle, |_, window, cx| {
@@ -436,22 +433,11 @@ fn main() {
                     });
                     // 말하는 중 표시는 금방 꺼지므로 바로 찍고, 나머지는 그림과 전환이 끝나기를 기다린다.
                     let wait = if name == "session_m3_speaking" { 110 } else { 500 };
-                    cx.background_executor().timer(Duration::from_millis(wait)).await;
+                    common::wait(cx, wait).await;
                     // 가려진 창은 스스로 다시 그리지 않으므로 직접 그린 뒤 찍는다.
-                    let shot = cx
-                        .update(|cx| cx.update_window(handle, |_, window, cx| {
-                            window.draw(cx).clear(cx);
-                            window.draw(cx).clear(cx);
-                            window.render_to_image()
-                        }))
-                        .and_then(|r| r);
-                    match shot {
-                        Ok(img) => {
-                            let p = dir.join(format!("{name}__{theme}.png"));
-                            img.save(&p).expect("save");
-                            println!("saved {}", p.display());
-                        }
-                        Err(e) => println!("capture failed: {e:#}"),
+                    let p = dir.join(format!("{name}__{theme}.png"));
+                    if common::capture(cx, handle, &p) {
+                        println!("saved {}", p.display());
                     }
                 }
             }

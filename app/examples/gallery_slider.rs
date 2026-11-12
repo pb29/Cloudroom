@@ -4,7 +4,9 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::button::Unit;
 use cloudroom_app::ui::slider::{Slider, SliderEvent};
 use gpui_kit::*;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+
+mod common;
 
 struct Gallery {
     theme: Theme,
@@ -51,19 +53,16 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            for (name, id) in [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)] {
+            for (name, id) in common::themes() {
                 let t = Theme::get(id);
                 let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.theme = t;
                     for s in &g.items { s.update(cx, |s, cx| s.set_theme(t, cx)); }
                     cx.notify();
                 }));
-                cx.background_executor().timer(Duration::from_millis(600)).await;
-                let shot = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); window.render_to_image() })).and_then(|r| r);
-                match shot {
-                    Ok(img) => { let p = dir.join(format!("slider_{name}.png")); img.save(&p).expect("save"); println!("saved {}", p.display()); }
-                    Err(e) => println!("capture failed: {e:#}"),
-                }
+                common::wait(cx, 600).await;
+                let p = dir.join(format!("slider_{name}.png"));
+                if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
             }
             cx.update(|cx| cx.quit());
         }).detach();

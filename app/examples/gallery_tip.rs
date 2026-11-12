@@ -7,7 +7,9 @@ use cloudroom_app::ui::tip::{tip, Align, Side, TipState, TipStyle, NOTICE_HOLD_M
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+mod common;
 
 /// 앵커 하나: 위치, 크기, 팁 모양, 글자.
 struct Item {
@@ -117,11 +119,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_tip".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::window_options(Some("gallery_tip"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {
             let find = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.08, 140, Unit::Fixed), find_face()));
             cx.new(|_| Gallery { theme: Theme::get(ThemeId::Cloudroom), items: items(), find })
@@ -129,18 +127,15 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            for (name, id) in [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)] {
+            for (name, id) in common::themes() {
                 let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.theme = Theme::get(id);
                     for item in g.items.iter_mut() { item.state.force(true); }
                     cx.notify();
                 }));
-                cx.background_executor().timer(Duration::from_millis(600)).await;
-                let shot = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); window.render_to_image() })).and_then(|r| r);
-                match shot {
-                    Ok(img) => { let p = dir.join(format!("tip_{name}.png")); img.save(&p).expect("save"); println!("saved {}", p.display()); }
-                    Err(e) => println!("capture failed: {e:#}"),
-                }
+                common::wait(cx, 600).await;
+                let p = dir.join(format!("tip_{name}.png"));
+                if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
             }
             cx.update(|cx| cx.quit());
         }).detach();

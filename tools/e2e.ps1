@@ -2,6 +2,7 @@
 # 점검마다 빈 앱 폴더(CLOUDROOM_HOME)와 로컬 서버를 만들어 쓰므로 실제 설정과 실제 서버는 건드리지 않는다. 창이 잠깐씩 뜬다.
 #   powershell -ExecutionPolicy Bypass -File tools\e2e.ps1 [저장폴더]
 # 저장폴더에 장면별 PNG가 남는다. 주지 않으면 임시 폴더를 쓴다.
+# 확인이 하나라도 실패하면 종료 코드 1로 끝난다.
 param([string]$Out = (Join-Path $env:TEMP ("cloudroom-e2e-" + [guid]::NewGuid().ToString("N").Substring(0, 8))))
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -36,9 +37,16 @@ function Use-Home([string]$name, [string]$settings) {
 }
 $guest = '{"serverUrl":"' + $server + '","isGuest":true,"nickname":"수줍은 수달"}'
 
-# 실행 파일을 돌려 출력에서 결과 줄만 보여 준다.
+# 실행 파일을 돌려 출력에서 결과 줄만 보여 준다. 종료 코드가 0이 아니거나 FAIL, panicked 줄이 있으면 실패로 센다.
+$script:failed = $false
 function Run([string]$command, [string]$pattern) {
-    cmd /c "$command 2>&1" | Select-String -Pattern $pattern | ForEach-Object { $_.Line }
+    $lines = @(cmd /c "$command 2>&1")
+    $code = $LASTEXITCODE
+    $lines | Select-String -Pattern $pattern -CaseSensitive | ForEach-Object { $_.Line }
+    if ($code -ne 0 -or ($lines | Select-String -Pattern "FAIL|panicked" -CaseSensitive -Quiet)) {
+        $script:failed = $true
+        Write-Output "실패: $command (종료 코드 $code)"
+    }
 }
 # 뒤에서 돌 프로세스를 띄우고 출력을 파일에 남긴다.
 function Start-Logged([string]$exe, [string[]]$arguments, [string]$log) {
@@ -55,11 +63,11 @@ try {
 
     Write-Output "== e2e_settings (서버 없이)"
     Use-Home "settings" $guest
-    Run "$bin\examples\e2e_settings.exe `"$Out\settings`"" "PASS|FAIL|panicked"
+    Run "$bin\examples\e2e_settings.exe `"$Out\settings`"" "PASS|FAIL|SKIP|RESULT|panicked"
 
     Write-Output "== e2e_shell (플랫폼 셸: 닫기, 트레이, 중복 실행, 시스템 시작 항목)"
     Use-Home "shell" $guest
-    Run "$bin\examples\e2e_shell.exe" "PASS|FAIL|SKIP|panicked"
+    Run "$bin\examples\e2e_shell.exe" "PASS|FAIL|SKIP|RESULT|panicked"
 
     New-Item -ItemType Directory -Force "$Out\session", "$Out\server-data" | Out-Null
     $env:PORT = $port
@@ -70,7 +78,7 @@ try {
 
     Write-Output "== e2e_account (로컬 서버: 가입, 로그아웃, 로그인, 별명, 게스트)"
     Use-Home "account" ('{"serverUrl":"' + $server + '"}')
-    Run "$bin\examples\e2e_account.exe `"$Out\account`"" "PASS|FAIL|panicked"
+    Run "$bin\examples\e2e_account.exe `"$Out\account`"" "PASS|FAIL|SKIP|RESULT|panicked"
 
     Write-Output "== 켤 때 구름으로 돌아오기 (구름 안에서 프로세스를 죽인 뒤 다시 켠다)"
     Use-Home "resume" $guest
@@ -85,6 +93,7 @@ try {
     if ($code -and (Select-String -Path "$Out\resume-second.log" -Pattern "view=Session code=$code" -Quiet)) {
         Write-Output "PASS 다시 켜면 같은 구름($code)으로 돌아옴"
     } else {
+        $script:failed = $true
         $seen = Select-String -Path "$Out\resume-second.log" -Pattern "soak: view" | ForEach-Object { $_.Line }
         Write-Output ("FAIL 다시 켜면 같은 구름으로 돌아옴: " + $(if ($seen) { $seen -join " / " } else { "기록 없음" }))
     }
@@ -94,7 +103,7 @@ try {
     Remove-Item "$Out\session\code.txt", "$Out\session\peer-leave.txt" -ErrorAction SilentlyContinue
     $peer = Start-Logged "$bin\examples\e2e_peer.exe" @($server, "`"$Out\session`"") "$Out\peer.log"
     Use-Home "session" $guest
-    Run "$bin\examples\e2e_session.exe `"$Out\session`" $($serverProcess.Id)" "PASS|FAIL|SKIP|panicked"
+    Run "$bin\examples\e2e_session.exe `"$Out\session`" $($serverProcess.Id)" "PASS|FAIL|SKIP|RESULT|panicked"
     if (-not $peer.WaitForExit(10000)) { Stop-Process -Id $peer.Id -Force -ErrorAction SilentlyContinue }
 } finally {
     foreach ($process in @($peer, $serverProcess)) {
@@ -103,3 +112,7 @@ try {
     Remove-Item Env:CLOUDROOM_HOME -ErrorAction SilentlyContinue
 }
 Write-Output "장면: $Out"
+if ($script:failed) {
+    Write-Output "실패한 확인이 있다."
+    exit 1
+}

@@ -6,6 +6,8 @@ use cloudroom_app::ui::toast::{Toast, ToastSpec};
 use gpui_kit::*;
 use std::{path::PathBuf, time::Duration};
 
+mod common;
+
 const PLAIN: &str = "서버에 연결하지 못했습니다. (websocket_http_503)";
 const LONG: &str = "전역 입력 감지를 시작하지 못했습니다. 입력 후크를 시작할 수 없습니다. 시스템 설정에서 입력 모니터링 권한을 허용한 뒤 앱을 다시 시작해 주세요. 계속 문제가 생기면 로그 폴더를 열어 확인해 보세요.";
 
@@ -50,7 +52,7 @@ impl Render for Gallery {
         };
         let theme_btn = div().id("theme").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).font_family(FONT).cursor_pointer().child("테마 바꾸기")
             .on_click(cx.listener(|this, _, _, cx| {
-                let next = match this.theme.id { ThemeId::Cloudroom => ThemeId::Pastel, ThemeId::Pastel => ThemeId::Darkcloud, ThemeId::Darkcloud => ThemeId::Cloudroom };
+                let next = common::next_theme(this.theme.id);
                 this.theme = Theme::get(next);
                 this.toast.update(cx, |x, cx| x.set_theme(this.theme, cx));
                 cx.notify();
@@ -65,12 +67,8 @@ impl Render for Gallery {
 
 /// 기다렸다가 그려서 PNG로 저장한다.
 async fn snap(cx: &mut AsyncApp, handle: AnyWindowHandle, dir: &std::path::Path, name: &str, wait_ms: u64) {
-    cx.background_executor().timer(Duration::from_millis(wait_ms)).await;
-    let shot = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); window.draw(cx).clear(cx); window.render_to_image() })).and_then(|r| r);
-    match shot {
-        Ok(img) => { img.save(dir.join(name)).expect("save"); println!("saved {name}"); }
-        Err(e) => println!("capture failed: {e:#}"),
-    }
+    common::wait(cx, wait_ms).await;
+    if common::capture(cx, handle, &dir.join(name)) { println!("saved {name}"); }
 }
 
 fn main() {
@@ -78,11 +76,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_toast".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::window_options(Some("gallery_toast"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {
             let theme = Theme::get(ThemeId::Cloudroom);
             let toast = cx.new(|_| Toast::new(theme));
@@ -91,19 +85,15 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            let themes = [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)];
-            for (tname, id) in themes {
+            for (tname, id) in common::themes() {
                 let theme = Theme::get(id);
                 let toast = cx.update(|cx| gallery.update(cx, |g, cx| { g.theme = theme; cx.notify(); g.toast.clone() }));
                 let _ = cx.update(|cx| toast.update(cx, |t, cx| t.set_theme(theme, cx)));
                 for (sname, spec) in states() {
                     let _ = cx.update(|cx| toast.update(cx, |t, cx| { t.show(spec, cx); t.settle(cx); }));
-                    cx.background_executor().timer(Duration::from_millis(300)).await;
-                    let shot = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); window.draw(cx).clear(cx); window.render_to_image() })).and_then(|r| r);
-                    match shot {
-                        Ok(img) => { let p = dir.join(format!("toast_{sname}_{tname}.png")); img.save(&p).expect("save"); println!("saved {}", p.display()); }
-                        Err(e) => println!("capture failed: {e:#}"),
-                    }
+                    common::wait(cx, 300).await;
+                    let p = dir.join(format!("toast_{sname}_{tname}.png"));
+                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
                     let _ = cx.update(|cx| toast.update(cx, |t, cx| { t.hide(cx); t.settle(cx); }));
                 }
                 // 세 장 쌓기: 글자만 + 긴 글 + 동작 버튼.
@@ -112,7 +102,7 @@ fn main() {
                 if tname == "cloudroom" {
                     // 맨 위 토스트가 지워진 뒤 아래 것들이 올라오는 도중.
                     let _ = cx.update(|cx| toast.update(cx, |t, cx| t.hide_oldest(cx)));
-                    cx.background_executor().timer(Duration::from_millis(220)).await;
+                    common::wait(cx, 220).await;
                     let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); }));
                     snap(cx, handle, &dir, "toast_stack_glide.png", 80).await;
                 }

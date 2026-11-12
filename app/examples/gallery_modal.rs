@@ -5,7 +5,9 @@ use cloudroom_app::home::Home;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use gpui_kit::*;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+
+mod common;
 
 /// 갤러리가 보여 줄 대화상자.
 #[derive(Clone, Copy)]
@@ -69,7 +71,7 @@ impl Render for Gallery {
                     "3" => this.open(Dialog::Logout, window, cx),
                     "4" => this.open(Dialog::Guest, window, cx),
                     "t" => {
-                        let next = match this.theme { ThemeId::Cloudroom => ThemeId::Pastel, ThemeId::Pastel => ThemeId::Darkcloud, ThemeId::Darkcloud => ThemeId::Cloudroom };
+                        let next = common::next_theme(this.theme);
                         this.set_theme(next, cx);
                     }
                     _ => {}
@@ -85,11 +87,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_modal".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::window_options(Some("gallery_modal"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| {
             let home = cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx));
             let focus = cx.focus_handle();
@@ -100,19 +98,16 @@ fn main() {
         let Some(dir) = out else { return };
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
-            for (tname, id) in [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)] {
+            for (tname, id) in common::themes() {
                 for (name, d) in Dialog::ALL {
                     let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| {
                         g.set_theme(id, cx);
                         g.open(d, window, cx);
                     })));
-                    cx.background_executor().timer(Duration::from_millis(700)).await;
+                    common::wait(cx, 700).await;
                     // 가려진 창은 스스로 다시 그리지 않으므로 직접 한 번 그린 뒤 찍는다.
-                    let shot = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); window.render_to_image() })).and_then(|r| r);
-                    match shot {
-                        Ok(img) => { let p = dir.join(format!("{name}__{tname}.png")); img.save(&p).expect("save"); println!("saved {}", p.display()); }
-                        Err(e) => println!("capture failed: {e:#}"),
-                    }
+                    let p = dir.join(format!("{name}__{tname}.png"));
+                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
                 }
             }
             cx.update(|cx| cx.quit());

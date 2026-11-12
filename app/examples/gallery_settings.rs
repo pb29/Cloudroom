@@ -9,7 +9,9 @@ use cloudroom_logic::changelog::{Direction, ScrollAnchor};
 use cloudroom_logic::settings::Settings;
 use cloudroom_logic::sounds::Category;
 use gpui_kit::*;
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
+
+mod common;
 
 struct Gallery {
     model: Model,
@@ -107,12 +109,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
-            window_min_size: Some(size(px(714.0), px(519.0))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_settings".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::app_window_options(Some("gallery_settings"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let model = demo_model();
@@ -127,22 +124,11 @@ fn main() {
         cx.spawn(async move |cx| {
             std::fs::create_dir_all(&dir).ok();
             let shoot = async |cx: &mut AsyncApp, name: String| {
-                cx.background_executor().timer(Duration::from_millis(600)).await;
+                common::wait(cx, 600).await;
                 // 가려진 창은 스스로 다시 그리지 않으므로 직접 그린 뒤 찍는다. 스크롤 범위는 한 프레임 늦으니 두 번 그린다.
-                let shot = cx
-                    .update(|cx| cx.update_window(handle, |_, window, cx| {
-                        window.draw(cx).clear(cx);
-                        window.draw(cx).clear(cx);
-                        window.render_to_image()
-                    }))
-                    .and_then(|r| r);
-                match shot {
-                    Ok(img) => {
-                        let p = dir.join(format!("{name}.png"));
-                        img.save(&p).expect("save");
-                        println!("saved {}", p.display());
-                    }
-                    Err(e) => println!("capture failed: {e:#}"),
+                let p = dir.join(format!("{name}.png"));
+                if common::capture(cx, handle, &p) {
+                    println!("saved {}", p.display());
                 }
             };
             // 장면을 하나 준비한다: 설정을 고치고, 탭을 고르고, 스크롤을 정한다.
@@ -164,7 +150,7 @@ fn main() {
                     window.draw(cx).clear(cx);
                 }));
             };
-            for (theme, id) in [("cloudroom", ThemeId::Cloudroom), ("pastel", ThemeId::Pastel), ("darkcloud", ThemeId::Darkcloud)] {
+            for (theme, id) in common::themes() {
                 let base = move |s: &mut Settings| {
                     *s = Settings { nickname: "수줍은 수달".into(), handle: Some("otter".into()), token: Some("token".into()), theme: id.setting().into(), ..Settings::default() };
                 };
