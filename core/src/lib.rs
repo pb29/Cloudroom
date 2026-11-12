@@ -15,6 +15,7 @@ pub mod mixer;
 pub mod audio;
 pub mod soundcore;
 pub mod cachefile;
+pub mod secrets;
 // 서버와 주고받는 입력 프레임 형식. 접속할 때 cloudroom-v2(세기 없는 형식)와 cloudroom-v1(옛 형식)을 함께 제안하고, 서버가 고른 쪽을 따른다.
 //  - v1: 보낼 때 [종류, 세기], 받을 때 [자리, 종류, 세기]
 //  - v2: 보낼 때 [종류], 받을 때 [자리, 종류]
@@ -476,6 +477,14 @@ pub fn load_settings() -> Preferences {
     // 형식이 틀린 키만 기본값으로 두고 나머지는 살린다.
     let mut prefs = Preferences::from_json(merge_session(settings, Some(cachefile::session_values()))).0;
     inherit_guest_emoji(had_guest_emoji, &mut prefs);
+    // 로그인 토큰은 운영체제 보안 저장소에 둔다. 이전 버전이 설정 파일에 남긴 토큰은 저장소로 옮기고 파일에서는 지운다.
+    let (token, move_out_of_file) = secrets::load(prefs.token.take(), prefs.username.as_deref());
+    prefs.token = token;
+    if move_out_of_file {
+        if let Err(error) = save_settings(prefs.clone()) {
+            diagnostic_log(format!("secrets: could not rewrite settings.json without the token: {error}"));
+        }
+    }
     prefs
 }
 
@@ -483,7 +492,16 @@ pub fn save_settings(settings: Preferences) -> Result<(), String> {
     let path = settings_path()?;
     let parent = path.parent().ok_or_else(|| "설정 폴더 경로가 올바르지 않습니다.".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let (settings_value, session_value) = split_session(serde_json::to_value(&settings).map_err(|e| e.to_string())?);
+    // 토큰은 보안 저장소에 넣고 파일에는 쓰지 않는다. 저장소를 쓸 수 없을 때만 파일에 둔다.
+    let mut for_file = settings;
+    if !secrets::save(for_file.token.as_deref()) {
+        for_file.token = None;
+    }
+    let (mut settings_value, session_value) = split_session(serde_json::to_value(&for_file).map_err(|e| e.to_string())?);
+    // 토큰을 파일에 쓰지 않을 때는 `"token": null`도 남기지 않고 항목 자체를 뺀다.
+    if for_file.token.is_none() {
+        if let Some(object) = settings_value.as_object_mut() { object.remove("token"); }
+    }
     write_if_changed(&path, &serde_json::to_string_pretty(&settings_value).map_err(|e| e.to_string())?)?;
     cachefile::set_session_values(session_value)
 }

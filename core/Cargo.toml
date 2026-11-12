@@ -19,6 +19,8 @@ base64 = "0.22"
 tokio = { version = "1", features = ["sync", "net", "time", "rt-multi-thread", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 chrono = "0.4.45"
+# 로그인 토큰을 운영체제 보안 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 둔다.
+keyring = "4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

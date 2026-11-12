@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 OUT="${1:-$(mktemp -d -t cloudroom-e2e)}"
 mkdir -p "$OUT"
 PORT="${CLOUDROOM_E2E_PORT:-58231}"
+export CLOUDROOM_NO_VAULT=1   # 임시 HOME으로 돌리는 점검이 진짜 로그인 토큰이 든 보안 저장소를 건드리지 않게 한다.
 SERVER="http://localhost:$PORT"
 
 cargo build -q -p cloudroom-server
