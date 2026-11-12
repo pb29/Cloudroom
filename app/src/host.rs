@@ -111,6 +111,8 @@ pub struct Host {
     /// 창에 포커스가 있는지와 창이 보이는지. 둘 다 참이어야 채팅을 읽은 것으로 친다 (isClientActive).
     window_active: bool,
     window_visible: bool,
+    /// 숨긴 뒤 메모리를 돌려주는 타이머를 구분하는 번호. 보이거나 다시 숨길 때마다 올라가 낡은 타이머를 무효로 만든다.
+    trim_gen: u64,
     /// room.members로 옮겨 둔 리듀서의 참가자 목록.
     mirrored: Vec<session::Member>,
     rng: XorShift64,
@@ -127,6 +129,12 @@ pub struct Host {
 }
 
 /// JSON에서 문자열 필드를 꺼낸다.
+/// 창이 숨겨진 뒤 메모리를 돌려주기까지 기다리는 시간. 환경변수 CLOUDROOM_TRIM_DELAY_MS로 바꿔 측정할 수 있다.
+fn trim_delay() -> Duration {
+    let ms = std::env::var("CLOUDROOM_TRIM_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
+    Duration::from_millis(ms)
+}
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -190,6 +198,7 @@ impl Host {
             chat_lines: None,
             window_active: false,
             window_visible: true,
+            trim_gen: 0,
             mirrored: Vec::new(),
             rng: XorShift64(seed),
             last_input_flash: 0,
@@ -215,9 +224,10 @@ impl Host {
         let weak = host.downgrade();
         window
             .observe_window_visibility(move |visibility, _, cx| {
-                let _ = weak.update(cx, |host, _| {
+                let _ = weak.update(cx, |host, cx| {
                     host.window_visible = visibility.is_visible();
                     host.backend.set_window_shown(host.window_visible);
+                    host.schedule_trim(cx);
                 });
             })
             .detach();
@@ -242,9 +252,29 @@ impl Host {
     }
 
     /// 창을 숨기거나 다시 보였다고 플랫폼 셸이 알린다. 숨긴 동안에는 화면용 메시지를 미룬다.
-    pub fn set_window_visible(&mut self, visible: bool) {
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.window_visible = visible;
         self.backend.set_window_shown(visible);
+        self.schedule_trim(cx);
+    }
+
+    /// 창이 숨겨진 채 TRIM_DELAY가 지나면 쓰지 않는 메모리를 시스템에 돌려준다. 그 전에 다시 보이면 하지 않는다.
+    /// 잠깐 최소화했다 돌아오는 경우에는 아무 일도 없고, 오래 숨겨 둔 경우에만 작업 관리자의 메모리가 줄어든다.
+    fn schedule_trim(&mut self, cx: &mut Context<Self>) {
+        self.trim_gen += 1;
+        if self.window_visible {
+            return;
+        }
+        let generation = self.trim_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(trim_delay()).await;
+            let _ = this.update(cx, |host, _| {
+                if host.trim_gen == generation && !host.window_visible {
+                    host.backend.trim_memory();
+                }
+            });
+        })
+        .detach();
     }
 
     // ----- 상태 읽기. 셸과 시험, 예제가 쓴다. 화면은 host/view.rs의 값을 쓴다. -----
@@ -785,7 +815,7 @@ impl Host {
     }
 
     /// 바뀐 값 가운데 백엔드가 바로 알아야 하는 것을 알린다 (main.js L2781-2812).
-    // 시스템 시작, 트레이, 메뉴 막대, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 스스로 맞춘다.
+    // 시스템 시작, 트레이, 메뉴 막대는 플랫폼 셸(shell.rs)이 설정을 보고 스스로 맞춘다.
     fn apply_setting_changes(&mut self, before: &Settings, cx: &mut Context<Self>) {
         let now = &self.settings;
         if now.log_enabled != before.log_enabled {
@@ -968,8 +998,8 @@ impl Host {
             }
             E::Log(line) => self.backend.write_log(line),
             E::Console(line) => eprintln!("{line}"),
-            // 트레이, 시스템 시작, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
-            E::SetMinimizeToTray { request, .. } | E::SetSleepOnMinimize { request, .. } => self.queue.push_back(done(request)),
+            // 트레이와 시스템 시작은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
+            E::SetMinimizeToTray { request, .. } => self.queue.push_back(done(request)),
             // 나머지는 화면에만 알리거나 할 일이 없다 (host/event.rs).
             _ => {}
         }

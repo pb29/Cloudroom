@@ -74,6 +74,8 @@ pub trait Backend {
     fn clear_chat_notifications(&self);
     fn open_url(&self, url: &str) -> Result<(), String>;
     fn set_window_shown(&self, shown: bool);
+    /// 창이 한동안 숨겨져 있어 쓰지 않는 메모리를 시스템에 돌려준다.
+    fn trim_memory(&self);
     /// macOS 입력 모니터링 권한을 요청한다. 답은 권한이 있는지.
     /// macOS 입력 모니터링 권한이 지금 있는지. 다른 운영체제에서는 늘 참이다.
     fn input_access(&self) -> bool;
@@ -251,6 +253,10 @@ impl Backend for CoreBackend {
 
     fn set_window_shown(&self, shown: bool) {
         core::set_window_shown(&self.core, shown);
+    }
+
+    fn trim_memory(&self) {
+        core::trim_working_set();
     }
 
     fn input_access(&self) -> bool {

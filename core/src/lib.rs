@@ -35,34 +35,14 @@ pub fn wire_client_events(data: Vec<u8>) -> Vec<u8> {
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 // macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
 static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
-// "최소화 시 절전 모드 사용" 설정. macOS에서는 꺼져 있으면 창이 숨겨져 있어도 화면용 메시지를 미루지 않는다. (WebView2 메모리 모드는 이제 없다)
 // 설정의 "메시지 수신 시" 항목. 창이 숨겨진 동안에는 Rust가 직접 알려야 하므로 값을 Rust도 들고 있는다.
 static CHAT_TRAY_NOTIFY: AtomicBool = AtomicBool::new(true);
 static CHAT_TASKBAR_FLASH: AtomicBool = AtomicBool::new(true);
-static SLEEP_ON_MINIMIZE: AtomicBool = AtomicBool::new(true);
-// 창이 화면에 보이는 상태인지(최소화나 트레이로 숨겨지지 않았는지). 안 보이는 동안에는 화면 표시용 이벤트로 WebView를 깨우지 않는다.
+// 창이 화면에 보이는 상태인지(최소화나 트레이로 숨겨지지 않았는지). 안 보이는 동안에는 화면 표시용 이벤트로 화면을 깨우지 않는다.
 static WINDOW_SHOWN: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn window_shown() -> bool {
-    // macOS는 "최소화 시 절전 모드 사용"이 꺼져 있으면 숨겨져 있어도 보이는 것처럼 계속 알린다.
-    // (Windows는 이 옵션이 WebView2 메모리 모드만 정하고, 알림 보류는 항상 한다.)
-    #[cfg(target_os = "macos")]
-    if !SLEEP_ON_MINIMIZE.load(Ordering::Relaxed) {
-        return true;
-    }
     WINDOW_SHOWN.load(Ordering::Relaxed)
-}
-
-// 창이 최소화되었거나 숨겨진 동안 화면 갱신용으로만 쓰이는 서버 메시지를 모아 둔다.
-// 창이 다시 보이면 받은 순서대로 한꺼번에 WebView에 전달한다.
-static PENDING_MESSAGES: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
-
-// 참가자 목록(members), 채팅(chat), 재입장 티켓(ticket)은 보이지 않는 동안 늦게 처리해도 된다.
-// 나머지(joined, resume, left, error 등)는 상태를 바꾸므로 바로 전달하되, 그 전에 모아 둔 것을 먼저 보내 순서를 지킨다.
-pub fn deferrable_message(text: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(text).ok()
-        .and_then(|value| value.get("t").and_then(serde_json::Value::as_str).map(|kind| matches!(kind, "members" | "chat" | "ticket")))
-        .unwrap_or(false)
 }
 
 // 지금 들어와 있는 구름의 코드. 받은 채팅이 어느 구름의 것인지 알기 위해 "joined" 메시지에서 기억한다.
@@ -85,29 +65,29 @@ pub fn remember_room(text: &str) {
     }
 }
 
-pub fn deliver_session_message(app: &crate::shim::AppHandle, payload: serde_json::Value, deferrable: bool) {
-    let Ok(mut pending) = PENDING_MESSAGES.lock() else {
-        let _ = app.emit("session-message", payload);
-        return;
-    };
-    if deferrable && !window_shown() {
-        if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) { cachefile::record_ticket(text); }
-        pending.push(payload);
-        return;
-    }
-    for old in pending.drain(..) { let _ = app.emit("session-message", old); }
+/// 서버 메시지를 화면으로 보낸다. 창이 숨겨져 있어도 바로 보낸다. 화면은 숨겨진 창을 그리지 않으므로 미룰 이유가 없고,
+/// 미뤄 두었다가 창이 보일 때 한꺼번에 내보내면 채팅이 몰려서 나타난다. (미루는 쪽이 메모리를 아끼지도 않았다)
+pub fn deliver_session_message(app: &crate::shim::AppHandle, payload: serde_json::Value) {
     let _ = app.emit("session-message", payload);
 }
 
-pub(crate) fn flush_pending_messages(app: &AppHandle) {
-    if let Ok(mut pending) = PENDING_MESSAGES.lock() {
-        for old in pending.drain(..) { let _ = app.emit("session-message", old); }
+/// 쓰지 않는 메모리 페이지를 시스템에 돌려준다 (Windows의 작업 집합 비우기). 값은 지우지 않고, 다시 쓰면 메모리에서 되돌아온다.
+/// 창이 한동안 숨겨져 있을 때 작업 관리자의 메모리를 줄이려고 부른다. 다른 운영체제에서는 하는 일이 없다.
+pub fn trim_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::{ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess};
+        EmptyWorkingSet(GetCurrentProcess());
     }
+}
+
+/// 창이 다시 보일 때 숨겨진 동안 못 알린 것을 알린다.
+pub(crate) fn flush_pending_messages(app: &AppHandle) {
     flush_unreachable(app);
     soundcore::sync_presence(app);
 }
 
-// 창이 숨겨진 동안 서버가 끊겼다는 알림도 WebView를 깨우지 않고 모아 둔다. 창이 보일 때 아직 끊겨 있으면 한 번만 알린다.
+// 창이 숨겨진 동안 서버가 끊겼다는 알림은 모아 둔다. 창이 보일 때 아직 끊겨 있으면 한 번만 알린다.
 // (화면 쪽은 팝업과 1초 타이머를 돌리는 데 이 이벤트를 쓴다. 숨겨진 동안에는 아무도 보지 못한다.)
 static UNREACHABLE_PENDING: AtomicBool = AtomicBool::new(false);
 static UNREACHABLE_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -121,9 +101,6 @@ pub fn flush_unreachable(app: &AppHandle) {
     }
 }
 
-pub fn clear_pending_messages() {
-    if let Ok(mut pending) = PENDING_MESSAGES.lock() { pending.clear(); }
-}
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
 static LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
 static INPUT_LOGGING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -626,7 +603,6 @@ pub async fn connect_session(
         }
         *guard = Some(writer);
         COMPACT_EVENTS.store(compact, Ordering::Relaxed);
-        clear_pending_messages();
     }
 
     let app_for_reader = app.clone();
@@ -640,9 +616,8 @@ pub async fn connect_session(
                     let notified = soundcore::on_session_text(&app_for_reader, text.as_str());
                     remember_room(text.as_str());
                     cachefile::record_chat(&current_room(), text.as_str());
-                    let deferrable = deferrable_message(text.as_str());
                     let toasted = alert_hidden_chat(&app_for_reader, text.as_str());
-                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}), deferrable);
+                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}));
                 }
                 Ok(Message::Binary(data)) => {
                     let data = if compact { expand_compact_events(&data) } else { data.to_vec() };
@@ -1110,7 +1085,6 @@ pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedRece
     let startup = load_settings();
     LOGGING_ENABLED.store(startup.log_enabled, Ordering::Relaxed);
     INPUT_LOGGING_ENABLED.store(startup.input_log_enabled, Ordering::Relaxed);
-    SLEEP_ON_MINIMIZE.store(startup.sleep_on_minimize, Ordering::Relaxed);
     CHAT_TRAY_NOTIFY.store(startup.chat_tray_notify, Ordering::Relaxed);
     CHAT_TASKBAR_FLASH.store(startup.chat_taskbar_flash, Ordering::Relaxed);
     MINIMIZE_TO_TRAY.store(startup.minimize_to_tray, Ordering::Relaxed);
@@ -1133,15 +1107,6 @@ pub fn wait_for_relaunch() {
             std::thread::sleep(std::time::Duration::from_millis(1500));
         }
     });
-}
-
-/// "최소화 시 절전 모드 사용" 설정을 알린다. macOS에서는 꺼져 있으면 창이 숨겨져 있어도 화면용 메시지를 미루지 않는다.
-pub fn set_sleep_on_minimize(enabled: bool) {
-    SLEEP_ON_MINIMIZE.store(enabled, Ordering::Relaxed);
-    // 끄는 순간 미뤄 둔 메시지가 남지 않게 한다.
-    if !enabled && let Some(shared) = shim::current() {
-        flush_pending_messages(&shared);
-    }
 }
 
 /// 창이 화면에 보이는지 UI가 알려 준다. 숨겨진 동안에는 화면용 메시지를 모아 둔다.
@@ -1245,23 +1210,6 @@ mod event_format_tests {
         COMPACT_EVENTS.store(true, Ordering::Relaxed);
         assert_eq!(wire_client_events(vec![16, 255, 40, 255]), vec![16, 40]);
         COMPACT_EVENTS.store(false, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-mod deferral_tests {
-    use super::*;
-
-    #[test]
-    fn only_display_messages_are_deferred() {
-        for kind in ["members", "chat", "ticket"] {
-            assert!(deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
-        }
-        for kind in ["joined", "resume", "left", "error", "profile", "chat_blocked", "other"] {
-            assert!(!deferrable_message(&format!("{{\"t\":\"{kind}\"}}")), "{kind}");
-        }
-        assert!(!deferrable_message("not json"));
-        assert!(!deferrable_message("{}"));
     }
 }
 

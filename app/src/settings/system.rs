@@ -26,7 +26,6 @@ pub struct SystemTab {
     start: Toggle,
     tray: Toggle,
     menu_bar_only: Toggle,
-    sleep: Toggle,
     alpha_rows: Toggle,
     use_24h: Toggle,
     log: Toggle,
@@ -66,7 +65,6 @@ impl SystemTab {
             start: Toggle::new(&model, |s| s.start_with_system, |s, v| s.start_with_system = v, cx),
             tray: Toggle::new(&model, |s| s.minimize_to_tray, |s, v| s.minimize_to_tray = v, cx),
             menu_bar_only: Toggle::new(&model, |s| s.menu_bar_only_on_close, |s, v| s.menu_bar_only_on_close = v, cx),
-            sleep: Toggle::new(&model, |s| s.sleep_on_minimize, |s, v| s.sleep_on_minimize = v, cx),
             alpha_rows: Toggle::new(&model, |s| s.random_alpha_rows, |s, v| s.random_alpha_rows = v, cx),
             use_24h: Toggle::new(&model, |s| s.use_24h, |s, v| s.use_24h = v, cx),
             log: Toggle::new(&model, |s| s.log_enabled, |s, v| s.log_enabled = v, cx),
@@ -85,7 +83,7 @@ impl SystemTab {
         self.model = model;
         self.look.set(self.model.theme);
         let s = &self.model.settings;
-        for t in [&self.start, &self.tray, &self.menu_bar_only, &self.sleep, &self.alpha_rows, &self.use_24h, &self.log, &self.input_log] {
+        for t in [&self.start, &self.tray, &self.menu_bar_only, &self.alpha_rows, &self.use_24h, &self.log, &self.input_log] {
             t.sync(s, theme, cx);
         }
         sync_dropdown(&self.idle, &idle_choice(s.idle_minutes).to_string(), theme, cx);
@@ -119,7 +117,6 @@ impl Render for SystemTab {
             body = body.child(ui.toggle_row(8.0, "앱을 닫으면 메뉴 막대에서만 표시", &self.menu_bar_only));
         }
         body = body
-            .child(ui.toggle_row(8.0, "최소화 시 절전 모드 사용", &self.sleep))
             .child(hint_row)
             .child(ui.heading(42.0, "시간"))
             .child(ui.toggle_row(19.0, "24시간제", &self.use_24h))

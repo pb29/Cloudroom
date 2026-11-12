@@ -223,16 +223,6 @@ pub(crate) fn record_chat(room: &str, text: &str) {
     });
 }
 
-// 창이 숨겨진 동안 받은 재입장 티켓은 화면이 받기 전에 앱이 꺼질 수 있으므로 세션 값에 바로 남긴다.
-pub(crate) fn record_ticket(text: &str) {
-    let Ok(message) = serde_json::from_str::<Value>(text) else { return };
-    if message.get("t").and_then(Value::as_str) != Some("ticket") { return; }
-    with(|store| {
-        set_ticket(store, &message);
-        save_logged(store);
-    });
-}
-
 // 입장 응답(joined)에 그 구름의 채팅 기록(history)을 실어 화면에 넘긴다. 다른 메시지는 그대로 둔다.
 pub(crate) fn attach_history(text: &str) -> String {
     let Ok(mut message) = serde_json::from_str::<Value>(text) else { return text.to_owned() };

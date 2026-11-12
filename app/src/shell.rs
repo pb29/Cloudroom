@@ -193,13 +193,12 @@ struct Flags {
     tray: bool,
     menu_bar_only: bool,
     autostart: bool,
-    sleep: bool,
 }
 
 impl Flags {
     fn of(host: &Host) -> Self {
         let s = host.settings();
-        Self { tray: s.minimize_to_tray, menu_bar_only: s.menu_bar_only_on_close, autostart: s.start_with_system, sleep: s.sleep_on_minimize }
+        Self { tray: s.minimize_to_tray, menu_bar_only: s.menu_bar_only_on_close, autostart: s.start_with_system }
     }
 }
 
@@ -267,7 +266,6 @@ impl Shell {
     fn start(&mut self, cx: &mut Context<Self>) {
         let flags = self.flags;
         self.set_tray(flags.tray);
-        core::set_sleep_on_minimize(flags.sleep);
         // 앱 경로가 바뀌었을 수 있으므로(업데이트) 켜져 있으면 등록을 다시 맞춘다. 실패해도 알리지 않는다.
         if flags.autostart {
             let _ = set_autostart(true);
@@ -291,9 +289,6 @@ impl Shell {
         // 메뉴 막대에서만 표시를 끄면 숨어 있던 Dock 아이콘을 되살린다.
         if before.menu_bar_only && !now.menu_bar_only {
             cx.set_activation_policy(ActivationPolicy::Regular);
-        }
-        if now.sleep != before.sleep {
-            core::set_sleep_on_minimize(now.sleep);
         }
         if now.autostart != before.autostart
             && let Err(error) = set_autostart(now.autostart)
@@ -343,7 +338,7 @@ impl Shell {
 
     /// 창을 숨긴 뒤의 뒷일: 화면용 메시지를 미루게 하고, 필요하면 Dock 아이콘을 숨긴다.
     fn hidden(&mut self, hide_dock: bool, cx: &mut Context<Self>) {
-        self.host.update(cx, |host, _| host.set_window_visible(false));
+        self.host.update(cx, |host, cx| host.set_window_visible(false, cx));
         if hide_dock {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
@@ -351,7 +346,7 @@ impl Shell {
 
     /// 창을 다시 보이고 앞으로 가져온다. Dock 아이콘도 되살린다 (show_main_window).
     fn show(&mut self, cx: &mut Context<Self>) {
-        self.host.update(cx, |host, _| host.set_window_visible(true));
+        self.host.update(cx, |host, cx| host.set_window_visible(true, cx));
         cx.set_activation_policy(ActivationPolicy::Regular);
         cx.activate(true);
         let _ = self.window.update(cx, |_, window, _| native::set_visible(window, true));

@@ -293,8 +293,6 @@ pub enum Effect {
     SetChatAlerts { tray: bool, flash: bool },
     /// 지연 뒤 채팅 알림 아이콘을 만든다 (ensureChatIcons, L1154).
     EnsureChatIcons { delay_ms: u64 },
-    /// invoke `set_sleep_on_minimize` (L3226).
-    SetSleepOnMinimize { request: u64, enabled: bool },
     /// invoke `set_random_alpha_rows` (L3227).
     SetRandomAlphaRows { request: u64, enabled: bool },
     /// invoke `set_split_clicks` 계산과 전송 (syncSplitClicks, L3036). 기다리지 않는다.
@@ -363,7 +361,6 @@ enum Step {
     AudioOutput,
     SoundPersist,
     Tray,
-    Sleep,
     Alpha,
     SeenPersist,
     Resume,
@@ -666,13 +663,6 @@ impl Startup {
                 }
                 fx.extend(self.after_tray(prefs));
             }
-            Step::Sleep => {
-                if let Err(e) = result {
-                    fx.push(Effect::Console(e));
-                }
-                let request = self.alloc(Step::Alpha);
-                fx.push(Effect::SetRandomAlphaRows { request, enabled: prefs.random_alpha_rows });
-            }
             Step::Alpha => {
                 if let Err(e) = result {
                     fx.push(Effect::Console(e));
@@ -827,8 +817,8 @@ impl Startup {
         }
         fx.push(Effect::SetChatAlerts { tray: prefs.chat_tray_notify, flash: prefs.chat_taskbar_flash });
         fx.push(Effect::EnsureChatIcons { delay_ms: CHAT_ICON_DELAY_MS });
-        let request = self.alloc(Step::Sleep);
-        fx.push(Effect::SetSleepOnMinimize { request, enabled: prefs.sleep_on_minimize });
+        let request = self.alloc(Step::Alpha);
+        fx.push(Effect::SetRandomAlphaRows { request, enabled: prefs.random_alpha_rows });
         fx
     }
 
@@ -1191,7 +1181,6 @@ mod tests {
                 Effect::ListOutputDevices { request } => Input::DevicesListed { request: *request, result: Ok(h.devices.clone()) },
                 Effect::SetOutputDevice { request, .. }
                 | Effect::SetMinimizeToTray { request, .. }
-                | Effect::SetSleepOnMinimize { request, .. }
                 | Effect::SetRandomAlphaRows { request, .. } => Input::Done { request: *request, result: Ok(()) },
                 Effect::ResumeSession { request } => Input::Resumed { request: *request, joined: h.resumed },
                 Effect::PingServer { request, .. } => Input::PingFinished { request: *request, reachable: h.reachable },
@@ -1238,7 +1227,7 @@ mod tests {
             "MigrateLegacyChatCache", "SetMinWindowSize", "ApplyTheme", "ListenSystemTheme", "SendSoundCatalog", "ArmAudioUnlock",
             "ListOutputDevices", "SetAudioDevices", "SetOutputDevice",
             // 소리 묶음은 기본값으로 채워져 유효하므로 따로 저장하지 않는다
-            "SetMinimizeToTray", "SetChatAlerts", "EnsureChatIcons", "SetSleepOnMinimize", "SetRandomAlphaRows", "SyncSplitClicks",
+            "SetMinimizeToTray", "SetChatAlerts", "EnsureChatIcons", "SetRandomAlphaRows", "SyncSplitClicks",
             // lastSeenVersion 이 없으므로 저장 (계정이 없어 패치노트는 없음)
             "Persist", "PingServer", "CheckUpdate", "UpdateState", "ShowPrompt",
         ];
@@ -1259,12 +1248,10 @@ mod tests {
 
     #[test]
     fn startup_request_arguments() {
-        let mut d = Drv::new(Host::new(json!({"serverUrl": "http://s/", "minimizeToTray": false, "sleepOnMinimize": null, "randomAlphaRows": false, "startWithSystem": true, "chatTrayNotify": false, "speakerDevice": "dev1", "keyboardSound": "topre", "mouseSound": "basic", "tabletSound": "pen1", "lastSeenVersion": "0.1.4"})));
+        let mut d = Drv::new(Host::new(json!({"serverUrl": "http://s/", "minimizeToTray": false, "randomAlphaRows": false, "startWithSystem": true, "chatTrayNotify": false, "speakerDevice": "dev1", "keyboardSound": "topre", "mouseSound": "basic", "tabletSound": "pen1", "lastSeenVersion": "0.1.4"})));
         d.boot();
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetOutputDevice { name: Some(n), .. } if n == "dev1")));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetMinimizeToTray { enabled: false, .. })));
-        // null 은 `!== false` 라서 켜짐
-        assert!(d.fx.iter().any(|e| matches!(e, Effect::SetSleepOnMinimize { enabled: true, .. })));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetRandomAlphaRows { enabled: false, .. })));
         assert!(d.fx.contains(&Effect::SetStartWithSystem { enabled: true }));
         assert!(d.fx.contains(&Effect::SetChatAlerts { tray: false, flash: true }));

@@ -48,6 +48,7 @@ pub enum Call {
     ClearChatNotifications,
     OpenUrl(String),
     SetWindowShown(bool),
+    TrimMemory,
     RequestInputAccess(bool),
     EnsureChatIcons,
     CheckUpdate,
@@ -313,6 +314,10 @@ impl Backend for Recording {
 
     fn set_window_shown(&self, shown: bool) {
         self.note(Call::SetWindowShown(shown));
+    }
+
+    fn trim_memory(&self) {
+        self.note(Call::TrimMemory);
     }
 
     fn input_access(&self) -> bool {

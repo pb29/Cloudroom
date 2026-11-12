@@ -54,8 +54,8 @@ pub(super) fn of_startup(effect: &startup::Effect) -> Option<HostEvent> {
         E::Toast(text) => Some(HostEvent::Toast(text.clone())),
         E::RefreshUpdatePopup | E::MountDevBadge { .. } => Some(HostEvent::OverlaysChanged),
         E::OpenChangelog { index } => Some(HostEvent::OpenChangelog { index: *index }),
-        // 테마는 뿌리 화면이, 트레이와 시스템 시작과 절전은 플랫폼 셸이 설정을 보고 스스로 맞춘다.
-        E::ApplyTheme | E::ListenSystemTheme | E::SetStartWithSystem { .. } | E::SetMinimizeToTray { .. } | E::SetSleepOnMinimize { .. } => None,
+        // 테마는 뿌리 화면이, 트레이와 시스템 시작은 플랫폼 셸이 설정을 보고 스스로 맞춘다.
+        E::ApplyTheme | E::ListenSystemTheme | E::SetStartWithSystem { .. } | E::SetMinimizeToTray { .. } => None,
         // 네이티브에서는 할 일이 없다.
         E::MigrateLegacyChatCache | E::ArmAudioUnlock | E::SetMinWindowSize { .. } => None,
         // 호스트가 한다.

@@ -70,8 +70,6 @@ pub struct Settings {
     pub minimize_to_tray: bool,
     /// macOS: 닫으면 메뉴 막대에만 남길지 여부.
     pub menu_bar_only_on_close: bool,
-    /// 최소화 시 절전 모드.
-    pub sleep_on_minimize: bool,
     /// 자리비움으로 바뀌는 시간(분).
     pub idle_minutes: u32,
     /// 24시간제 표시.
@@ -170,7 +168,6 @@ impl Default for Settings {
             listen_self: false,
             minimize_to_tray: true,
             menu_bar_only_on_close: false,
-            sleep_on_minimize: true,
             idle_minutes: 30,
             use_24h: false,
             random_alpha_rows: true,
@@ -274,7 +271,6 @@ impl Settings {
             channel_balance: 60,
             minimize_to_tray: true,
             menu_bar_only_on_close: false,
-            sleep_on_minimize: true,
             notification_sounds: BTreeMap::new(),
             chat_tray_notify: true,
             chat_taskbar_flash: true,
@@ -361,7 +357,7 @@ mod tests {
         let mut expected = vec![
             "serverUrl", "username", "token", "isGuest", "nickname", "handle", "emoji", "theme", "systemTheme", "lightTheme", "darkTheme",
             "volume", "speakerDevice", "speakerDeviceName", "keyboardVolume", "mouseVolume", "tabletVolume", "keyboardSound", "mouseSound",
-            "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "sleepOnMinimize", "idleMinutes", "use24h", "randomAlphaRows",
+            "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
             "mutedUsers", "roomTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale",
