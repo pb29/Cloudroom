@@ -189,6 +189,8 @@ pub struct SessionScreen {
     /// 열려 있는 참가자 메뉴와 그 참가자의 자리 번호.
     menu: Option<(i64, Entity<MemberMenu>)>,
     rings: HashMap<i64, Ring>,
+    /// 켜진 채 머무는 표시가 꺼질 때 깨우는 타이머.
+    ring_wake: Option<Task<()>>,
     anims: HashMap<String, RowAnim>,
     row_tips: HashMap<String, TipState>,
     /// 세로 가운데 맞춤에 쓰는 줄 수. 바뀌면 .3s 동안 따라간다 (css L101).
@@ -332,6 +334,7 @@ impl SessionScreen {
             mute_open: false,
             menu: None,
             rings: HashMap::new(),
+            ring_wake: None,
             anims: HashMap::new(),
             row_tips: HashMap::new(),
             grid_rows,
@@ -470,6 +473,23 @@ impl SessionScreen {
         if !was_on {
             cx.notify();
         }
+    }
+
+    /// 켜진 채 머무는 표시는 달라지는 것이 없어 프레임마다 그리지 않는다. 가장 먼저 꺼질 시각에 한 번 깨운다.
+    fn wake_for_rings(&mut self, now: Instant, cx: &mut Context<Self>) {
+        if self.ring_wake.is_some() {
+            return;
+        }
+        let Some(until) = self.rings.values().map(|ring| ring.until).filter(|until| *until > now).min() else { return };
+        self.ring_wake = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
+            let _ = this.update(cx, |screen, cx| {
+                screen.ring_wake = None;
+                let now = Instant::now();
+                // 그 사이 또 입력해서 미뤄졌으면 그리지 않고 다시 기다린다.
+                if screen.rings.values().any(|ring| ring.until <= now) { cx.notify() } else { screen.wake_for_rings(now, cx) }
+            });
+        }));
     }
 
     /// 말하는 중 표시를 모두 끈다 (clearSpeaking).
@@ -823,7 +843,9 @@ impl Render for SessionScreen {
         self.row_tips.retain(|_, state| state.is_shown() || state.running(now));
         let tips_running = self.fab_tips.iter().chain([&self.code_hint, &self.copy_tip]).chain(self.row_tips.values()).chain(self.switches.iter().flat_map(|r| [&r.tip, &r.host_tip])).any(|s| s.running(now));
         let moving = [&self.options, &self.mute_popup, &self.grid_rows, &self.muted_look].into_iter().any(|x| x.running(now));
-        if tips_running || moving || !self.rings.is_empty() || !self.anims.is_empty() {
+        let rings_moving = self.rings.values().any(|ring| ring.on.running(now));
+        self.wake_for_rings(now, cx);
+        if tips_running || moving || rings_moving || !self.anims.is_empty() {
             window.request_animation_frame();
         }
 
