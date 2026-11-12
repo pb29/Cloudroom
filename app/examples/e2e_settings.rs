@@ -32,7 +32,7 @@ fn main() {
                 let _ = cx.update(|cx| root.read(cx).settings().cloned().expect("panel").update(cx, |p, cx| p.set_tab(tab, cx)));
             };
             let saved = || cloudroom_core::load_settings();
-            let live = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).settings.clone());
+            let live = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).settings().clone());
 
             check("홈에서 시작함", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).view()) == View::Home).await);
             // 코드 없이 참가를 누르면 알림이 토스트가 아니라 참가 버튼 위에 붙는다.

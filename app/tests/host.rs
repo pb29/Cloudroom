@@ -1,8 +1,10 @@
 //! Host를 창과 서버 없이 돌려 보는 테스트. 백엔드 자리에 받아 적는 구현을 끼운다 (PLAN-architecture.md 후보 2).
+//! 화면이 쓰는 길(그릴 값, 판단까지 하는 일, 알림)도 여기서 본다 (후보 5).
 mod support;
 
-use cloudroom_app::host::{Backend as _, ChatSend, HostEvent, Msg};
-use cloudroom_logic::{account, chat_rules, room, session};
+use cloudroom_app::host::{Backend as _, ChatSend, HostEvent, Msg, SwitchClick};
+use cloudroom_app::theme::{Theme, ThemeId};
+use cloudroom_logic::{account, chat_rules, fields::PromptStep, room, room::SwitchKind, session};
 use support::{Call, Stage, guest};
 
 fn enter(intent: session::Intent, code: Option<&str>) -> Msg {
@@ -29,7 +31,6 @@ fn a_guest_starts_at_home() {
     assert!(calls.contains(&Call::Ping("http://test.invalid".to_owned())));
     assert!(calls.contains(&Call::CheckUpdate));
     assert!(connects(&calls).is_empty(), "돌아갈 구름이 없으면 연결하지 않는다");
-    assert!(stage.events().iter().any(|event| matches!(event, HostEvent::Account(account::Effect::SetView(account::View::Home)))));
 }
 
 #[test]
@@ -44,7 +45,7 @@ fn startup_returns_to_the_saved_cloud() {
     stage.backend.connects.answer(Ok(vec![support::joined("ABCDEF", 1)]));
     stage.settle();
     assert_eq!(stage.read(|host| host.view()), account::View::Session);
-    assert_eq!(stage.read(|host| host.room.code.clone()), "ABCDEF");
+    assert_eq!(stage.read(|host| host.room().code.clone()), "ABCDEF");
 }
 
 // ----- 구름 드나들기 -----
@@ -53,8 +54,8 @@ fn startup_returns_to_the_saved_cloud() {
 fn entering_mirrors_the_room() {
     let stage = Stage::in_room("ABCDEF");
     stage.read(|host| {
-        assert!(host.room.joined);
-        assert_eq!((host.room.code.as_str(), host.room.my_slot, host.room.members.len()), ("ABCDEF", 0, 2));
+        assert!(host.room().joined);
+        assert_eq!((host.room().code.as_str(), host.room().my_slot, host.room().members.len()), ("ABCDEF", 0, 2));
         assert_eq!(host.view(), account::View::Session);
     });
 }
@@ -80,9 +81,9 @@ fn rapid_reentry_waits_for_the_disconnect() {
 fn mute_others_is_cleared_outside_the_cloud() {
     let stage = Stage::in_room("ABCDEF");
     stage.host(|host, cx| host.toggle_mute_others(cx));
-    assert!(stage.read(|host| host.settings.mute_others));
+    assert!(stage.read(|host| host.settings().mute_others));
     stage.send(leave(false));
-    assert!(!stage.read(|host| host.settings.mute_others));
+    assert!(!stage.read(|host| host.settings().mute_others));
     assert_eq!(stage.backend.saved.borrow().last().map(|s| s.mute_others), Some(false));
 }
 
@@ -96,14 +97,106 @@ fn an_unreachable_server_shows_the_offline_popup() {
     stage.send(enter(session::Intent::Create, None));
     stage.backend.connects.answer(Err("connection refused".to_owned()));
     stage.settle();
-    assert!(stage.read(|host| host.session.is_offline()));
-    assert!(stage.events().iter().any(|event| matches!(event, HostEvent::Session(session::Effect::ShowOffline { .. }))));
+    assert!(stage.read(|host| host.session().is_offline()));
+    assert!(stage.host(|host, _| host.screen().offline));
 
     // 서버가 돌아오면 다음 확인에서 팝업이 닫힌다.
     stage.backend.pings.always(Ok(true));
     stage.advance(60_000);
-    assert!(!stage.read(|host| host.session.is_offline()));
-    assert!(stage.events().iter().any(|event| matches!(event, HostEvent::Session(session::Effect::ClearOffline))));
+    assert!(!stage.read(|host| host.session().is_offline()));
+    assert!(!stage.host(|host, _| host.screen().offline));
+}
+
+// ----- 화면이 쓰는 길 -----
+
+#[test]
+fn the_screen_follows_the_reducers() {
+    let stage = Stage::started(guest());
+    let screen = stage.host(|host, _| host.screen());
+    assert_eq!((screen.view, screen.nickname.as_str(), screen.offline, screen.returning), (account::View::Home, "수줍은 수달", false, false));
+    assert!(screen.prompt.is_none() && screen.guest_confirm.is_none() && screen.account_dialog.is_none() && screen.update_popup.is_none());
+
+    // 자리를 남기고 떠나면 홈의 찾기 버튼이 강조된다.
+    let stage = Stage::in_room("ABCDEF");
+    assert_eq!(stage.host(|host, _| host.screen().view), account::View::Session);
+    stage.send(leave(true));
+    let screen = stage.host(|host, _| host.screen());
+    assert_eq!((screen.view, screen.returning), (account::View::Home, true));
+    assert!(stage.events().contains(&HostEvent::ViewChanged));
+}
+
+#[test]
+fn the_session_model_is_built_from_the_room() {
+    let stage = Stage::in_room("ABCDEF");
+    let theme = Theme::get(ThemeId::Cloudroom);
+    let model = stage.host(|host, _| host.session_model(theme));
+    assert_eq!((model.rows.rows.len(), model.menus.len(), model.options.code.as_str()), (2, 2, "ABCDEF"));
+    assert!(model.options.is_host && model.chat.is_some(), "채팅이 켜진 구름에는 채팅이 있다");
+    assert!(stage.read(|host| host.profile_view()).is_none(), "프로필을 받기 전에는 창이 없다");
+
+    stage.host(|host, cx| host.edit_settings(&|s| s.volume = 7, false, cx));
+    assert_eq!(stage.host(|host, _| host.session_model(theme)).volume, 7);
+    assert_eq!(stage.read(|host| host.settings_model(theme)).settings.volume, 7);
+}
+
+#[test]
+fn the_first_switch_click_asks_before_sending() {
+    let stage = Stage::in_room("ABCDEF");
+    let public_on: serde_json::Value = serde_json::from_str(&room::visibility_message(true)).unwrap();
+    // 처음 켤 때는 묻기만 하고 보내지 않는다.
+    assert_eq!(stage.host(|host, cx| host.toggle_switch(SwitchKind::Public, cx)), SwitchClick::Ask(SwitchKind::Public));
+    stage.settle();
+    assert!(stage.backend.sent().is_empty());
+
+    // 켜기로 답하면 보내고, 둘 중 처음 답한 것이라 기본값 고정 안내를 보여 주라고 한다.
+    assert!(stage.host(|host, cx| host.answer_notice(SwitchKind::Public, true, cx)));
+    stage.settle();
+    assert_eq!(stage.backend.sent(), [public_on.clone()]);
+
+    // 한 번 답한 뒤에는 묻지 않고 바로 보낸다. 스위치는 서버가 알려 줄 때까지 그대로다.
+    assert_eq!(stage.host(|host, cx| host.toggle_switch(SwitchKind::Public, cx)), SwitchClick::Done);
+    stage.settle();
+    assert_eq!(stage.backend.sent(), [public_on.clone(), public_on]);
+    assert!(!stage.read(|host| host.room().public));
+}
+
+#[test]
+fn declining_a_notice_sends_nothing_and_is_not_asked_again() {
+    let stage = Stage::in_room("ABCDEF");
+    assert!(stage.host(|host, cx| host.answer_notice(SwitchKind::Public, false, cx)), "처음 답한 뒤에 기본값 고정 안내가 한 번 나온다");
+    assert!(!stage.host(|host, cx| host.answer_notice(SwitchKind::Public, false, cx)), "두 번째에는 나오지 않는다");
+    stage.settle();
+    assert!(stage.backend.sent().is_empty());
+    assert_eq!(stage.host(|host, cx| host.toggle_switch(SwitchKind::Public, cx)), SwitchClick::Done);
+}
+
+#[test]
+fn a_pinned_switch_is_blocked() {
+    let stage = Stage::in_room("ABCDEF");
+    // 채팅이 켜진 구름에서 채팅을 기본값으로 고정하면 끌 수 없다. 잠김이 풀린 뒤를 본다.
+    stage.host(|host, cx| host.toggle_pin(SwitchKind::Chat, cx));
+    assert!(stage.read(|host| host.settings().pin_chat));
+    stage.advance(600_000);
+    assert!(matches!(stage.host(|host, cx| host.toggle_switch(SwitchKind::Chat, cx)), SwitchClick::Blocked(_)));
+    stage.settle();
+    assert!(stage.backend.sent().is_empty());
+}
+
+#[test]
+fn a_random_nickname_goes_into_the_prompt() {
+    let stage = Stage::started(guest());
+    // 별명 단계가 아니면 아무 일도 없다.
+    stage.host(|host, cx| host.random_nickname(cx));
+    assert_eq!(stage.read(|host| host.view()), account::View::Home);
+    stage.send(Msg::Account(account::Input::Show { step: PromptStep::Nickname, value: String::new(), error: String::new(), cancelable: true }));
+    assert_eq!(stage.read(|host| host.view()), account::View::Prompt);
+    stage.host(|host, cx| host.random_nickname(cx));
+    let first = stage.read(|host| host.account().input_value().to_owned());
+    assert!(first.contains(' '), "형용사와 동물 사이에 빈칸이 있다: {first:?}");
+    assert_eq!(stage.host(|host, _| host.screen().prompt.map(|p| p.value)), Some(first.clone()));
+    // 다시 뽑으면 지금 값과 다른 별명이 나온다.
+    stage.host(|host, cx| host.random_nickname(cx));
+    assert_ne!(stage.read(|host| host.account().input_value().to_owned()), first);
 }
 
 // ----- 설정 -----
@@ -135,7 +228,7 @@ fn changed_settings_reach_the_backend_once() {
         )
     });
     let calls = stage.backend.take();
-    let log_enabled = stage.read(|host| host.settings.log_enabled);
+    let log_enabled = stage.read(|host| host.settings().log_enabled);
     assert_eq!(calls.iter().filter(|c| matches!(c, Call::SetLogging(_))).collect::<Vec<_>>(), [&Call::SetLogging(log_enabled)]);
     assert!(calls.contains(&Call::SetChatAlerts { tray: false, flash: true }));
     assert!(!calls.iter().any(|c| matches!(c, Call::SetInputLogging(_) | Call::SetRandomAlphaRows(_) | Call::SetOutputDevice(_))), "바뀌지 않은 값은 알리지 않는다");
@@ -165,11 +258,11 @@ fn the_eleventh_quick_message_is_blocked_until_the_cooldown_ends() {
     stage.settle();
     // 막힌 글도 서버에는 보낸다 (옛 동작 그대로).
     assert_eq!(stage.backend.sent().iter().filter(|m| m["t"] == "chat").count(), 11);
-    let model = stage.host(|host, _| host.chat_model(stage.backend.now_ms()));
+    let model = stage.host(|host, _| host.chat_model());
     assert!(model.cooldown && model.calm_on);
 
     stage.advance(chat_rules::CHAT_COOLDOWN_MS as u64 + chat_rules::CALM_LINGER_MS as u64 + 100);
-    let model = stage.host(|host, _| host.chat_model(stage.backend.now_ms()));
+    let model = stage.host(|host, _| host.chat_model());
     assert!(!model.cooldown && !model.calm_on);
     assert_eq!(stage.host(|host, cx| host.send_chat("다시", cx)), ChatSend::Sent);
 }
@@ -181,14 +274,14 @@ fn a_message_that_could_not_be_sent_comes_back() {
     assert_eq!(stage.host(|host, cx| host.send_chat("안녕", cx)), ChatSend::Sent);
     stage.settle();
     assert!(stage.events().iter().any(|event| matches!(event, HostEvent::ChatSendFailed(text) if text == "안녕")));
-    assert_eq!(stage.read(|host| host.session.chat_draft().to_owned()), "안녕");
+    assert_eq!(stage.read(|host| host.session().chat_draft().to_owned()), "안녕");
 }
 
 #[test]
 fn a_received_message_is_appended() {
     let stage = Stage::in_room("ABCDEF");
     stage.server(serde_json::json!({ "t": "chat", "slot": 1, "nick": "n1", "text": "반가워요", "at": stage.backend.now_ms() }));
-    assert_eq!(stage.read(|host| host.chat.log().len()), 1);
+    assert_eq!(stage.read(|host| host.chat().log().len()), 1);
     assert!(stage.events().iter().any(|event| matches!(event, HostEvent::ChatReceived { mine: false, .. })));
 }
 

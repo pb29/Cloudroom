@@ -105,15 +105,7 @@ impl Gallery {
             }
             model
         });
-        Model {
-            theme: self.theme,
-            rows: room.member_rows(now, self.mute_others),
-            options: room.options_view(self.pins.0, self.pins.1, now),
-            menus: room.members.iter().map(|m| (m.slot, room::member_menu(&room.volumes, m, room.my_slot))).collect(),
-            volume: self.volume,
-            mute_others: self.mute_others,
-            chat,
-        }
+        Model::build(room, self.theme, self.volume, self.mute_others, self.pins, chat, now)
     }
 
     /// 채팅 기록을 바꾼다.
@@ -238,11 +230,7 @@ impl Gallery {
                 let mut seen = room::NoticeBook::default();
                 seen.mark("public");
                 seen.mark("chat");
-                let action = match kind {
-                    SwitchKind::Public => self.room.public_toggle_click(self.pins.0, &seen),
-                    SwitchKind::Chat => self.room.chat_toggle_click(self.pins.1, &seen, now_ms()),
-                };
-                match action {
+                match self.room.toggle_click(kind, self.pins, &seen, now_ms()) {
                     room::ToggleAction::Blocked(message) => self.session.update(cx, |s, cx| s.block_switch(kind, message, cx)),
                     room::ToggleAction::SetPublic(on) => self.room.public = on,
                     room::ToggleAction::SetChat(on) => {
@@ -404,7 +392,7 @@ fn main() {
             cx.new(|cx| {
                 let theme = Theme::get(ThemeId::Cloudroom);
                 let mut room = room_with(8, 0, 0, false);
-                let model = Model { theme, rows: room.member_rows(now_ms(), false), options: room.options_view(false, false, now_ms()), menus: Vec::new(), volume: 30, mute_others: false, chat: None };
+                let model = Model::build(&mut room, theme, 30, false, (false, false), None, now_ms());
                 let session = cx.new(|cx| SessionScreen::new(model, window, cx));
                 let mut g = Gallery { theme, room: RoomState::new(), volume: 30, mute_others: false, pins: (false, false), chat: ChatState::new(), chat_rev: 0, calm: None, session, profile: None, picker: None, modal: None };
                 // 손으로 볼 때는 여덟 명이 있는 구름에서 시작한다.

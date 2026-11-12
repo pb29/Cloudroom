@@ -2,7 +2,6 @@
 //! main.js의 sessionMarkup / sessionControlsMarkup / bindSession과 style.css L95-142, L269-291을 옮겼다.
 //! 구름 상태(`Model`)를 받아 그리고, 바꿀 일은 `SessionEvent`로 알린다. 채팅이 켜진 구름은 참가자 한 줄 옆에 채팅(`chat::ChatPanel`)이 놓인다.
 use crate::home::{Stage, FONT};
-use crate::host::Host;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
@@ -14,7 +13,7 @@ use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::emoji;
 use cloudroom_logic::layout;
-use cloudroom_logic::room::{self, MemberRow, MemberRows, OptionsView, SwitchKind};
+use cloudroom_logic::room::{self, MemberRow, MemberRows, OptionsView, RoomState, SwitchKind};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -49,16 +48,13 @@ pub struct Model {
 }
 
 impl Model {
-    /// 호스트의 지금 상태에서 만든다. 새로 들어온 줄의 기억을 고치므로 호스트를 바꿀 수 있게 받는다.
-    pub fn from_host(host: &mut Host, theme: Theme, now_ms: i64) -> Self {
-        let s = &host.settings;
-        let (volume, mute_others, pin_public, pin_chat) = (s.volume, s.mute_others, s.pin_public, s.pin_chat);
-        let chat = host.room.chat.then(|| host.chat_model(now_ms));
-        let room = &mut host.room;
+    /// 구름 상태에서 만든다. 호스트(`Host::session_model`)와 갤러리가 같이 쓴다. pins는 (공개, 채팅)의 기본값 고정이다.
+    /// 새로 들어온 줄의 기억을 고치므로 구름 상태를 바꿀 수 있게 받는다.
+    pub fn build(room: &mut RoomState, theme: Theme, volume: u8, mute_others: bool, pins: (bool, bool), chat: Option<chat::Model>, now_ms: i64) -> Self {
         Self {
             theme,
             rows: room.member_rows(now_ms, mute_others),
-            options: room.options_view(pin_public, pin_chat, now_ms),
+            options: room.options_view(pins.0, pins.1, now_ms),
             menus: room.members.iter().map(|m| (m.slot, room::member_menu(&room.volumes, m, room.my_slot))).collect(),
             volume,
             mute_others,

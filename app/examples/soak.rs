@@ -24,8 +24,8 @@ fn main() {
                 let home = cx.update(|cx| root.read(cx).home().clone());
                 cx.update(|cx| home.update(cx, |_, cx| cx.emit(HomeEvent::Create)));
                 // 구름이 생길 때까지 기다린다. Windows에서는 1.5초로 모자랄 때가 있었다.
-                until(cx, 15_000, |cx| !cx.update(|cx| host.read(cx).room.code.is_empty())).await;
-                let code = cx.update(|cx| host.read(cx).room.code.clone());
+                until(cx, 15_000, |cx| !cx.update(|cx| host.read(cx).room().code.is_empty())).await;
+                let code = cx.update(|cx| host.read(cx).room().code.clone());
                 std::fs::create_dir_all(&dir).ok();
                 let _ = std::fs::write(dir.join("code.txt"), &code);
                 println!("soak: created {code}");
@@ -34,7 +34,7 @@ fn main() {
             wait(cx, 4.min(seconds) * 1000).await;
             let (view, code, members) = cx.update(|cx| {
                 let host = host.read(cx);
-                (host.view(), host.room.code.clone(), host.room.members.len())
+                (host.view(), host.room().code.clone(), host.room().members.len())
             });
             println!("soak: view={view:?} code={code} members={members}");
             wait(cx, seconds.saturating_sub(4) * 1000).await;

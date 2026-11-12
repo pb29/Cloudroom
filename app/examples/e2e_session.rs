@@ -30,7 +30,7 @@ fn main() {
         let spoke = Rc::new(Cell::new(0u32));
         let count = spoke.clone();
         cx.subscribe(&host, move |host, event: &HostEvent, cx| {
-            if matches!(event, HostEvent::Spoke(slot) if *slot != host.read(cx).room.my_slot) {
+            if matches!(event, HostEvent::Spoke(slot) if *slot != host.read(cx).room().my_slot) {
                 count.set(count.get() + 1);
             }
         })
@@ -39,7 +39,6 @@ fn main() {
             let shot = |cx: &mut AsyncApp, name: &str| {
                 common::capture(cx, handle, &out.join(format!("{name}.png")));
             };
-            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             // 구름 화면이 낸 것처럼 사건을 보낸다. 뿌리 화면과 호스트를 차례로 지난다.
             let emit = |cx: &mut AsyncApp, event: SessionEvent| {
                 let _ = cx.update(|cx| root.read(cx).session().clone().update(cx, |_, cx| cx.emit(event)));
@@ -63,9 +62,9 @@ fn main() {
 
             check("홈에서 시작함", until(cx, 10_000, |cx| view(cx) == View::Home).await);
             home(cx, HomeEvent::Create);
-            until(cx, 10_000, |cx| view(cx) == View::Session && cx.update(|cx| host.read(cx).room.joined)).await;
+            until(cx, 10_000, |cx| view(cx) == View::Session && cx.update(|cx| host.read(cx).room().joined)).await;
             let (joined, members, is_host, code) = cx.update(|cx| {
-                let r = &host.read(cx).room;
+                let r = host.read(cx).room();
                 (r.joined, r.members.len(), r.is_host(), r.code.clone())
             });
             check("구름을 띄우면 구름 화면으로 감", view(cx) == View::Session && joined);
@@ -82,7 +81,7 @@ fn main() {
             wait(cx, 300).await;
             shot(cx, "2_public_notice");
             check("공개 구름 안내가 뜸", press(cx, "ok"));
-            check("서버가 공개 구름을 켬", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).room.public)).await);
+            check("서버가 공개 구름을 켬", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).room().public)).await);
             until(cx, 3000, |cx| dialog(cx)).await;
             wait(cx, 300).await;
             shot(cx, "3_pin_tip");
@@ -94,7 +93,7 @@ fn main() {
             // 채팅: 안내는 종류마다 한 번이다. 켜면 참가자 목록이 한 줄이 된다.
             emit(cx, SessionEvent::ToggleSwitch(SwitchKind::Chat));
             check("채팅 안내가 뜸", until(cx, 3000, |cx| press(cx, "ok")).await);
-            check("서버가 채팅을 켬", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).room.chat)).await);
+            check("서버가 채팅을 켬", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).room().chat)).await);
             // 뜨지 않아야 하는 것을 보므로 정해진 시간만큼 기다린다.
             wait(cx, 300).await;
             check("기본값 고정 안내는 다시 뜨지 않음", !press(cx, "ok"));
@@ -102,18 +101,18 @@ fn main() {
 
             // 채팅: 보낸 글은 서버를 돌아 내 줄로 붙고 입력 칸은 비워진다. 쓰던 글은 리듀서가 기억한다.
             let chat = |cx: &mut AsyncApp, event: ChatEvent| emit(cx, SessionEvent::Chat(event));
-            let log = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).chat.log().iter().map(|e| e.text.clone()).collect::<Vec<_>>());
+            let log = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).chat().log().iter().map(|e| e.text.clone()).collect::<Vec<_>>());
             let input = |cx: &mut AsyncApp| cx.update(|cx| root.read(cx).session().read(cx).chat().read(cx).field().read(cx).value(cx));
             let _ = cx.update(|cx| {
                 let field = root.read(cx).session().read(cx).chat().read(cx).field().clone();
                 cx.update_window(handle, |_, window, cx| field.update(cx, |f, cx| f.type_text("안녕하세요 https://example.com/a 보세요", window, cx)))
             });
-            check("쓰던 글을 리듀서가 기억함", until(cx, 3000, |cx| cx.update(|cx| host.read(cx).session.chat_draft().to_owned()) == "안녕하세요 https://example.com/a 보세요").await);
+            check("쓰던 글을 리듀서가 기억함", until(cx, 3000, |cx| cx.update(|cx| host.read(cx).session().chat_draft().to_owned()) == "안녕하세요 https://example.com/a 보세요").await);
             let typed = input(cx);
             chat(cx, ChatEvent::Send(typed));
             check("보낸 글이 내 줄로 붙음", until(cx, 10_000, |cx| log(cx) == ["안녕하세요 https://example.com/a 보세요"]).await);
-            check("보낸 뒤 입력 칸과 초안이 비워짐", input(cx).is_empty() && cx.update(|cx| host.read(cx).session.chat_draft().is_empty()));
-            check("내 글에는 읽지 않음 표시가 붙지 않음", !cx.update(|cx| host.read(cx).chat.has_unread()));
+            check("보낸 뒤 입력 칸과 초안이 비워짐", input(cx).is_empty() && cx.update(|cx| host.read(cx).session().chat_draft().is_empty()));
+            check("내 글에는 읽지 않음 표시가 붙지 않음", !cx.update(|cx| host.read(cx).chat().has_unread()));
             shot(cx, "4b_chat_sent");
             chat(cx, ChatEvent::Send("   ".into()));
             wait(cx, 300).await;
@@ -131,7 +130,7 @@ fn main() {
             chat(cx, ChatEvent::Send("막힐 글".into()));
             // 막힌 글이 나가지 않아야 하는 것을 보므로 정해진 시간만큼 기다린다.
             wait(cx, 700).await;
-            let calm = |cx: &mut AsyncApp| cx.update(|cx| host.update(cx, |h, _| h.chat_model(now()).calm_on));
+            let calm = |cx: &mut AsyncApp| cx.update(|cx| host.update(cx, |h, _| h.chat_model().calm_on));
             check("열한 번째는 막히고 말풍선이 뜸", calm(cx) && log(cx).len() == 10);
             check("막힌 글은 입력 칸에 남음", input(cx) == "막힐 글");
             shot(cx, "4c_chat_calm");
@@ -149,18 +148,18 @@ fn main() {
             emit(cx, SessionEvent::ToggleSwitch(SwitchKind::Public));
             // 꺼지지 않아야 하는 것을 보므로 정해진 시간만큼 기다린다.
             wait(cx, 600).await;
-            check("고정된 스위치는 꺼지지 않음", cx.update(|cx| host.read(cx).room.public));
+            check("고정된 스위치는 꺼지지 않음", cx.update(|cx| host.read(cx).room().public));
             shot(cx, "5_pinned_blocked");
             emit(cx, SessionEvent::TogglePin(SwitchKind::Public));
             until(cx, 3000, |_| !saved().pin_public).await;
             emit(cx, SessionEvent::ToggleSwitch(SwitchKind::Public));
-            check("고정을 풀면 꺼짐", until(cx, 10_000, |cx| !cx.update(|cx| host.read(cx).room.public) && !saved().pin_public).await);
+            check("고정을 풀면 꺼짐", until(cx, 10_000, |cx| !cx.update(|cx| host.read(cx).room().public) && !saved().pin_public).await);
 
             // 스피커 음량과 모두 음소거.
             emit(cx, SessionEvent::Volume { value: 12, save: false });
             // 저장되지 않아야 하는 것을 보므로 정해진 시간만큼 기다린다.
             wait(cx, 200).await;
-            check("끄는 동안의 음량은 저장하지 않음", cx.update(|cx| host.read(cx).settings.volume) == 12 && saved().volume != 12);
+            check("끄는 동안의 음량은 저장하지 않음", cx.update(|cx| host.read(cx).settings().volume) == 12 && saved().volume != 12);
             emit(cx, SessionEvent::Volume { value: 55, save: true });
             check("놓으면 음량이 저장됨", until(cx, 3000, |_| saved().volume == 55).await);
             emit(cx, SessionEvent::ToggleMuteOthers);
@@ -170,9 +169,9 @@ fn main() {
             shot(cx, "6_muted_volume_popup");
 
             // 프로필: 서버가 답하면 창이 뜨고, 열려 있는 동안 1초마다 새로 받는다.
-            let me = cx.update(|cx| host.read(cx).room.my_slot);
+            let me = cx.update(|cx| host.read(cx).room().my_slot);
             emit(cx, SessionEvent::Profile(me));
-            let stayed = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).profile.as_ref().and_then(|p| p.stayed));
+            let stayed = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).profile().and_then(|p| p.stayed));
             until(cx, 10_000, |cx| stayed(cx).is_some()).await;
             let first = stayed(cx);
             check("프로필이 도착함", first.is_some());
@@ -188,7 +187,7 @@ fn main() {
             check("닫은 프로필은 다시 열리지 않음", stayed(cx).is_none());
 
             // 다른 참가자: 들어오면 줄이 생기고, 입력하면 말하는 중 표시가 켜진다. 음소거하면 표시도 켜지지 않는다.
-            let others = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).room.members.iter().map(|m| m.slot).find(|s| *s != me));
+            let others = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).room().members.iter().map(|m| m.slot).find(|s| *s != me));
             until(cx, 8000, |cx| others(cx).is_some()).await;
             match others(cx) {
                 None => common::skip("다른 참가자가 들어오지 않아 참가자 확인을 건너뜀"),
@@ -202,7 +201,7 @@ fn main() {
                     wait(cx, 300).await;
                     let before = spoke.get();
                     wait(cx, 700).await;
-                    check("음량 0은 음소거로 보이고 표시를 막음", cx.update(|cx| { let r = &host.read(cx).room; r.is_muted(r.member(guest)) }) && spoke.get() == before);
+                    check("음량 0은 음소거로 보이고 표시를 막음", cx.update(|cx| { let r = host.read(cx).room(); r.is_muted(r.member(guest)) }) && spoke.get() == before);
                     let _ = cx.update(|cx| root.read(cx).session().clone().update(cx, |s, cx| s.open_menu(guest, point(px(500.0), px(330.0)), cx)));
                     wait(cx, 300).await;
                     shot(cx, "7c_guest_muted_menu");
@@ -212,7 +211,7 @@ fn main() {
                     // 상대역(core의 e2e_peer 예제)에게 이제 나가라고 알린다.
                     let _ = std::fs::write(out.join("peer-leave.txt"), "leave");
                     // 서버는 나간 사람의 자리를 얼마 동안 남겨 둔다. 그동안 줄은 오프라인으로 흐리게 남는다.
-                    let gone = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).room.member(guest).is_none_or(|m| m.offline));
+                    let gone = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).room().member(guest).is_none_or(|m| m.offline));
                     check("참가자가 나가면 오프라인 줄로 남거나 사라짐", until(cx, 8000, |cx| gone(cx)).await);
                     shot(cx, "7d_guest_left");
                     // 떠날 때 음소거가 풀리는지 보려고 다시 켜 둔다.
@@ -227,14 +226,14 @@ fn main() {
             wait(cx, 300).await;
             shot(cx, "8_leave_dialog");
             check("떠나기 확인 창이 뜸", press(cx, "ok"));
-            check("홈으로 돌아옴", until(cx, 10_000, |cx| view(cx) == View::Home && !cx.update(|cx| host.read(cx).room.joined)).await);
+            check("홈으로 돌아옴", until(cx, 10_000, |cx| view(cx) == View::Home && !cx.update(|cx| host.read(cx).room().joined)).await);
             check("구름 밖에서는 음소거가 풀림", until(cx, 3000, |_| !saved().mute_others).await);
             shot(cx, "9_home_again");
 
             // 코드로 돌아오기. 남겨 둔 자리를 되찾는다.
             home(cx, HomeEvent::Join(code.to_lowercase()));
-            check("코드로 같은 구름에 돌아옴", until(cx, 10_000, |cx| view(cx) == View::Session && cx.update(|cx| host.read(cx).room.code.clone()) == code).await);
-            check("돌아오면 채팅 기록이 되살아남", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).chat.log().len()) >= 10).await);
+            check("코드로 같은 구름에 돌아옴", until(cx, 10_000, |cx| view(cx) == View::Session && cx.update(|cx| host.read(cx).room().code.clone()) == code).await);
+            check("돌아오면 채팅 기록이 되살아남", until(cx, 10_000, |cx| cx.update(|cx| host.read(cx).chat().log().len()) >= 10).await);
             shot(cx, "10_rejoined");
             // 서버가 꺼지면 화면은 그대로 두고 연결 끊김 창을 띄운 채 다시 연결을 시도한다.
             if let Some(pid) = server_pid {
@@ -242,7 +241,7 @@ fn main() {
                 let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid]).output();
                 #[cfg(not(windows))]
                 let _ = std::process::Command::new("kill").arg(&pid).status();
-                check("서버가 꺼지면 연결 끊김 창이 뜸", until(cx, 15_000, |cx| cx.update(|cx| host.read(cx).session.is_offline()) && view(cx) == View::Session).await);
+                check("서버가 꺼지면 연결 끊김 창이 뜸", until(cx, 15_000, |cx| cx.update(|cx| host.read(cx).session().is_offline()) && view(cx) == View::Session).await);
                 wait(cx, 300).await;
                 shot(cx, "11_offline");
             } else {

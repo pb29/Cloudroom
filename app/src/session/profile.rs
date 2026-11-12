@@ -2,7 +2,6 @@
 //! 뿌리 화면이 구름 화면 위에 그리고, 닫으라는 사건을 받으면 버린다. 길이는 모두 고정 px이다.
 use crate::emoji;
 use crate::home::FONT;
-use crate::host::Host;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, Unit};
@@ -10,7 +9,7 @@ use crate::ui::modal::card_width;
 use crate::ui::style::{hover_progress, lerp_rgba};
 use crate::ui::tip::{tip, TipState, TipStyle};
 use cloudroom_logic::format::LocalDateTime;
-use cloudroom_logic::room::{self, ProfileNames, ProfileView};
+use cloudroom_logic::room::{ProfileNames, ProfileView};
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,14 +40,6 @@ pub fn local_time(seconds: i64, offset_seconds: i64) -> LocalDateTime {
     let (year, month, day) = civil_from_days(local.div_euclid(86_400));
     let of_day = local.rem_euclid(86_400);
     LocalDateTime { year, month, day, hour: (of_day / 3600) as u32, minute: (of_day % 3600 / 60) as u32 }
-}
-
-/// 호스트가 들고 있는 프로필을 그릴 모양으로 만든다. 가입 시기는 지금의 시간대로 적는다.
-pub fn view_from_host(host: &Host, now_ms: i64) -> Option<ProfileView> {
-    let data = host.profile.as_ref()?;
-    let created = data.created.filter(|c| c.is_finite()).map(|c| local_time(c as i64, cloudroom_core::local_utc_offset_seconds()));
-    let recent = cloudroom_core::is_dev_build().then(|| host.recent_inputs.recent(data.slot, now_ms));
-    Some(room::profile_view(data, host.room.my_slot, created.as_ref(), recent))
 }
 
 /// 프로필 창이 알리는 일.

@@ -2,7 +2,13 @@
 //!
 //! - core가 보내는 이벤트를 메인 스레드에서 받아 리듀서 입력으로 바꾼다.
 //! - 리듀서가 돌려준 효과를 core 호출로 실행하고, 결과를 다시 입력으로 넣는다.
-//! - 화면이 할 일(전환, 토스트, 채팅, 프로필 등)은 `HostEvent`로 내보낸다. 화면은 이 엔티티를 구독한다.
+//! - 화면이 할 일(토스트, 팝업 닫기, 채팅 등)은 `HostEvent`로 내보낸다. 화면은 이 엔티티를 구독한다.
+//!
+//! 화면이 쓰는 길은 넷이다. 상태는 밖에서 고칠 수 없다.
+//! - 그릴 값: `screen`, `session_model`, `settings_model`, `profile_view` (host/view.rs).
+//! - 리듀서 입력: `send`.
+//! - 호스트가 판단까지 하는 일: `toggle_switch`, `send_chat`, `edit_settings` 등.
+//! - 알림: `HostEvent` (host/event.rs).
 //!
 //! 세 리듀서는 main.js의 같은 구간을 겹쳐 옮긴 곳이 있어, 흐름마다 주인을 하나로 정했다.
 //! - 시작 순서와 업데이트: `startup`. (`session::Input::Start`는 쓰지 않는다)
@@ -11,14 +17,23 @@
 use std::{collections::{HashMap, VecDeque}, rc::Rc, time::Duration};
 
 use cloudroom_core::shim::{AppHandle, CoreEvent};
-use cloudroom_logic::{account, chat::{self, ChatState}, chat_rules::{self, ChatLimiter, SendDecision, ServerBlockedAction}, fields::PromptStep, room::{self, RoomState, XorShift64}, session, settings::Settings, sounds, startup};
+use cloudroom_logic::{account, chat::{self, ChatState}, chat_rules::{self, ChatLimiter, SendDecision, ServerBlockedAction}, fields::{self, PromptStep}, room::{self, Rand, RoomState, SwitchKind, ToggleAction, XorShift64}, session, settings::Settings, sounds, startup};
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::{assets, notices::NoticeStore, session::chat as chat_view};
 
 pub mod backend;
+mod event;
+mod view;
 pub use backend::{Backend, CoreBackend, Reply};
+pub use event::HostEvent;
+pub use view::Screen;
+
+/// 무작위 별명에 쓰는 형용사 목록.
+const ADJECTIVES: &str = include_str!("../../client/resources/words/adjectives.txt");
+/// 무작위 별명에 쓰는 동물 목록.
+const ANIMALS: &str = include_str!("../../client/resources/words/animals.txt");
 
 /// 리듀서 하나에 넣을 입력.
 pub enum Msg {
@@ -30,31 +45,6 @@ pub enum Msg {
     Session(session::Input),
 }
 
-/// 화면이 처리할 일. 호스트가 직접 실행하지 않는 효과와 core 이벤트가 그대로 나온다.
-#[derive(Debug, Clone)]
-pub enum HostEvent {
-    /// 시작 흐름의 화면 효과.
-    Startup(startup::Effect),
-    /// 계정 흐름의 화면 효과.
-    Account(account::Effect),
-    /// 구름 접속의 화면 효과.
-    Session(session::Effect),
-    /// 호스트가 쓰지 않는 core 이벤트 (global-input 등).
-    Core(CoreEvent),
-    /// 이 자리의 참가자가 방금 입력했다. 구름 화면이 말하는 중 표시를 켠다 (flashSpeaking).
-    Spoke(i64),
-    /// 채팅 한 줄이 목록에 붙었다. 화면이 어디까지 내릴지 정한다 (receiveChat, main.js L1185).
-    ChatReceived { mine: bool, inactive: bool },
-    /// 구름에 들어와 채팅 기록을 새로 받았다. 입력 칸에는 이 초안을 넣는다 (restoreChat).
-    ChatRestored { draft: String },
-    /// 서버가 채팅을 막았다. 보내기 버튼을 흔들고, 입력 칸이 비어 있으면 이 글을 되살린다.
-    ChatBlocked { restore: String },
-    /// 채팅을 보내지 못했다. 입력 칸에 글을 되돌린다.
-    ChatSendFailed(String),
-    /// macOS 입력 모니터링 권한을 요청한 결과. `from_button`은 안내 창의 버튼으로 요청했는지.
-    InputAccess { result: Result<bool, String>, from_button: bool },
-}
-
 /// 채팅을 보내려 한 결과.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatSend {
@@ -64,6 +54,17 @@ pub enum ChatSend {
     Sent,
     /// 너무 자주 보내 막혔다. 입력 칸은 두고 보내기 버튼을 흔든다.
     Blocked,
+}
+
+/// 공개 구름이나 채팅 스위치를 누른 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchClick {
+    /// 화면이 더 할 일은 없다. 바꿀 수 있으면 서버에 보냈고, 스위치는 서버가 알려 준 뒤에 넘어간다.
+    Done,
+    /// 지금은 바꿀 수 없다. 이 안내를 보여 주고 스위치를 흔든다.
+    Blocked(&'static str),
+    /// 처음 켜는 것이라 안내 창으로 묻는다. 답은 `Host::answer_notice`로 알린다.
+    Ask(SwitchKind),
 }
 
 impl EventEmitter<HostEvent> for Host {}
@@ -78,35 +79,31 @@ enum ResumeWaiter {
 pub struct Host {
     backend: Rc<dyn Backend>,
     /// 설정 전체. 리듀서가 고치고 `Persist` 효과로 저장한다.
-    pub settings: Settings,
+    settings: Settings,
     /// 시작 순서와 업데이트 팝업.
-    pub startup: startup::Startup,
+    startup: startup::Startup,
     /// 입력 단계와 계정.
-    pub account: account::Account,
+    account: account::Account,
     /// 구름 접속.
-    pub session: session::Session,
+    session: session::Session,
     /// 소리 묶음 목록.
-    pub catalog: sounds::SoundCatalog,
+    catalog: sounds::SoundCatalog,
     /// 한 번만 보여 주는 안내의 기록.
-    pub notices: NoticeStore,
+    notices: NoticeStore,
     /// 설정 창에 보일 출력 장치.
-    pub audio_devices: Vec<startup::OutputDevice>,
-    /// 진단 로그 파일 경로.
-    pub log_path: Option<String>,
-    /// 시작 흐름이 정한 최소 창 크기.
-    pub min_window_size: Option<(u32, u32)>,
+    audio_devices: Vec<startup::OutputDevice>,
     /// 자리비움 상태 (presence 이벤트).
-    pub sleeping: bool,
+    sleeping: bool,
     /// 구름 안의 상태: 참가자, 자리 배치, 사용자 음량. 값은 구름 접속 리듀서에서 옮겨 온다.
-    pub room: RoomState,
+    room: RoomState,
     /// 열려 있는 프로필 창의 내용.
-    pub profile: Option<room::ProfileData>,
+    profile: Option<room::ProfileData>,
     /// 개발 빌드에서 세는 최근 입력 횟수.
-    pub recent_inputs: room::RecentInputs,
+    recent_inputs: room::RecentInputs,
     /// 이 구름의 채팅 기록.
-    pub chat: ChatState,
+    chat: ChatState,
     /// 채팅 전송 제한과 "진정하세요" 말풍선의 상태.
-    pub limiter: ChatLimiter,
+    limiter: ChatLimiter,
     /// 채팅 기록이 바뀔 때마다 올리는 번호. 화면이 다시 그릴지 정할 때 본다.
     chat_rev: u64,
     /// 그릴 모양으로 바꿔 둔 채팅 줄과 그때의 (번호, 24시간제, 날짜).
@@ -183,8 +180,6 @@ impl Host {
             catalog,
             notices,
             audio_devices: Vec::new(),
-            log_path: None,
-            min_window_size: None,
             sleeping: false,
             room: RoomState::new(),
             profile: None,
@@ -240,6 +235,38 @@ impl Host {
     pub fn set_window_visible(&mut self, visible: bool) {
         self.window_visible = visible;
         self.backend.set_window_shown(visible);
+    }
+
+    // ----- 상태 읽기. 셸과 시험, 예제가 쓴다. 화면은 host/view.rs의 값을 쓴다. -----
+
+    /// 설정 전체.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// 구름 안의 상태.
+    pub fn room(&self) -> &RoomState {
+        &self.room
+    }
+
+    /// 계정 흐름.
+    pub fn account(&self) -> &account::Account {
+        &self.account
+    }
+
+    /// 구름 접속.
+    pub fn session(&self) -> &session::Session {
+        &self.session
+    }
+
+    /// 이 구름의 채팅 기록.
+    pub fn chat(&self) -> &ChatState {
+        &self.chat
+    }
+
+    /// 열려 있는 프로필 창의 내용.
+    pub fn profile(&self) -> Option<&room::ProfileData> {
+        self.profile.as_ref()
     }
 
     /// 지금 보여 줄 큰 화면. 구름 안이면 구름, 아니면 계정 흐름이 정한 화면.
@@ -413,7 +440,7 @@ impl Host {
 
     /// 화면에 토스트를 띄운다.
     pub fn toast(&self, text: &str, cx: &mut Context<Self>) {
-        cx.emit(HostEvent::Session(session::Effect::Toast(text.to_owned())));
+        cx.emit(HostEvent::Toast(text.to_owned()));
     }
 
     /// 구름 서버에 글자 메시지를 보낸다. 보내지 못하면 fail을 토스트로 알린다.
@@ -425,19 +452,53 @@ impl Host {
         });
     }
 
+    /// 공개 구름이나 채팅 스위치를 눌렀다. 바꿔도 되는지 정하고, 되면 서버에 보낸다 (main.js L2058, L2096).
+    pub fn toggle_switch(&mut self, kind: SwitchKind, cx: &mut Context<Self>) -> SwitchClick {
+        let pins = (self.settings.pin_public, self.settings.pin_chat);
+        match self.room.toggle_click(kind, pins, &self.notice_book(), self.now_ms()) {
+            ToggleAction::Ignore => SwitchClick::Done,
+            ToggleAction::Blocked(message) => SwitchClick::Blocked(message),
+            ToggleAction::OpenNotice(kind) => SwitchClick::Ask(kind),
+            ToggleAction::SetPublic(on) => {
+                self.set_room_public(on, cx);
+                SwitchClick::Done
+            }
+            ToggleAction::SetChat(on) => {
+                self.set_room_chat(on, cx);
+                SwitchClick::Done
+            }
+        }
+    }
+
+    /// 처음 켤 때의 안내에 답했다. 켜기로 했으면 서버에 보내고, 다시 묻지 않게 적어 둔다 (main.js L1287-1326).
+    /// 기본값 고정 안내를 지금 보여 줘야 하면 true (noticeAnswered, main.js L1328).
+    pub fn answer_notice(&mut self, kind: SwitchKind, confirmed: bool, cx: &mut Context<Self>) -> bool {
+        match (confirmed, kind) {
+            (true, SwitchKind::Chat) => self.set_room_chat(true, cx),
+            (true, SwitchKind::Public) => self.set_room_public(true, cx),
+            _ => {}
+        }
+        self.notices.answered(if kind == SwitchKind::Chat { startup::Notice::Chat } else { startup::Notice::Public })
+    }
+
+    /// 떠나기 확인 창의 문구.
+    pub fn leave_dialog(&self) -> room::LeaveDialog {
+        self.room.leave_dialog()
+    }
+
     /// 공개 구름을 켜거나 끈다 (setRoomPublic, main.js L1341). 스위치는 서버가 알려 준 뒤에 넘어간다.
-    pub fn set_room_public(&mut self, on: bool, cx: &mut Context<Self>) {
+    fn set_room_public(&mut self, on: bool, cx: &mut Context<Self>) {
         self.send_room_text(room::visibility_message(on), Some(room::TOAST_PUBLIC_FAILED), cx);
     }
 
     /// 채팅을 켜거나 끈다 (sendChatEnabled, main.js L1308).
-    pub fn set_room_chat(&mut self, on: bool, cx: &mut Context<Self>) {
+    fn set_room_chat(&mut self, on: bool, cx: &mut Context<Self>) {
         let fail = if on { room::TOAST_CHAT_ENABLE_FAILED } else { room::TOAST_CHAT_DISABLE_FAILED };
         self.send_room_text(room::chat_enabled_message(on).to_owned(), Some(fail), cx);
     }
 
     /// 한 번만 보여 주는 안내의 기록을 구름 로직이 읽는 모양으로 만든다.
-    pub fn notice_book(&self) -> room::NoticeBook {
+    fn notice_book(&self) -> room::NoticeBook {
         let mut book = room::NoticeBook::default();
         for notice in [startup::Notice::Public, startup::Notice::Chat, startup::Notice::PinTip] {
             if self.notices.seen(notice) {
@@ -557,33 +618,8 @@ impl Host {
     }
 
     /// 창이 보이고 포커스가 있는지 (isClientActive, main.js L1086).
-    pub fn client_active(&self) -> bool {
+    fn client_active(&self) -> bool {
         self.window_active && self.window_visible
-    }
-
-    /// 채팅 화면이 보는 값. 줄은 기록, 시간제, 날짜가 바뀔 때만 새로 만든다.
-    pub fn chat_model(&mut self, now_ms: i64) -> chat_view::Model {
-        let offset = self.backend.utc_offset_seconds();
-        let key = (self.chat_rev, self.settings.use_24h, (now_ms.div_euclid(1000) + offset).div_euclid(86_400));
-        let lines = match &self.chat_lines {
-            Some((k, lines)) if *k == key => lines.clone(),
-            _ => {
-                let lines = Rc::new(chat_view::lines(&self.chat, self.room.my_slot, now_ms, self.settings.use_24h, offset));
-                self.chat_lines = Some((key, lines.clone()));
-                lines
-            }
-        };
-        self.limiter.tick(now_ms);
-        chat_view::Model {
-            lines,
-            rev: self.chat_rev,
-            zoom: chat_view::zoom(self.settings.chat_scale),
-            has_older: self.chat.shown() < self.chat.log().len(),
-            has_unread: self.chat.has_unread(),
-            calm_on: self.limiter.calm_on(),
-            calm_text: self.limiter.calm_text(),
-            cooldown: self.limiter.in_cooldown(now_ms),
-        }
     }
 
     /// 쿨다운이 끝날 때와 말풍선이 사라질 때 화면을 다시 그리게 한다 (noteChatBlocked, main.js L1961).
@@ -758,7 +794,7 @@ impl Host {
             // applyAudioOutput (main.js L3123): 장치를 바꾸지 못하면 알린다.
             self.after(cx, self.backend.set_output_device(now.speaker_device.clone()), |_, result, cx| {
                 if !matches!(result, Ok(true)) {
-                    cx.emit(HostEvent::Startup(startup::Effect::Toast("선택한 출력 장치로 소리를 내보내지 못했습니다.".to_owned())));
+                    cx.emit(HostEvent::Toast("선택한 출력 장치로 소리를 내보내지 못했습니다.".to_owned()));
                 }
             });
         }
@@ -789,8 +825,25 @@ impl Host {
     /// 로그 폴더를 연다. 열지 못하면 알린다 (main.js L2821).
     pub fn open_log_folder(&self, cx: &mut Context<Self>) {
         if let Err(error) = self.backend.open_log_folder() {
-            cx.emit(HostEvent::Startup(startup::Effect::Toast(format!("로그 폴더를 열지 못했습니다. ({error})"))));
+            cx.emit(HostEvent::Toast(format!("로그 폴더를 열지 못했습니다. ({error})")));
         }
+    }
+
+    // ----- 시작과 계정 -----
+
+    /// 업데이트를 받기 시작한다. 구름 안이면 다시 켠 뒤 돌아오도록 코드를 함께 넘긴다 (startUpdate, main.js L2941).
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        let s = &self.session;
+        let room_code = (s.is_joined() && !s.room_code().is_empty()).then(|| s.room_code().to_owned());
+        self.send(Msg::Startup(startup::Input::StartUpdate { room_code }), cx);
+    }
+
+    /// 입력 단계의 "무작위 설정": 지금 입력값과 다른 별명을 뽑아 넣는다.
+    pub fn random_nickname(&mut self, cx: &mut Context<Self>) {
+        let (adjectives, animals) = (fields::parse_word_list(ADJECTIVES), fields::parse_word_list(ANIMALS));
+        let rng = &mut self.rng;
+        let Some(pick) = fields::random_nickname(&adjectives, &animals, self.account.input_value(), &mut |n| rng.below(n)) else { return };
+        self.send(Msg::Account(account::Input::RandomNickname { pick }), cx);
     }
 
     /// 서버 API를 부른다.
@@ -826,10 +879,12 @@ impl Host {
     fn run_startup(&mut self, effect: startup::Effect, cx: &mut Context<Self>) {
         use startup::{Effect as E, Input as I};
         let done = |request: u64| Msg::Startup(I::Done { request, result: Ok(()) });
+        if let Some(event) = event::of_startup(&effect) {
+            cx.emit(event);
+        }
         match effect {
             E::GetDiagnosticLogPath { request } => {
                 let result = self.backend.log_path();
-                self.log_path = result.clone().ok();
                 self.queue.push_back(Msg::Startup(I::LogPath { request, result }));
             }
             // 이벤트는 처음부터 한 통로로 받고 있다.
@@ -850,15 +905,10 @@ impl Host {
                     self.queue.push_back(done(request));
                 }
             }
-            // 예전 채팅 기록은 webview 저장소에 있어 여기서는 옮길 것이 없다.
-            E::MigrateLegacyChatCache => {}
-            E::SetMinWindowSize { width, height } => self.min_window_size = Some((width, height)),
             E::SendSoundCatalog => {
                 self.backend.set_sound_catalog(&self.catalog);
                 self.sync_sound_state();
             }
-            // 네이티브 오디오는 사용자 동작으로 깨울 필요가 없다.
-            E::ArmAudioUnlock => {}
             E::ListOutputDevices { request } => {
                 self.call(cx, self.backend.list_output_devices(), move |result| Some(Msg::Startup(I::DevicesListed { request, result })));
             }
@@ -909,17 +959,9 @@ impl Host {
             E::Log(line) => self.backend.write_log(line),
             E::Console(line) => eprintln!("{line}"),
             // 트레이, 시스템 시작, 절전은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
-            E::SetMinimizeToTray { request, .. } | E::SetSleepOnMinimize { request, .. } => {
-                self.queue.push_back(done(request));
-                cx.emit(HostEvent::Startup(effect));
-            }
-            E::SetStartWithSystem { .. }
-            | E::MountDevBadge { .. }
-            | E::ApplyTheme
-            | E::ListenSystemTheme
-            | E::OpenChangelog { .. }
-            | E::RefreshUpdatePopup
-            | E::Toast(_) => cx.emit(HostEvent::Startup(effect)),
+            E::SetMinimizeToTray { request, .. } | E::SetSleepOnMinimize { request, .. } => self.queue.push_back(done(request)),
+            // 나머지는 화면에만 알리거나 할 일이 없다 (host/event.rs).
+            _ => {}
         }
     }
 
@@ -932,6 +974,9 @@ impl Host {
 
     fn run_account(&mut self, effect: account::Effect, cx: &mut Context<Self>) {
         use account::{Effect as E, Input as I};
+        if let Some(event) = event::of_account(&effect) {
+            cx.emit(event);
+        }
         match effect {
             E::Api { request, server_url, method, path, token, body } => {
                 self.api(cx, server_url, method, path, token, body, move |result| {
@@ -963,7 +1008,8 @@ impl Host {
             E::ResumeSession { request } => self.resume(ResumeWaiter::Account(request)),
             E::Log(line) => self.backend.write_log(line),
             E::ConsoleError(line) => eprintln!("{line}"),
-            E::SetView(_) | E::FocusInput | E::CloseSettings | E::OpenSettingsAccountTab => cx.emit(HostEvent::Account(effect)),
+            // 나머지는 화면에만 알리거나 할 일이 없다 (host/event.rs).
+            _ => {}
         }
     }
 
@@ -971,6 +1017,9 @@ impl Host {
 
     fn run_session(&mut self, effect: session::Effect, cx: &mut Context<Self>) {
         use session::{Effect as E, Input as I};
+        if let Some(event) = event::of_session(&effect) {
+            cx.emit(event);
+        }
         match effect {
             E::Connect(params) => {
                 let attempt = params.connection_id;
@@ -993,16 +1042,8 @@ impl Host {
             E::PlayNotification(id) => self.play_notification(id),
             E::Log(line) => self.backend.write_log(line),
             E::ConsoleError(line) => eprintln!("{line}"),
-            E::ShowOffline { .. } => {
-                self.offline_changed(true);
-                cx.emit(HostEvent::Session(effect));
-            }
-            E::ClearOffline => {
-                self.offline_changed(false);
-                cx.emit(HostEvent::Session(effect));
-            }
-            // 네이티브 오디오는 깨울 필요가 없다.
-            E::UnlockAudio => {}
+            E::ShowOffline { .. } => self.offline_changed(true),
+            E::ClearOffline => self.offline_changed(false),
             E::CheckForUpdate => self.queue.push_back(Msg::Startup(startup::Input::CheckForUpdate)),
             E::FetchMe => {
                 let (server_url, token) = (self.settings.server_url.clone(), self.settings.token.clone());
@@ -1023,10 +1064,7 @@ impl Host {
                 Some(ResumeWaiter::Account(request)) => self.queue.push_back(Msg::Account(account::Input::Resumed { request, joined })),
                 None => {}
             },
-            E::View(session::ViewEffect::Changed(view)) => {
-                self.queue.push_back(Msg::Account(account::Input::ViewChanged(account_view(view))));
-                cx.emit(HostEvent::Session(E::View(session::ViewEffect::Changed(view))));
-            }
+            E::View(session::ViewEffect::Changed(view)) => self.queue.push_back(Msg::Account(account::Input::ViewChanged(account_view(view)))),
             E::Profile(session::ProfileEffect::Message { message, view }) => self.on_profile(message, view, cx),
             E::Profile(session::ProfileEffect::Clear) => self.clear_profile(),
             E::Audio(session::AudioEffect::ResetSeats) => {
@@ -1043,8 +1081,8 @@ impl Host {
             // 구름을 완전히 떠났다. 들어옴 애니메이션의 기억까지 비운다.
             E::View(session::ViewEffect::ClearShownMembers) => self.room.leave(),
             E::Chat(effect) => self.on_chat(effect, cx),
-            // 입력 권한 안내, 알림, 팝업 닫기는 화면이 맡는다.
-            E::PromptInputAccess | E::Notify { .. } | E::Toast(_) | E::View(_) => cx.emit(HostEvent::Session(effect)),
+            // 나머지는 화면에만 알리거나 할 일이 없다 (host/event.rs).
+            _ => {}
         }
     }
 
@@ -1074,7 +1112,6 @@ impl Host {
                     self.last_input_flash = now;
                     cx.emit(HostEvent::Spoke(self.room.my_slot));
                 }
-                cx.emit(HostEvent::Core(event));
                 return;
             }
             "session-closed" => Msg::Session(session::Input::Closed { connection_id, reason: text(p, "reason").unwrap_or_default() }),
@@ -1087,7 +1124,6 @@ impl Host {
             }
             "presence" => {
                 self.sleeping = flag("sleeping");
-                cx.emit(HostEvent::Core(event.clone()));
                 Msg::Session(session::Input::SleepingChanged(self.sleeping))
             }
             "exit" => {
@@ -1106,10 +1142,8 @@ impl Host {
                 }
                 return;
             }
-            _ => {
-                cx.emit(HostEvent::Core(event));
-                return;
-            }
+            // 그 밖의 core 이벤트는 쓰는 곳이 없다.
+            _ => return,
         };
         self.send(msg, cx);
     }

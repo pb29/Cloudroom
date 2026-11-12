@@ -393,7 +393,7 @@ impl Stage {
         stage.send(Msg::Session(session::Input::Enter { intent: session::Intent::Create, code: None }));
         stage.backend.connects.answer(Ok(vec![joined(code, 2), resume(code, "key1")]));
         stage.settle();
-        assert!(stage.read(|host| host.session.is_joined()), "구름에 들어가지 못했다");
+        assert!(stage.read(|host| host.session().is_joined()), "구름에 들어가지 못했다");
         stage.backend.take();
         stage.events();
         stage
@@ -434,7 +434,7 @@ impl Stage {
 
     /// 지금 연결로 서버 메시지가 온 것처럼 한다.
     pub fn server(&self, message: Value) {
-        let connection_id = self.read(|host| host.session.attempt_id());
+        let connection_id = self.read(|host| host.session().attempt_id());
         self.core_event("session-message", json!({ "connectionId": connection_id, "text": message.to_string() }));
     }
 
@@ -449,7 +449,7 @@ impl Stage {
             .borrow()
             .iter()
             .filter_map(|event| match event {
-                HostEvent::Session(session::Effect::Toast(text)) | HostEvent::Startup(startup::Effect::Toast(text)) => Some(text.clone()),
+                HostEvent::Toast(text) => Some(text.clone()),
                 _ => None,
             })
             .collect()

@@ -1173,6 +1173,14 @@ impl RoomState {
         ToggleAction::SetChat(true)
     }
 
+    /// 스위치를 눌렀을 때. 종류에 맞는 판단으로 넘긴다. pins는 (공개, 채팅)의 기본값 고정이다.
+    pub fn toggle_click(&self, kind: SwitchKind, pins: (bool, bool), notices: &NoticeBook, now_ms: i64) -> ToggleAction {
+        match kind {
+            SwitchKind::Public => self.public_toggle_click(pins.0, notices),
+            SwitchKind::Chat => self.chat_toggle_click(pins.1, notices, now_ms),
+        }
+    }
+
     /// 떠나기 팝업. 호스트이고 다른 멤버가 남아 있으면 호스트를 넘긴다는 문구. 오프라인 멤버도 "남아 있는" 것으로 센다 (JS 그대로). main.js L1567.
     pub fn leave_dialog(&self) -> LeaveDialog {
         let others_remain = self.members.iter().any(|m| m.slot != self.my_slot);
@@ -1674,6 +1682,9 @@ mod tests {
         assert_eq!(room.chat_toggle_click(false, &notices, 999), ToggleAction::SetChat(false));
         assert_eq!(room.chat_toggle_click(true, &notices, 999), ToggleAction::Blocked(PIN_TIP_BLOCKED));
         assert_eq!(room.chat_toggle_click(true, &notices, 1000), ToggleAction::Blocked(CHAT_TIP_LOCKED), "잠김이 고정보다 먼저");
+        // 종류로 부르면 그 종류의 고정만 본다
+        assert_eq!(room.toggle_click(SwitchKind::Public, (true, false), &notices, 999), ToggleAction::Blocked(PIN_TIP_BLOCKED));
+        assert_eq!(room.toggle_click(SwitchKind::Chat, (true, false), &notices, 999), ToggleAction::SetChat(false));
     }
 
     #[test]

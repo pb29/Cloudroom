@@ -198,7 +198,7 @@ struct Flags {
 
 impl Flags {
     fn of(host: &Host) -> Self {
-        let s = &host.settings;
+        let s = host.settings();
         Self { tray: s.minimize_to_tray, menu_bar_only: s.menu_bar_only_on_close, autostart: s.start_with_system, sleep: s.sleep_on_minimize }
     }
 }

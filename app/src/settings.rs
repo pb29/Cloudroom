@@ -13,7 +13,8 @@ use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::sky;
 use cloudroom_logic::layout;
 use cloudroom_logic::settings::Settings;
-use cloudroom_logic::sounds::Category;
+use cloudroom_logic::sounds::{Category, SoundCatalog};
+use cloudroom_logic::startup::OutputDevice;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -52,16 +53,16 @@ pub struct Model {
 }
 
 impl Model {
-    /// 호스트의 지금 상태에서 만든다.
-    pub fn from_host(host: &crate::host::Host, theme: Theme) -> Self {
+    /// 설정과 출력 장치, 소리 목록에서 만든다. 호스트(`Host::settings_model`)와 갤러리가 같이 쓴다.
+    pub fn build(theme: Theme, settings: Settings, devices: &[OutputDevice], catalog: &SoundCatalog) -> Self {
         let pair = |(id, name): (String, String)| (SharedString::from(id), SharedString::from(name));
         Self {
             theme,
-            settings: host.settings.clone(),
-            devices: host.audio_devices.iter().map(|d| pair((d.id.clone(), d.name.clone()))).collect(),
-            keyboard_packs: host.catalog.pack_choices(Category::Key).into_iter().map(pair).collect(),
-            mouse_packs: host.catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
-            notifications: host.catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
+            settings,
+            devices: devices.iter().map(|d| pair((d.id.clone(), d.name.clone()))).collect(),
+            keyboard_packs: catalog.pack_choices(Category::Key).into_iter().map(pair).collect(),
+            mouse_packs: catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
+            notifications: catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
             is_mac: cfg!(target_os = "macos"),
             build: cloudroom_core::app_build().map(|b| (b.hash.into(), b.built_at)),
         }

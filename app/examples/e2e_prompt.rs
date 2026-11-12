@@ -20,7 +20,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let shot = |cx: &mut AsyncApp, name: &str| {
                 if common::capture(cx, handle, &out.join(format!("{name}.png"))) {
-                    let view = cx.update(|cx| { let h = host.read(cx); format!("{:?} step={:?} hint={:?}", h.view(), h.account.step(), h.account.prompt_view(0).map(|v| v.hint)) });
+                    let view = cx.update(|cx| { let h = host.read(cx); format!("{:?} step={:?} hint={:?}", h.view(), h.account().step(), h.account().prompt_view(0).map(|v| v.hint)) });
                     println!("{name}: {view}");
                 }
             };
@@ -33,7 +33,7 @@ fn main() {
                 }));
             };
             let submit = |cx: &mut AsyncApp| { let _ = cx.update(|cx| host.update(cx, |h, cx| h.send(Msg::Account(Input::Submit), cx))); };
-            let step = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).account.step());
+            let step = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).account().step());
             // 시작하면 ID 입력이 뜬 뒤, 열리는 움직임이 끝나기를 잠시 더 기다린다.
             until(cx, 10_000, |cx| step(cx) == Some(PromptStep::Username)).await;
             wait(cx, 500).await;

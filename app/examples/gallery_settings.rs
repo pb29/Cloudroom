@@ -7,7 +7,7 @@ use cloudroom_app::settings::{Model, SettingsEvent, SettingsPanel, SettingsTab, 
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_logic::changelog::{Direction, ScrollAnchor};
 use cloudroom_logic::settings::Settings;
-use cloudroom_logic::sounds::Category;
+use cloudroom_logic::startup::OutputDevice;
 use gpui_kit::*;
 use std::path::PathBuf;
 
@@ -91,17 +91,11 @@ impl Render for Gallery {
 /// 실제 소리 폴더의 묶음과 알림음에, 꾸민 계정과 출력 장치를 얹은 모델.
 fn demo_model() -> Model {
     let catalog = assets::load_sound_catalog(&assets::resources_dir());
-    let pair = |(id, name): (String, String)| (SharedString::from(id), SharedString::from(name));
-    Model {
-        theme: Theme::get(ThemeId::Cloudroom),
-        settings: Settings { nickname: "수줍은 수달".into(), handle: Some("otter".into()), token: Some("token".into()), ..Settings::default() },
-        devices: vec![("a".into(), "스피커 (Realtek High Definition Audio)".into()), ("b".into(), "헤드폰 (USB Audio DAC)".into())],
-        keyboard_packs: catalog.pack_choices(Category::Key).into_iter().map(pair).collect(),
-        mouse_packs: catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
-        notifications: catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
-        is_mac: cfg!(target_os = "macos"),
-        build: Some(("abc1234".into(), Some(1_794_400_000))),
-    }
+    let settings = Settings { nickname: "수줍은 수달".into(), handle: Some("otter".into()), token: Some("token".into()), ..Settings::default() };
+    let device = |id: &str, name: &str| OutputDevice { id: id.into(), name: name.into() };
+    let devices = [device("a", "스피커 (Realtek High Definition Audio)"), device("b", "헤드폰 (USB Audio DAC)")];
+    // 개발 빌드 표시는 빌드와 상관없이 같은 값으로 그린다.
+    Model { build: Some(("abc1234".into(), Some(1_794_400_000))), ..Model::build(Theme::get(ThemeId::Cloudroom), settings, &devices, &catalog) }
 }
 
 fn main() {
