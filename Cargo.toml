@@ -8,3 +8,12 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# 디버그 빌드가 만드는 디버그 정보(pdb, rlib 안의 정보)와 incremental 폴더가 수십 GB가 되는 것을 줄인다.
+# 우리 크레이트는 오류 위치(파일과 줄 번호)를 볼 수 있는 줄 정보만, 의존성은 디버그 정보를 만들지 않는다.
+# 의존성 안으로 들어가서 변수를 들여다보는 디버깅은 안 되고, 우리 크레이트의 패닉과 백트레이스는 줄 번호가 그대로 나온다.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
