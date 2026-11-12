@@ -14,7 +14,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 Every screen, overlay and platform piece of the old client now exists in the GPUI client on macOS, and `tools/e2e.sh` passes 88 checks against a local server. What is left needs a person or a Windows machine:
 
-1. **Run it on Windows.** Nothing under `cfg(windows)` has been compiled since the migration began (O-42). Expect small compile errors in `app/src/shell.rs` (`native` module), then check: tray and close-to-tray, single instance against the old client, the resize clamp and blocked maximise, raw input (`WM_INPUT`), taskbar flash, the exe icon and manifest, fonts (O-13), and `cargo run -p cloudroom-package -- win`.
+1. **Hand checks on Windows.** It builds, links and passes its tests and `tools/e2e.ps1` on Windows since 2026-11-12 (O-42, O-44). Still to check by hand in the real app: tray and close-to-tray, single instance against the old client (0.1.5 is not installed on the Windows machine), the resize clamp and blocked maximise, raw input (`WM_INPUT`), taskbar flash, the exe icon, fonts (O-13), and `cargo run -p cloudroom-package -- win` with the installer it writes.
 2. **Hand checks on macOS** that an unattended run cannot do: mouse and keyboard on every screen (the lists under Phase 2 say which), a real tray and Dock click, dragging the window edges, the input-monitoring prompt, a real notification with its avatar, Korean IME in the chat box, a Retina display.
 3. **Open the packaged app** (`cargo run -p cloudroom-package -- mac`) and try a real update from one version to the next.
 4. **Measure with the display on** (Phase 5): the first numbers were taken with the displays asleep.
@@ -48,7 +48,9 @@ Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
 
 `tools/e2e.sh [out-dir]` (macOS, added 2026-11-12) runs every end-to-end check in one go with scratch `HOME`s and a local server on port 58231: `guest_rejoin`, `e2e_settings` (11 checks), `e2e_shell` (15), `e2e_account` (22), resume at startup (1) and `e2e_session` with a second participant (39). All 88 pass as of 2026-11-12. Windows flash on screen while it runs. It never touches the real settings or server, and never starts the real binary.
 
-Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` and `e2e_shell` (work offline; give them `"isGuest": true` and a nickname so they land on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
+`tools/e2e.ps1 [out-dir]` (Windows, added 2026-11-12) is the same run for Windows: `powershell -ExecutionPolicy Bypass -File tools\e2e.ps1`. It isolates each check with `CLOUDROOM_HOME` instead of `HOME` and talks to the server as `http://127.0.0.1` (see O-44).
+
+Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` and `e2e_shell` (work offline; give them `"isGuest": true` and a nickname so they land on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. On Windows `HOME` has no effect: set `CLOUDROOM_HOME` to the scratch folder and put `settings.json` directly inside it (this also works on macOS). Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
 
 ## Housekeeping
 
@@ -118,7 +120,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
 7. **Screenshot capture → `Window::render_to_image()`.** (`spike_screenshot`)
    - Re-renders the last frame offscreen and returns RGBA pixels. No Screen Recording permission and no visible window needed.
    - Needs GPUI's `test-support` feature, enabled on `gpui-pre` and `gpui-pre-platform` directly; enabling it through `gpui-kit` breaks resolution with a `taffy` version conflict. For the real `--screenshot` mode it has to become an optional feature of the main binary, which is not tried yet.
-   - Unverified: Retina output, capture while minimised, and Windows, where the call may not be implemented.
+   - Works on Windows (2026-11-12): the `e2e_session` captures come out complete there. Unverified: Retina output, capture while minimised.
 
 ## Phase 1: foundations
 
@@ -135,7 +137,7 @@ Examples that need a scratch `HOME` whose `settings.json` points at `http://loca
   - [~] `WM_INPUT` forwarding to `register_raw_input` / `handle_raw_input` (3.9). Written in `shell/windows.rs`, never run.
   - [x] `macos_window::restrict` works on a GPUI window as it is (3.10): GPUI's window is its own delegate and the two methods are added to its class.
   - [~] Stale `/assets/...` URLs (3.11): the comment is fixed; the soundcore tests still build `/assets/...` URLs, which is harmless there.
-  - [~] Exe icon and manifest (3.15, 2026-11-12): `app/build.rs` embeds `cloudroom-icon.ico` and a manifest (common controls v6, per-monitor-v2 DPI) with `winresource` when built on Windows. `main.rs` now has `windows_subsystem = "windows"` for non-debug builds, which was missing: without it a release exe opens a console window. Written on macOS and never compiled on Windows; it needs the Windows SDK's `rc.exe`, as the installer already does. If GPUI sets DPI awareness itself and complains, drop the two DPI lines from the manifest.
+  - [~] Exe icon (3.15, 2026-11-12): `app/build.rs` embeds `cloudroom-icon.ico` with `winresource` when built on Windows; it needs the Windows SDK's `rc.exe`, as the installer already does. It no longer embeds a manifest: GPUI embeds its own (common controls v6, per-monitor-v2 DPI, segment heap), and a second one stops the linker with `CVT1100 duplicate resource MANIFEST`. `main.rs` has `windows_subsystem = "windows"` for non-debug builds. Builds and links on Windows; nobody has looked at the icon in Explorer or the taskbar yet.
   - [x] Notification avatar rasteriser (3.16, 2026-11-12): `app/src/chat_icons.rs` draws each picker emoji to a 128 px PNG with `resvg` 0.46 (the version GPUI already links) and saves it through `core::save_chat_icon`. The host runs it on a background thread 3 s after start, as `EnsureChatIcons` asks. A test renders all 172 emoji. Not checked: a real notification showing the avatar.
   - [x] Removed dead `WEBVIEW_LOW` (3.14).
 - [x] State layer: `session`, `account`, `startup` reducers and the `room`, `chat`, `chat_rules`, `fields`, `links`, `format`, `sounds`, `seat_returns`, `changelog` modules.
@@ -249,7 +251,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
 
 - [~] Tray and menu bar item; close and hide behaviour; Dock visibility. `tray-icon` 0.25 with the old icons, one menu item ("Cloudroom 종료"), left click shows the window. Close hides on macOS always and on Windows while the tray is on; otherwise it quits. The Dock icon hides only with "메뉴 막대에서만 표시" and the tray both on, and returns on show or Dock reopen. Cmd+Q and an app menu with one quit item are new (Tauri supplied them before).
   - `e2e_shell` (macOS, scratch `HOME`, no server needed) passes 16 checks: hide on close, show, tray on and off, Dock policy, second instance.
-  - Not exercised: a real click on the tray icon and its menu, a real Dock click, Cmd+Q. Windows: nothing.
+  - Not exercised: a real click on the tray icon and its menu, a real Dock click, Cmd+Q. Windows: `e2e_shell` passes 17 checks there since 2026-11-12 (O-44); a real tray click is not exercised either.
 - [~] Autostart with `--minimized`; single instance.
   - Autostart uses `auto-launch` 0.6 with the same name ("Cloudroom"), path rule and LaunchAgent mode as `tauri-plugin-autostart`, so it rewrites the entry the old client made. A failed change rolls the switch back with the old toast. Checked in `e2e_shell`: the plist appears with `--minimized` and is removed again.
   - Single instance uses the same socket (`/tmp/com_cloudroom_desktop_si.sock`) and, on Windows, the same mutex, window class and `WM_COPYDATA` mark as `tauri-plugin-single-instance`, so the old and new clients also exclude each other. Dev builds use their own name (`…_si_dev.sock`, `…-dev`), so a debug build can run next to the installed app. See O-41.
@@ -261,7 +263,7 @@ The shell lives in `app/src/shell.rs` (2026-11-12). `main.rs` calls `claim_singl
   - Not exercised: the real flow (system prompt, the poll closing the dialog after access is granted, the System Settings jump). It needs a person at the machine, and a build without the permission.
 - [~] Window minimum size (714×519 is set at creation) and aspect limits; no maximise or fullscreen. macOS: `core::macos_window::restrict` is applied to the GPUI window and now also greys the green button. Windows: `shell/windows.rs` subclasses the window (`WM_SIZING` clamp, `SC_MAXIMIZE` and caption double-click blocked, `WS_MAXIMIZEBOX` cleared, `WM_INPUT` forwarded to core, window icons). The clamp maths has tests that run on any platform.
   - Not hand-checked on macOS in the real app: drag every edge and corner (the spike passed the same code path).
-  - Windows code is type-checked only, and only `shell/windows.rs` by itself against `windows-sys` (see O-42). Nothing was run.
+  - Windows code compiles and links in the real crate since 2026-11-12 (O-44). The subclass, clamp and raw-input forwarding have not been tried by hand.
 - [~] Follow system light/dark theme. `Root` picks the theme with `ThemeId::effective(settings, system_dark)` from `window.appearance()` and re-syncs on `observe_window_appearance` (2026-11-11). Not hand-checked by switching the OS appearance.
 - [~] "최소화 시 절전 모드": the switch now reaches core (`set_sleep_on_minimize`). On macOS it keeps its old second meaning: when off, display messages are not held back while the window is hidden. On Windows it only chose the WebView2 memory mode, so it does nothing now. **Decision for the user:** hide the row on Windows, or give it a new meaning.
 
@@ -372,7 +374,17 @@ Packaging is one Rust tool, `tools/package` (`cloudroom-package`, 2026-11-12), w
   - If the tray icon cannot be created on Windows, close quits instead of hiding, so the window cannot become unreachable. The old client hid it anyway.
   - `Shell` reads the settings right after `host.begin()`. This relies on the startup reducer loading settings in the same turn, which it does today.
   - Hiding is `orderOut:` on macOS and `ShowWindow(SW_HIDE)` on Windows, because GPUI cannot hide one window. The shell tells the host directly, and GPUI's visibility observer reports the same thing a moment later.
-- **O-42. Windows code cannot be built on this Mac.** `core/` and `app/` pull in C code (`aws-lc-sys` through `reqwest`'s rustls), which needs the MSVC headers, so `cargo check --target x86_64-pc-windows-msvc` stops there. The `x86_64-pc-windows-msvc` Rust target is installed, and `app/src/shell/windows.rs` is written to depend on `windows-sys` alone so that it can be type-checked from a scratch crate that includes it with `#[path]`. Everything else under `cfg(windows)` (the `native` module in `shell.rs`, core's Windows paths) has never been compiled since the migration began. The first Windows build should expect small compile errors there.
+- **O-44. First Windows build and run (2026-11-12).** Windows 11, Rust 1.99.1 MSVC, Visual Studio 2026, SDK 10.0.26100. No extra setup: cargo finds the compiler and `rc.exe` by itself.
+  - `cargo check` on app, core, logic, package and server passed with no errors and no warnings; the `native` module in `shell.rs` needed no change. Tests: logic 313, core 45 plus `guest_rejoin`, package 4, app 108, all pass. (Core has 51 on macOS; which six are macOS-only was not looked up.)
+  - Three things had to be fixed: the duplicate manifest (3.15), `objc2` as an unconditional dev-dependency (now macOS-only), and `spike_tray` calling a macOS-only function.
+  - `HOME` does not move the settings on Windows, because the folder comes from the system's known-folder call. `core` now reads `CLOUDROOM_HOME` (`core::DATA_DIR_ENV`): when set, settings, session, notices, logs and cache all live directly in that folder, and the legacy-settings migration is skipped.
+  - `localhost` is slow on Windows: it resolves to `::1` first, the local server listens on IPv4 only, and the refused IPv6 connect takes 2 s before the fallback. Every WebSocket connect paid that, which made the fixed waits in `soak` and `e2e_session` too short. The examples now also accept `http://127.0.0.1` and `e2e.ps1` uses it. Real servers are not affected.
+  - Linking many debug binaries at once runs out of memory (`LNK1102`, then misleading "can't find crate" errors) on a 32 GB machine with 28 cores. Use `-j 2` to `-j 4` when building all examples or `cargo test -p cloudroom-app` without `--lib --bins --tests`.
+  - `tools/e2e.ps1` passes 90 checks: settings 11, shell 17, account 22, resume 1, session 39 with the peer.
+  - `e2e_shell` has a Windows half (17 checks, all pass): window visible, tray on and off through `shell::has_tray`, no maximise box, `SC_MAXIMIZE` blocked, a too-wide `WM_SIZING` rectangle clamped to the maximum ratio, close hides and `shell::show` brings it back, a second instance exits and re-shows the first window, the autostart value appears with `--minimized` and is removed, and close quits while the tray is off. So the `shell.rs` `native` module and `shell/windows.rs` ran for the first time and needed no fix.
+    - The autostart check writes the real per-user Run value "Cloudroom", which cannot be redirected. It skips itself when a value of that name already exists, so it will not run on a machine where Cloudroom autostart is on.
+    - Not covered: a real click on the tray icon and its menu, a real drag of the window edges, `WM_INPUT`, the taskbar flash, and single instance against the old client.
+- **O-42. Resolved 2026-11-12 (see O-44); the text below is the earlier state.** Windows code cannot be built on this Mac. `core/` and `app/` pull in C code (`aws-lc-sys` through `reqwest`'s rustls), which needs the MSVC headers, so `cargo check --target x86_64-pc-windows-msvc` stops there. The `x86_64-pc-windows-msvc` Rust target is installed, and `app/src/shell/windows.rs` is written to depend on `windows-sys` alone so that it can be type-checked from a scratch crate that includes it with `#[path]`. Everything else under `cfg(windows)` (the `native` module in `shell.rs`, core's Windows paths) has never been compiled since the migration began. The first Windows build should expect small compile errors there.
 
 - **O-43. Custom emoji were blank until 2026-11-12.** The seven SVGs in `emoji_profile_custom` already carry `width` and `height`, and `emoji::sized_svg` added a second pair, which is invalid XML, so they failed to load without any message. `sized_svg` now replaces an existing size, and a test checks every embedded emoji. The earlier "compared by eye with `emoji_picker_scrolled`" note missed it; the lesson is that a failed image load is silent, so count cells when comparing.
 
@@ -435,4 +447,4 @@ Fixing any of these is a deliberate product choice. Details and line numbers are
 - The tablet/pen volume row is hidden behind `SHOW_TABLET = false`.
 - All UI strings are hard-coded Korean; only sound pack names carry `ko`/`en`.
 - Harness screenshots use NanumBarunGothic; the real app uses Apple SD Gothic Neo (macOS) or Malgun Gothic (Windows), so wrap points differ slightly.
-- Nothing has been built or run on Windows yet.
+- Windows: built, tested and run through `tools/e2e.ps1` on 2026-11-12; the real binary and the installer have not been started there.
