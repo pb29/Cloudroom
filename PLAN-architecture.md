@@ -83,11 +83,29 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 **Direction.** One module owns the open overlays, their order, dismissal rules, Escape and focus return, and theme. `Root` asks for a dialog and gets a typed answer. Folds in O-23 (one layering order), O-28 (four settings droplets at the same spot) and the focus-return item of O-39.
 
-### 4. Move the chat scroll-follow rules out of `render()` — `[ ]`
+### 4. Move the chat scroll-follow rules out of `render()` — `[x]` (done on Windows 2026-11-12; macOS run outstanding)
 
 **Why.** In `app/src/session/chat.rs` seven fields (`stick`, `seen_top`, `suppress_until`, `pending`, `marker_armed`, `loading_older`, `marker_y`) are written from `received`, `restored`, `set_model`, `apply_marker`, `content` and `render`; `render` also emits `Seen` and `Older`. `logic/src/chat.rs` holds only the leaf predicates (`near_bottom`, `scroll_after_receive`, `limited_scroll_top`). The combining rules are checked by gallery screenshots only, and they are all on the "not hand-checked" list.
 
 **Direction.** A pure module in `logic/`: events and measured heights in; scroll target, `Seen` and `Older` out. `ChatPanel` measures and applies. The gallery-only fields (`forced_hover`, `forced_scrolled`, `link_layouts`) should be able to leave the struct afterwards. Independent of candidate 2.
+
+**Decisions (2026-11-12).**
+- **A state machine, `Follow`, in `logic/src/chat_scroll.rs`, with one method per thing that happens and a typed answer for each.** `received`, `restored`, `lines_changed`, `frame`, `marker_measured`, `placing` / `placed`, `jumped`, `release`. `ChatPanel` passes what it measured (`Measured { top, max }`, the marker's distance from the top of the content, the new content height) and does what comes back: `Frame { moved, seen, older, to_bottom, measure_marker }` once per render, `MarkerStep` after the divider is measured, a scroll position after older lines are prepended.
+  - Rejected: one `handle(now_ms, Input) -> Vec<Effect>` like the three reducers. Each input carries different measurements and each has at most one kind of answer, so the panel would build an enum on the way in and unpack a list on the way out, inside `render`.
+  - Rejected: more leaf functions with the fields left in the panel. That is today's shape; the combining rules would stay untested.
+- **`frame` is still called from `render`.** GPUI only knows the scroll offset and the content height while drawing, so `render` stays the place where a scroll is noticed. It now measures, asks, and applies; it decides nothing.
+- **Time is a `now_ms: u64` passed in**, as in the rest of `logic/`. Only differences matter (the 150 ms after a programmatic scroll), so the panel passes milliseconds since it was created.
+- **Measuring stays in the panel.** `marker_y` (written by a canvas during paint) and the probe layout for prepended lines are measurements, not rules. `placing()` exists so the probe layout runs only when a place has to be kept.
+- **The leaf predicates stay in `logic/src/chat.rs`** (`near_bottom`, `scroll_after_receive`, `limited_scroll_top`); `Follow` calls them. `OLDER_AT` moved to `chat_scroll.rs`.
+- **No behaviour change intended**, including two oddities kept as they were: a message that arrives while older lines are awaited is treated as the prepend, and a marker measurement that arrives while another target is pending clears that target.
+
+**Steps.**
+- [x] `logic/src/chat_scroll.rs` with 17 tests: stuck at start; scrolling up releases and coming back sticks; reaching the bottom with unread reports seen; a scroll inside the 150 ms window is not seen; own message always goes down; another's message keeps the place while reading above; an inactive message stops at the divider (asked once, measured once); a divider near the end goes to the bottom without seen; no divider falls back to the bottom; older is asked once below 60 px; prepended lines keep the distance from the bottom; no older request while a place is pending; clamping and a failed measurement; a change without new lines ends the wait; `restored` starts over; `jumped` is not a scroll and `release` is.
+- [x] `ChatPanel` holds `follow: Follow` and `born: Instant` in place of `stick`, `seen_top`, `suppress_until`, `pending`, `marker_armed`, `loading_older`. `render` no longer writes scroll state.
+- [x] Verified on Windows: 330 logic tests, 108 lib tests and 14 host tests pass; all examples build without warnings; `tools/e2e.ps1` exits 0 with 91 checks. `gallery_session` was captured before and after (38 scenes × 3 themes): 108 of 114 files are byte-identical, including scrolled up, link hover, unread divider and `older_loaded`. The six that differ are the two draft scenes, where only the caret and the focused look of the input differ; the list is in the same place. That depends on whether the window had focus when it was captured, not on this change.
+- [ ] Run on macOS (`cargo test -p cloudroom-logic`, the two app test commands, `tools/e2e.sh`).
+
+**Not done.** `forced_hover`, `forced_scrolled` and `link_layouts` are still in the struct. The scroll rules no longer know about them (the forced scroll is `follow.jumped`), but the gallery still needs the last painted text layout to find where a link is, and nothing else keeps that. They can go when the gallery can point at a link another way, for example a real pointer move over a rectangle the panel reports. Still hand-check territory: wheel and drag in the running app, and a message from another participant (see `PLAN.md`).
 
 ### 5. Give Host an interface narrower than its struct — `[ ]`
 
@@ -128,3 +146,4 @@ The three reducers' shared interface (`handle(now_ms, &mut Settings, Input) -> V
 
 - 2026-11-12. Review done by three Sonnet subagents (host / root, screens, widget kit + shell + harness) with the lead session checking the main counts. Candidate 1 started: harness module, `e2e_settings` reference conversion, both scripts fail on a failed check.
 - 2026-11-12. Candidate 2 design round: one `Backend` trait, replies as futures, clock through the seam and timers on GPUI's executor, Host tests on `TestAppContext` (checked with a throwaway test, since deleted). Implemented the same day: `Backend` / `CoreBackend`, the recording adapter, 14 Host tests; lib tests and `tools/e2e.ps1` pass on Windows.
+- 2026-11-12. Candidate 4: `logic/src/chat_scroll.rs` (`Follow`, 17 tests); `ChatPanel` measures and applies. `gallery_session` captures unchanged apart from caret and focus in the two draft scenes; tests and `tools/e2e.ps1` pass on Windows.
