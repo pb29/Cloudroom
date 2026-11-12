@@ -10,6 +10,8 @@ This file tracks what is done, what is left, and what was found along the way. I
 
 Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
+Structural work on `app/` (the harness, the Host–core seam and the other results of the 2026-11-12 architecture review) is tracked in `PLAN-architecture.md`.
+
 ## Where things stand (2026-11-12)
 
 Every screen, overlay and platform piece of the old client now exists in the GPUI client on macOS, and `tools/e2e.sh` passes 88 checks against a local server. What is left needs a person or a Windows machine:
@@ -49,6 +51,8 @@ Run tests per crate (`cargo test -p cloudroom-logic`, and so on).
 `tools/e2e.sh [out-dir]` (macOS, added 2026-11-12) runs every end-to-end check in one go with scratch `HOME`s and a local server on port 58231: `guest_rejoin`, `e2e_settings` (11 checks), `e2e_shell` (15), `e2e_account` (22), resume at startup (1) and `e2e_session` with a second participant (39). All 88 pass as of 2026-11-12. Windows flash on screen while it runs. It never touches the real settings or server, and never starts the real binary.
 
 `tools/e2e.ps1 [out-dir]` (Windows, added 2026-11-12) is the same run for Windows: `powershell -ExecutionPolicy Bypass -File tools\e2e.ps1`. It isolates each check with `CLOUDROOM_HOME` instead of `HOME` and talks to the server as `http://127.0.0.1` (see O-44).
+
+Since 2026-11-12 the e2e examples and most galleries share one harness, `app/examples/common/mod.rs` (boot, local-server guard, capture, `check`, and `until`, which polls a condition instead of sleeping). An example exits 1 when a check fails, and both scripts exit 1 when an example does or prints `FAIL` or `panicked`. After the conversion `tools/e2e.ps1` passes 91 checks; `tools/e2e.sh` has not been run since, and the macOS half of `e2e_shell` has not been compiled since. See `PLAN-architecture.md`.
 
 Examples that need a scratch `HOME` whose `settings.json` points at `http://localhost`: `e2e_prompt` (needs a local server), `e2e_settings` and `e2e_shell` (work offline; give them `"isGuest": true` and a nickname so they land on Home) and `e2e_session` (needs a local server and the same guest settings). On macOS the file is `$HOME/Library/Application Support/Cloudroom/settings.json`. On Windows `HOME` has no effect: set `CLOUDROOM_HOME` to the scratch folder and put `settings.json` directly inside it (this also works on macOS). Run the built binary (`target/debug/examples/<name>`) with the scratch `HOME`, not `cargo run`, so cargo keeps its own home.
 

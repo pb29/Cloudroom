@@ -1,0 +1,102 @@
+# `app/` architecture deepening: plan and status
+
+Last updated: 2026-11-12. Scope: the GPUI client in `app/` (and how it uses `logic/` and `core/`). `client/`, `client-apk/` and `server/` are out of scope. Migration status lives in `PLAN.md`; this file only tracks the structural work that came out of the 2026-11-12 architecture review.
+
+Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
+
+## How to work on this
+
+- Vocabulary: **module** (interface + implementation), **interface** (everything a caller must know), **deep** / **shallow**, **seam** (where behaviour can be swapped without editing there), **adapter** (a concrete thing at a seam), **leverage**, **locality**. One adapter is a hypothetical seam; two make it real.
+- Work split, as in `PLAN.md`: design, integration and review stay with the lead session; small independent packages (one example, one module, one test port) go to Sonnet subagents.
+- Rules that still apply: comments and commit messages in Korean, one short line per comment; never start the real binary from an unattended session; verify with `tools/e2e.sh` (macOS) or `tools/e2e.ps1` (Windows) and `cargo test -p cloudroom-app --lib`.
+- On Windows build examples with `-j 2` to `-j 4` (O-44: linking many debug binaries at once runs out of memory).
+- When a candidate is taken up, settle its interface first (two or three alternatives, pick one), record the decision under the candidate here, then implement.
+- Order: 1 → 2 → 4 (independent of 2, can run alongside) → 5 → 3. Take 6 and 7 when something changes in their area. Smaller findings can be picked up at any time.
+
+## Candidates
+
+### 1. One harness module behind the examples — `[~]` (done on Windows; macOS run outstanding)
+
+**Why.** `host.rs` and `root.rs` have no unit tests, so the examples are their only safety net. Boot, local-server guard, capture, check and wait code was copy-pasted across about 18 examples; `e2e_session` had 39 fixed sleeps; the runner scripts piped everything through `|| true`, so a failed check could not fail a run.
+
+**Decisions (2026-11-12).**
+- The harness is `app/examples/common/mod.rs`, pulled in with `mod common;`. It is not part of the library, because capture needs GPUI's `test-support` feature, which is a dev-dependency only (spike 7).
+- Interface: `start_core()` (guard + `core::start`), `Stage::open` / `Stage::open_with` (Host + window + Root + `begin`), `capture`, `wait`, `until` (poll a condition with a timeout), `check` / `skip` / `report` / `finish` (tally in process-wide counters; a failed check makes the process exit 1), `window_options` / `app_window_options`, `themes` / `next_theme`.
+- `until` replaces a fixed sleep only where the next check waits for something to become true. Fixed waits stay before checks that something did *not* happen, for deliberate durations (cooldowns, counting windows) and before a capture that needs an animation to settle.
+- Capture always draws twice before `render_to_image` (some examples drew once).
+- The scripts keep reading `PASS` / `FAIL` lines, write one log per check, and exit 1 when an example exits non-zero or prints `FAIL` or `panicked`.
+
+**Steps.**
+- [x] `app/examples/common/mod.rs`.
+- [x] `e2e_settings` converted (the reference conversion).
+- [x] `e2e_session`, `soak` (`soak` keeps its fixed 2.5 s start wait and its own exit; it is a measuring tool).
+- [x] `e2e_account`, `e2e_prompt`, `e2e_shell`. The macOS half of `e2e_shell` was converted by mirroring the Windows half and has never been compiled.
+- [x] Ten galleries (window options, capture, theme list). `gallery_button` and `gallery_field` use their own window sizes and timers and were left as they are.
+- [x] `tools/e2e.sh` and `tools/e2e.ps1` return a failing exit code.
+- [x] Full run of `tools/e2e.ps1` on Windows after the conversion (2026-11-12): 91 checks pass (settings 12, shell 17, account 22, resume 1, session 39), exit code 0. `e2e_settings` gained one check ("홈에서 시작함"). `e2e_prompt` and the galleries compile but were not run.
+- [ ] Force a failing check once and confirm the script exits 1 (the failing path has not been exercised).
+- [ ] Full run of `tools/e2e.sh` on macOS after the conversion (also the first compile of the macOS half of `e2e_shell`).
+- [x] `PLAN.md` mentions the harness and the new exit code; its dated check counts (88 on macOS, 90 on Windows) are left as the record of those runs.
+
+**Later, not part of this step.** `e2e.sh` and `e2e.ps1` are still two copies of the same flow (server lifecycle, resume check). A single runner (a small Rust tool next to `tools/package`) would remove that; decide after candidate 2, when fewer checks need a real server.
+
+### 2. A real seam between Host and core — `[ ]`
+
+**Why.** The three reducers are tested (313 tests); the module that turns their effects into core calls is not. `Host::new` takes the concrete `AppHandle` from `core::start`, calls 33 distinct core functions directly and reads the clock itself (`now_ms`, `host.rs:130`). Untested today: the pump's re-entrancy (`pump` / `dispatch`), `mirror_room` ordering, the cross-reducer wiring (`was_joined`, `resume_waiters`, `offline_changed`), the roughly 55 effect arms in `run_startup` / `run_account` / `run_session`, the JSON parsing in `on_core_event`, the chat and profile timers.
+
+**Direction.** Host takes its backend and its clock instead of reaching for them. Two adapters make the seam real: the real core, and a recording one that answers calls and replays core events. Host tests then run without a window or a server. Core's process-wide statics (finding 2.4) are why the substitute is an adapter and not a second `core::start`.
+
+**Open questions for the design step.** Where exactly the seam sits (one trait over all 33 calls, or a few grouped by area: connection, audio, settings files, system); how async calls return (today `Host::call` wraps a future and maps the result to a `Msg`); whether timers go through the same seam as the clock; whether `Host` tests can run on GPUI's `TestAppContext` (nothing in the crate uses it yet; note O-19 about the `test` macro clash).
+
+**First tests to write once the seam exists.** Rapid re-entry waits for the previous disconnect (PLAN.md phase 1 says only `e2e_session` covers it); resume at startup; the offline popup path; `edit_settings` fan-out (drag does not save); chat rate limit and the cooldown timer.
+
+### 3. Collapse Root's dialogs into one overlay stack — `[ ]`
+
+**Why.** `Root` tracks about 14 overlay slots (`guest_confirm`, `account_dialog`, `reset_confirm`, `leave_confirm`, `input_access`, `notice`, `pin_tip`, `return_dialog`, `offline`, `settings`, `changelog`, `profile`, `profile_picker`, `waiting_notice`). The rules for what closes what are spread over `sync`, `sync_session`, `on_host_event` and `render`; z-order is the hand-ordered child list in `render`; the theme fan-out lists every modal by hand; each dialog repeats build → subscribe → clear the slot → match the string `"ok"`.
+
+**Direction.** One module owns the open overlays, their order, dismissal rules, Escape and focus return, and theme. `Root` asks for a dialog and gets a typed answer. Folds in O-23 (one layering order), O-28 (four settings droplets at the same spot) and the focus-return item of O-39.
+
+### 4. Move the chat scroll-follow rules out of `render()` — `[ ]`
+
+**Why.** In `app/src/session/chat.rs` seven fields (`stick`, `seen_top`, `suppress_until`, `pending`, `marker_armed`, `loading_older`, `marker_y`) are written from `received`, `restored`, `set_model`, `apply_marker`, `content` and `render`; `render` also emits `Seen` and `Older`. `logic/src/chat.rs` holds only the leaf predicates (`near_bottom`, `scroll_after_receive`, `limited_scroll_top`). The combining rules are checked by gallery screenshots only, and they are all on the "not hand-checked" list.
+
+**Direction.** A pure module in `logic/`: events and measured heights in; scroll target, `Seen` and `Older` out. `ChatPanel` measures and applies. The gallery-only fields (`forced_hover`, `forced_scrolled`, `link_layouts`) should be able to leave the struct afterwards. Independent of candidate 2.
+
+### 5. Give Host an interface narrower than its struct — `[ ]`
+
+**Why.** Host has 15 public fields and about 20 public methods, and callers use both. `Root` reads `host.room`, `host.notices`, `host.account`, `host.session`, `host.startup` directly, writes `host.settings` inside `sync` (`latest_return_seat`, `root.rs:205`), and makes room decisions itself (the public / chat switch policy at `root.rs:347–363`, the random nickname at `:674–681`). `session::Model::from_host` takes `&mut Host`. `gallery_session` re-types the model building and the switch policy, so the real path runs only in the app. Raw reducer effects leak out as `HostEvent::Startup(..)` / `HostEvent::Session(..)`, including two equivalent `Toast` variants.
+
+**Direction.** Read-only screen models built by Host; intents on Host for decisions now made in Root; one event shape for the UI, with one list that says which effects Host handles and which it hands on. Fields become private. Best after candidate 2, when Host tests can pin behaviour. The point is the interface, not splitting `host.rs` into files.
+
+### 6. Make Shell's decisions testable behind its platform seam — `[ ]` (speculative)
+
+**Why.** The pure decisions are tested (`close_action`, `start_hidden`, `socket_path`, `clamp_sizing`). The sequencing around them (`Shell::sync` flag diffing, the autostart roll-back, `close_requested`, `start`) needs a real OS. The private `native` module in `shell.rs` already has three compile-time adapters (macOS, Windows, stub); tray, autostart and the single-instance claim are outside it.
+
+**Direction.** Widen `native` to cover tray, autostart and the claim, and make it injectable, with a recording adapter for tests. `e2e_shell` shrinks to a smoke run of the real adapter. Wait until the shell's rules change; today `e2e_shell` passes on both platforms and the remaining shell work is hand checks.
+
+### 7. A setting binding for sliders and dropdowns — `[ ]` (speculative)
+
+**Why.** The write path (`TabEvent::Edit`) is uniform. The read-back is not: switches have `rows::Toggle`, dropdowns have `sync_dropdown`, sliders repeat `if s.value() != v { set_value }` inline, and `BalanceSlider` is a second slider. `SoundTab` indexes its rows by position (`toggles[0..5]`, `volumes[0]`).
+
+**Direction.** Extend `settings/rows.rs` so a slider or dropdown row carries its own get, set and sync, as `Toggle` does. Do it the next time a setting is added (the Windows "최소화 시 절전 모드" decision may be that occasion).
+
+## Smaller findings
+
+- [ ] Window-level drag capture is written three times: `ui/slider.rs:211`, `ui/scroll.rs:385`, `settings/sound.rs:81` (`BalanceSlider`).
+- [ ] Theme reaches widgets by fan-out: 20 `set_theme` call sites outside `ui/`, plus `Rc<Cell<Look>>` for button faces. A missed call leaves a stale theme. A GPUI global read at render time would remove the fan-out; relates to candidate 3.
+- [ ] Local-time helpers (`civil_from_days`, `local_time`) live in `session/profile.rs:27–44` and are imported by `chat.rs` and `overlay.rs`; `settings/display.rs`, `home.rs` and `host.rs:571` redo the arithmetic. Move to `logic::format`, next to `LocalDateTime`.
+- [ ] `Unit` is defined in `ui/button.rs` and used by every widget. Move it to `ui/style.rs` or its own file.
+- [ ] Emoji picker open / choose / dismiss is written twice (`settings.rs:403`, `root.rs:320`). Profile name rendering and the emoji-button face are duplicated between `settings/account.rs` and `session/profile.rs`.
+- [ ] Session popup rectangles are computed once for layout and again for hit-testing (`session.rs:605` vs `:752`). `MemberMenu::bounds` shows the shape to copy: one function feeds both.
+- [ ] `ui/toast.rs:140` re-implements `ui::style::measure`; `session/chat.rs:174` (`wrapped_rows`) is close to it too.
+- [ ] `settings/display.rs:21` (`chat_percent`) and `session/chat.rs:73` (`zoom`) are two copies of the same clamp.
+- [ ] About 20 public accessors and `force_*` / `settle` shims exist only for the examples. Candidates 1 and 5 shrink this; list what is left afterwards.
+- [ ] Async boilerplate inside Host: seven hand-written "spawn on core's runtime, await, update host" blocks beside the `call` helper; string-keyed timers; three identical `play_sound(.., None × 6)` calls. Clean up while doing candidate 2.
+
+## Well shaped; leave alone
+
+The three reducers' shared interface (`handle(now_ms, &mut Settings, Input) -> Vec<Effect>`), `ui/anim.rs`, `Toast`, `ScrollArea`, `TextField` / `ChatField`, `MemberMenu`, `session/cloud.rs`, `NoticeStore`, `theme.rs`, `settings/rows.rs`' `Toggle`, the pure decision functions in `shell.rs` and `shell/windows.rs`.
+
+## Log
+
+- 2026-11-12. Review done by three Sonnet subagents (host / root, screens, widget kit + shell + harness) with the lead session checking the main counts. Candidate 1 started: harness module, `e2e_settings` reference conversion, both scripts fail on a failed check.
