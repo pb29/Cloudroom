@@ -238,10 +238,13 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
     })
     .detach();
 
-    let core_handle = host.read(cx).core().clone();
+    // 창 제한과 원시 입력 등록에는 core 핸들이 필요하다. 호스트는 백엔드 뒤에 두고 있어 core에서 직접 얻는다.
+    let core_handle = cloudroom_core::shim::current();
     let for_close = shell.downgrade();
     let _ = window.update(cx, |_, window, cx| {
-        native::restrict(window, &core_handle);
+        if let Some(core) = &core_handle {
+            native::restrict(window, core);
+        }
         window.on_window_should_close(cx, move |window, cx| for_close.update(cx, |shell, cx| shell.close_requested(window, cx)).unwrap_or(true));
     });
 

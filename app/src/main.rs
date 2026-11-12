@@ -18,7 +18,7 @@ fn main() {
     let pending = shell::prepare(&app, claim);
     app.run(move |cx| {
         gpui_kit::init(cx);
-        let host = cx.new(|cx| host::Host::new(core, events, cx));
+        let host = cx.new(|cx| host::Host::with_core(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
