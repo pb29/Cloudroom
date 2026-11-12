@@ -192,6 +192,10 @@ impl Backend for Recording {
         None
     }
 
+    fn built_at(&self) -> Option<u64> {
+        None
+    }
+
     fn is_dev_build(&self) -> bool {
         false
     }
@@ -309,6 +313,10 @@ impl Backend for Recording {
 
     fn set_window_shown(&self, shown: bool) {
         self.note(Call::SetWindowShown(shown));
+    }
+
+    fn input_access(&self) -> bool {
+        true
     }
 
     fn request_input_access(&self, open_settings: bool) -> Reply<bool> {

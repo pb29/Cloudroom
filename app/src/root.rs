@@ -1,23 +1,23 @@
-//! 창의 뿌리 화면. 호스트를 보고 입력 단계, 홈, 구름 중 하나를 그리고, 토스트와 확인 창을 그 위에 얹는다.
+//! 창의 뿌리 화면. 호스트를 보고 입력 단계, 홈, 구름 중 하나를 그리고, 그 위의 층들(layers.rs)에 무엇을 열고 닫을지 시킨다.
 use crate::assets;
 use crate::changelog::{ChangelogDialog, ChangelogEvent};
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::home::{Home, HomeEvent};
 use crate::host::{ChatSend, Host, HostEvent, Msg, Screen, SwitchClick};
-use crate::overlay::{DevBadge, UpdateEvent, UpdatePopup};
+use crate::layers::{Answer, Ask, Layer, Layers};
+use crate::overlay::{DevBadge, DropletEvent, OfflineDroplet, UpdateEvent, UpdatePopup};
 use crate::prompt::{PromptCard, PromptEvent};
 use crate::session::chat::ChatEvent;
 use crate::session::profile::{ProfileDialog, ProfileEvent};
 use crate::session::{SessionEvent, SessionScreen};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
 use crate::theme::{Theme, ThemeId};
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
-use crate::ui::icon;
-use crate::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
+use crate::ui::button::Unit;
+use crate::ui::modal::Modal;
 use crate::ui::toast::{Toast, ToastSpec};
-use cloudroom_logic::{account, room::{self, SwitchKind}, session};
+use cloudroom_logic::{account, session};
 use gpui_kit::*;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 /// 설정과 시스템의 밝기에 맞는 테마.
 fn current_theme(host: &Host, window: &Window) -> Theme {
@@ -33,50 +33,24 @@ pub struct Root {
     prompt: Entity<PromptCard>,
     /// 구름 화면. 구름 밖에서도 만들어 두고 구름 상태만 따라가게 한다.
     session: Entity<SessionScreen>,
+    /// 큰 화면 위에 얹는 모든 것: 설정, 확인 창, 프로필, 팝업, 알림.
+    layers: Entity<Layers>,
+    /// 알림. 늘 층에 얹혀 있다.
     toast: Entity<Toast>,
-    /// 왼쪽 위의 업데이트 팝업. 내용이 없으면 아무것도 그리지 않는다.
+    /// 왼쪽 위의 업데이트 팝업. 늘 층에 얹혀 있고, 내용이 없으면 아무것도 그리지 않는다.
     update_popup: Entity<UpdatePopup>,
-    /// 개발 빌드 표시. 개발 빌드에서만 있다.
-    dev_badge: Option<Entity<DevBadge>>,
-    /// 열려 있는 설정 화면.
-    settings: Option<Entity<SettingsPanel>>,
     /// 마지막으로 보던 설정 탭. 다시 열 때 그 탭에서 시작한다 (main.js의 settingsTab).
     settings_tab: SettingsTab,
-    /// 열려 있는 변경사항 창.
-    changelog: Option<Entity<ChangelogDialog>>,
-    /// 게스트로 쓸지 묻는 확인 창.
-    guest_confirm: Option<Entity<Modal>>,
-    /// 계정 확인 창 (로그아웃, 구름에서 떠나야 하는 변경).
-    account_dialog: Option<Entity<Modal>>,
-    /// 설정 초기화를 묻는 확인 창.
-    reset_confirm: Option<Entity<Modal>>,
-    /// 구름에서 떠날지 묻는 확인 창.
-    leave_confirm: Option<Entity<Modal>>,
-    /// macOS 입력 모니터링 권한 안내 창과, 허용됐는지 1초마다 보는 일.
-    input_access: Option<Entity<Modal>>,
+    /// macOS 입력 모니터링 권한이 허용됐는지 1초마다 보는 일. 안내 창이 떠 있는 동안만 돈다.
     input_access_poll: Option<Task<()>>,
     /// 안내를 쓸지. 실행 파일만 켠다. 예제가 시스템의 권한 창을 띄우지 않게 기본은 꺼 둔다.
     input_access_enabled: bool,
     /// 홈이 처음 보일 때의 확인을 이미 했는지.
     input_access_checked: bool,
-    /// 공개 구름이나 채팅을 처음 켤 때의 안내 창.
-    notice: Option<(SwitchKind, Entity<Modal>)>,
-    /// 기본값 고정 안내 창.
-    pin_tip: Option<Entity<Modal>>,
-    /// 이전 구름으로 돌아갈지 묻는 창.
-    return_dialog: Option<Entity<Modal>>,
-    /// 연결 끊김 창. 버튼이 없고 닫을 수 없다.
-    offline: Option<Entity<Modal>>,
-    /// 연결 끊김 창 위에서도 눌리는 설정 물방울 (css L242).
-    offline_droplet: Entity<Button>,
-    /// 참가자 프로필 창과, 내 프로필에서 연 이모지 고르는 창.
-    profile: Option<Entity<ProfileDialog>>,
-    profile_picker: Option<Entity<EmojiPicker>>,
     /// 지난번에 구름 화면을 보이고 있었는지.
     in_session: bool,
     /// 저절로 사라지지 않는 대기 알림("구름 생성 응답을 기다리는 중..."). 다음 알림이 오거나 화면이 바뀌면 거둔다.
     waiting_notice: Option<String>,
-    look: Rc<Cell<Theme>>,
 }
 
 impl Root {
@@ -86,18 +60,19 @@ impl Root {
         let nickname = host.read(cx).settings().display_name();
         let home = cx.new(|cx| Home::new(theme, nickname, window, cx));
         let prompt = cx.new(|cx| PromptCard::new(theme, window, cx));
-        let toast = cx.new(|_| Toast::new(theme));
-        let update_popup = cx.new(|_| UpdatePopup::new(theme));
-        cx.subscribe(&update_popup, |this, _, _: &UpdateEvent, cx| this.host.update(cx, |host, cx| host.start_update(cx))).detach();
         let model = host.update(cx, |host, _| host.session_model(theme));
         let session = cx.new(|cx| SessionScreen::new(model, window, cx));
-        let look = Rc::new(Cell::new(theme));
-        let (l, me) = (look.clone(), cx.weak_entity());
-        let offline_droplet = cx.new(|_| {
-            Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| icon::droplet(f.u, l.get().droplet, None).into_any_element())).on_click(move |window, cx| {
-                let _ = me.update(cx, |this, cx| this.open_settings(window, cx));
-            })
+        // 늘 떠 있는 것들도 층에 얹는다. 무엇이 위에 오는지는 층의 순서가 정한다.
+        let layers = cx.new(|_| Layers::new(theme));
+        let (toast, update_popup, droplet) = layers.update(cx, |layers, cx| {
+            let toast = layers.open(Layer::Toast, window, cx, |_, cx| cx.new(|_| Toast::new(theme)));
+            let popup = layers.open(Layer::UpdatePopup, window, cx, |_, cx| cx.new(|_| UpdatePopup::new(theme)));
+            let droplet = layers.open(Layer::OfflineDroplet, window, cx, |_, cx| cx.new(|cx| OfflineDroplet::new(theme, cx)));
+            (toast, popup, droplet)
         });
+        cx.subscribe(&update_popup, |this, _, _: &UpdateEvent, cx| this.host.update(cx, |host, cx| host.start_update(cx))).detach();
+        cx.subscribe_in(&droplet, window, |this, _, _: &DropletEvent, window, cx| this.open_settings(window, cx)).detach();
+        cx.subscribe_in(&layers, window, |this, _, answer: &Answer, window, cx| this.on_answer(*answer, window, cx)).detach();
         cx.subscribe_in(&session, window, |this, _, event: &SessionEvent, window, cx| this.on_session_event(event, window, cx)).detach();
         cx.observe_in(&host, window, |this, _, window, cx| this.sync(window, cx)).detach();
         // 채팅을 읽었는지는 창에 포커스가 있을 때만 따진다.
@@ -120,8 +95,8 @@ impl Root {
         })
         .detach();
         let mut this = Self {
-            host, theme, home, prompt, session, toast, update_popup, dev_badge: None, settings: None, settings_tab: SettingsTab::default(), changelog: None, guest_confirm: None, account_dialog: None, reset_confirm: None,
-            leave_confirm: None, input_access: None, input_access_poll: None, input_access_enabled: false, input_access_checked: false, notice: None, pin_tip: None, return_dialog: None, offline: None, offline_droplet, profile: None, profile_picker: None, in_session: false, waiting_notice: None, look,
+            host, theme, home, prompt, session, layers, toast, update_popup, settings_tab: SettingsTab::default(),
+            input_access_poll: None, input_access_enabled: false, input_access_checked: false, in_session: false, waiting_notice: None,
         };
         this.sync(window, cx);
         this
@@ -138,13 +113,47 @@ impl Root {
     }
 
     /// 구름 화면 위에 지금 떠 있는 확인 창 (떠나기, 처음 켤 때의 안내, 기본값 고정 안내 순서로 찾는다). 예제에서 버튼을 누를 때 쓴다.
-    pub fn session_dialog(&self) -> Option<&Entity<Modal>> {
-        self.leave_confirm.as_ref().or(self.notice.as_ref().map(|(_, modal)| modal)).or(self.pin_tip.as_ref())
+    pub fn session_dialog(&self, cx: &App) -> Option<Entity<Modal>> {
+        let layers = self.layers.read(cx);
+        [Layer::Leave, Layer::PublicNotice, Layer::ChatNotice, Layer::PinTip].into_iter().find_map(|layer| layers.get(layer))
     }
 
     /// 입력 단계 카드. 예제와 시험에서 글자를 넣어 볼 때 쓴다.
     pub fn prompt(&self) -> &Entity<PromptCard> {
         &self.prompt
+    }
+
+    /// 업데이트 팝업. 예제에서 다뤄 볼 때 쓴다.
+    pub fn update_popup(&self) -> &Entity<UpdatePopup> {
+        &self.update_popup
+    }
+
+    /// 열려 있는 설정 화면. 예제에서 탭을 다뤄 볼 때 쓴다.
+    pub fn settings(&self, cx: &App) -> Option<Entity<SettingsPanel>> {
+        self.layers.read(cx).get(Layer::Settings)
+    }
+
+    /// 지금 떠 있는 입력 모니터링 안내 창. 예제에서 쓴다.
+    pub fn input_access_dialog(&self, cx: &App) -> Option<Entity<Modal>> {
+        self.layers.read(cx).get(Layer::InputAccess)
+    }
+
+    fn is_open(&self, layer: Layer, cx: &App) -> bool {
+        self.layers.read(cx).is_open(layer)
+    }
+
+    fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
+        self.layers.update(cx, |layers, cx| {
+            layers.close(layer, window, cx);
+        });
+    }
+
+    fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.layers.update(cx, |layers, cx| layers.ask(ask, window, cx));
+    }
+
+    fn send(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        self.host.update(cx, |host, cx| host.send(msg, cx));
     }
 
     /// 호스트 상태를 화면들에 옮긴다.
@@ -154,19 +163,7 @@ impl Root {
         if theme.id != self.theme.id {
             self.theme = theme;
             self.prompt.update(cx, |p, cx| p.set_theme(theme, cx));
-            self.toast.update(cx, |t, cx| t.set_theme(theme, cx));
-            if let Some(badge) = &self.dev_badge {
-                badge.update(cx, |b, cx| b.set_theme(theme, cx));
-            }
-            if let Some(changelog) = &self.changelog {
-                changelog.update(cx, |c, cx| c.set_theme(theme, cx));
-            }
-            let notice = self.notice.as_ref().map(|(_, modal)| modal);
-            for modal in [&self.guest_confirm, &self.account_dialog, &self.reset_confirm, &self.leave_confirm, &self.input_access, &self.pin_tip, &self.return_dialog, &self.offline].into_iter().flatten().chain(notice) {
-                modal.update(cx, |m, cx| m.set_theme(theme, cx));
-            }
-            self.look.set(theme);
-            self.offline_droplet.update(cx, |_, cx| cx.notify());
+            self.layers.update(cx, |layers, cx| layers.set_theme(theme, cx));
         }
         self.sync_session(theme, &screen, window, cx);
         self.sync_overlays(&screen, window, cx);
@@ -174,15 +171,13 @@ impl Root {
         if self.input_access_enabled
             && !self.input_access_checked
             && screen.view == account::View::Home
-            && self.changelog.is_none()
-            && self.return_dialog.is_none()
-            && self.settings.is_none()
+            && ![Layer::Changelog, Layer::Return, Layer::Settings].into_iter().any(|layer| self.is_open(layer, cx))
         {
             self.input_access_checked = true;
             self.prompt_input_access(window, cx);
         }
         // 설정 창은 테마뿐 아니라 설정 값도 따라간다.
-        if let Some(settings) = &self.settings {
+        if let Some(settings) = self.settings(cx) {
             let model = self.host.read(cx).settings_model(theme);
             settings.update(cx, |s, cx| s.set_model(model, cx));
         }
@@ -194,26 +189,13 @@ impl Root {
         if let Some(view) = view {
             self.prompt.update(cx, |p, cx| p.set_view(view, window, cx));
             // 입력 단계로 넘어가면 설정은 닫힌다 (main.js L612).
-            self.close_settings(cx);
+            self.close_settings(window, cx);
         }
-        match (confirm, self.guest_confirm.is_some()) {
-            (Some(confirm), false) => self.open_guest_confirm(confirm, window, cx),
-            (None, true) => self.guest_confirm = None,
-            _ => {}
-        }
-        match (dialog, self.account_dialog.is_some()) {
-            (Some(dialog), false) => {
-                let modal = self.confirm_modal(dialog.text, dialog.confirm, dialog.cancel, false, window, cx);
-                cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| {
-                    let confirmed = matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok");
-                    this.send(Msg::Account(if confirmed { account::Input::DialogConfirm } else { account::Input::DialogCancel }), cx);
-                })
-                .detach();
-                self.account_dialog = Some(modal);
-            }
-            (None, true) => self.account_dialog = None,
-            _ => {}
-        }
+        // 게스트 확인과 계정 확인은 계정 흐름이 들고 있는 동안만 떠 있다.
+        self.layers.update(cx, |layers, cx| {
+            layers.ask_while(Layer::Guest, confirm.map(Ask::Guest), window, cx);
+            layers.ask_while(Layer::Account, dialog.map(Ask::Account), window, cx);
+        });
         cx.notify();
     }
 
@@ -221,88 +203,77 @@ impl Root {
     fn sync_session(&mut self, theme: Theme, screen: &Screen, window: &mut Window, cx: &mut Context<Self>) {
         let (model, profile) = self.host.update(cx, |host, _| (host.session_model(theme), host.profile_view()));
         let (in_session, offline, emoji) = (screen.view == account::View::Session, screen.offline, screen.emoji.clone());
-        let controls = self.settings.is_none();
+        let controls = !self.is_open(Layer::Settings, cx);
         self.session.update(cx, |s, cx| {
             s.set_model(model, cx);
             s.set_controls(controls, cx);
         });
         if in_session != self.in_session {
             self.in_session = in_session;
-            if in_session {
-                // 구름에 들어오면 Esc가 팝업을 닫을 수 있게 키보드를 넘긴다.
+            // 구름 안에서는 층이 키보드를 놓으면 구름 화면이 받는다. 구름 밖에서는 구름의 확인 창이 남지 않는다 (render, main.js L443).
+            let rest = in_session.then(|| self.session.read(cx).focus_handle());
+            let free = self.layers.update(cx, |layers, cx| {
+                layers.set_rest(rest);
+                if !in_session {
+                    layers.close_session_layers(window, cx);
+                }
+                !layers.holds_keys()
+            });
+            // 구름에 들어오면 Esc가 팝업을 닫을 수 있게 키보드를 넘긴다. 떠 있는 창이 쥐고 있으면 그 창이 닫힐 때 넘어온다.
+            if in_session && free {
                 self.session.update(cx, |s, cx| s.focus(window, cx));
-            } else {
-                // 구름 밖에서는 구름의 확인 창이 남지 않는다 (render, main.js L443).
-                self.leave_confirm = None;
-                self.notice = None;
             }
         }
         // 프로필 창은 호스트가 프로필을 들고 있는 동안만 떠 있다. 1초마다 숫자가 새로 온다.
-        match (profile, &self.profile) {
+        let dialog = self.layers.read(cx).get::<ProfileDialog>(Layer::Profile);
+        match (profile, dialog) {
             (Some(view), Some(dialog)) => dialog.update(cx, |d, cx| d.set_view(theme, view, cx)),
             (Some(view), None) => {
-                let dialog = cx.new(|cx| ProfileDialog::new(theme, view, cx));
-                cx.subscribe(&dialog, |this, _, event: &ProfileEvent, cx| match event {
+                let dialog = self.layers.update(cx, |layers, cx| layers.open(Layer::Profile, window, cx, |_, cx| cx.new(|cx| ProfileDialog::new(theme, view, cx))));
+                cx.subscribe_in(&dialog, window, |this, _, event: &ProfileEvent, window, cx| match event {
                     ProfileEvent::Close => this.host.update(cx, |host, cx| host.close_profile(cx)),
-                    ProfileEvent::PickEmoji => this.open_profile_picker(cx),
+                    ProfileEvent::PickEmoji => this.open_profile_picker(window, cx),
                 })
                 .detach();
-                self.profile = Some(dialog);
             }
-            (None, Some(_)) => {
-                self.profile = None;
-                self.profile_picker = None;
-            }
+            // 이모지 고르는 창은 프로필 창에 딸려 있어 함께 닫힌다.
+            (None, Some(_)) => self.close(Layer::Profile, window, cx),
             (None, None) => {}
         }
-        if let Some(picker) = &self.profile_picker {
+        if let Some(picker) = self.layers.read(cx).get::<EmojiPicker>(Layer::ProfilePicker) {
             picker.update(cx, |p, cx| p.set_look(theme, emoji, cx));
         }
-        // 연결 끊김 창. 설정이 열려 있는 동안에는 그리지 않는다 (main.js L425).
-        match (offline, self.offline.is_some()) {
-            (true, false) => {
-                let spec = ModalSpec { message: "서버와 연결이 끊겼습니다.\n재연결 시도 중".into(), buttons: Vec::new(), dismiss_on_backdrop: false, dismiss_on_escape: false, wide: false, animate: true, theme };
-                self.offline = Some(cx.new(|cx| Modal::new(spec, window, cx)));
-            }
-            (false, true) => self.offline = None,
-            _ => {}
-        }
+        // 연결 끊김 창. 설정이 열려 있는 동안 그리지 않는 것은 층이 안다 (main.js L425).
+        self.layers.update(cx, |layers, cx| layers.ask_while(Layer::Offline, offline.then_some(Ask::Offline), window, cx));
     }
 
     /// 업데이트 팝업과 개발 빌드 표시를 시작 흐름의 상태에 맞춘다 (refreshUpdatePopup, mountDevBadge).
     fn sync_overlays(&mut self, screen: &Screen, window: &mut Window, cx: &mut Context<Self>) {
-        let (view, hash) = (screen.update_popup.clone(), &screen.build_hash);
-        let theme = self.theme;
+        let (theme, view) = (self.theme, screen.update_popup.clone());
         self.update_popup.update(cx, |p, cx| p.set(theme, view, window, cx));
-        if self.dev_badge.is_none() && !hash.is_empty() {
-            let built_at = cloudroom_core::app_build().and_then(|b| b.built_at);
-            self.dev_badge = Some(cx.new(|_| DevBadge::new(theme, hash, built_at)));
+        if !screen.build_hash.is_empty() && !self.is_open(Layer::DevBadge, cx) {
+            let (hash, built_at) = (screen.build_hash.clone(), screen.built_at);
+            self.layers.update(cx, |layers, cx| {
+                layers.open(Layer::DevBadge, window, cx, |_, cx| cx.new(|_| DevBadge::new(theme, &hash, built_at)));
+            });
         }
-    }
-
-    /// 업데이트 팝업. 예제에서 다뤄 볼 때 쓴다.
-    pub fn update_popup(&self) -> &Entity<UpdatePopup> {
-        &self.update_popup
     }
 
     /// 내 프로필에서 이모지 고르는 창을 연다. 고르면 설정에 저장하고 닫는다 (main.js L1524, L1756).
-    fn open_profile_picker(&mut self, cx: &mut Context<Self>) {
-        if self.profile_picker.is_some() {
+    fn open_profile_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open(Layer::ProfilePicker, cx) {
             return;
         }
         let (theme, emoji) = (self.theme, self.host.read(cx).settings().emoji.clone());
-        let picker = cx.new(|cx| EmojiPicker::new(theme, emoji, Unit::Fixed, cx));
-        cx.subscribe(&picker, |this, _, event: &PickerEvent, cx| {
+        let picker = self.layers.update(cx, |layers, cx| layers.open(Layer::ProfilePicker, window, cx, |_, cx| cx.new(|cx| EmojiPicker::new(theme, emoji, Unit::Fixed, cx))));
+        cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             if let PickerEvent::Chosen(id) = event {
                 let id = id.clone();
                 this.host.update(cx, |host, cx| host.edit_settings(&move |s| s.emoji = id.clone(), true, cx));
             }
-            this.profile_picker = None;
-            cx.notify();
+            this.close(Layer::ProfilePicker, window, cx);
         })
         .detach();
-        self.profile_picker = Some(picker);
-        cx.notify();
     }
 
     /// 구름 화면에서 생긴 일을 호스트에 넘기거나 확인 창을 띄운다 (bindSession, main.js L1991).
@@ -313,11 +284,11 @@ impl Root {
             SessionEvent::Leave => self.open_leave_confirm(window, cx),
             SessionEvent::ToggleMuteOthers => self.host.update(cx, |host, cx| host.toggle_mute_others(cx)),
             SessionEvent::Volume { value, save } => self.host.update(cx, |host, cx| host.edit_settings(&move |s| s.volume = value, save, cx)),
-            // 눌러도 되는지는 호스트가 정한다.
+            // 눌러도 되는지는 호스트가 정한다. 처음 켤 때는 안내로 묻는다 (main.js L1287-1326).
             SessionEvent::ToggleSwitch(kind) => match self.host.update(cx, |host, cx| host.toggle_switch(kind, cx)) {
                 SwitchClick::Done => {}
                 SwitchClick::Blocked(message) => self.session.update(cx, |s, cx| s.block_switch(kind, message, cx)),
-                SwitchClick::Ask(kind) => self.open_notice(kind, window, cx),
+                SwitchClick::Ask(kind) => self.ask(Ask::Notice(kind), window, cx),
             },
             SessionEvent::TogglePin(kind) => self.host.update(cx, |host, cx| host.toggle_pin(kind, cx)),
             SessionEvent::Profile(slot) => self.host.update(cx, |host, cx| host.request_profile(slot, cx)),
@@ -348,63 +319,46 @@ impl Root {
         self.session.read(cx).chat().clone()
     }
 
-    /// 구름 화면에 키보드를 돌려준다. 위에 떴던 확인 창이 닫힌 뒤에 부른다.
-    fn refocus_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.in_session {
-            self.session.update(cx, |s, cx| s.focus(window, cx));
+    /// 확인 창에 돌아온 답을 호스트에 넘긴다. 창을 닫고 키보드를 돌려주는 일은 층들이 이미 했다.
+    fn on_answer(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        match answer {
+            Answer::Guest(yes) => self.send(Msg::Account(if yes { account::Input::GuestConfirmed } else { account::Input::GuestCancelled }), cx),
+            Answer::Account(yes) => self.send(Msg::Account(if yes { account::Input::DialogConfirm } else { account::Input::DialogCancel }), cx),
+            Answer::Reset(yes) => {
+                if yes {
+                    self.host.update(cx, |host, cx| host.reset_settings(cx));
+                }
+            }
+            Answer::Leave(yes) => self.send(Msg::Session(if yes { session::Input::Leave { keep_seat: true } } else { session::Input::LeaveDialogChanged(false) }), cx),
+            // [시스템 설정]: 그사이 허용됐으면 닫기만 하고, 아니면 시스템 설정을 연다. [나중에]: 닫는다.
+            Answer::InputAccess(open_settings) => {
+                if open_settings && !self.host.read(cx).input_access() {
+                    self.host.update(cx, |host, cx| host.request_input_access(true, cx));
+                } else {
+                    self.close_input_access(window, cx);
+                }
+            }
+            // 둘 중 처음 답한 뒤에 기본값 고정 안내를 한 번 보여 준다 (noticeAnswered, main.js L1328).
+            Answer::Notice(kind, yes) => {
+                if self.host.update(cx, |host, cx| host.answer_notice(kind, yes, cx)) {
+                    self.ask(Ask::PinTip, window, cx);
+                }
+            }
+            Answer::PinTip => {}
+            Answer::Return(choice) => self.send(Msg::Session(session::Input::ReturnDialog(choice)), cx),
         }
     }
 
     /// 구름에서 떠날지 묻는다. 호스트이고 남는 사람이 있으면 위임한다는 말이 붙는다 (leaveDialogMarkup, main.js L1567).
     fn open_leave_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_confirm.is_some() {
+        if self.is_open(Layer::Leave, cx) {
             return;
         }
         self.session.update(cx, |s, cx| s.close_panels(true, false, cx));
         let dialog = self.host.read(cx).leave_dialog();
-        let modal = self.modal(dialog.message, vec![ModalButton::confirm("떠나기", "ok"), ModalButton::cancel("취소", "cancel")], dialog.wide, false, false, window, cx);
-        cx.subscribe_in(&modal, window, |this, _, event: &ModalEvent, window, cx| {
-            this.leave_confirm = None;
-            let input = if matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok") { session::Input::Leave { keep_seat: true } } else { session::Input::LeaveDialogChanged(false) };
-            this.send(Msg::Session(input), cx);
-            this.refocus_session(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.leave_confirm = Some(modal);
+        self.ask(Ask::Leave(dialog), window, cx);
         // 떠나기 창이 열려 있는 동안 참가자가 바뀌면 리듀서가 화면을 통째로 다시 그리게 한다.
         self.send(Msg::Session(session::Input::LeaveDialogChanged(true)), cx);
-    }
-
-    /// 공개 구름이나 채팅을 처음 켤 때의 안내를 띄운다. 답하면 다시 묻지 않는다 (main.js L1287-1326).
-    fn open_notice(&mut self, kind: SwitchKind, window: &mut Window, cx: &mut Context<Self>) {
-        let (message, confirm, wide) = match kind {
-            SwitchKind::Chat => (room::CHAT_DIALOG_MESSAGE, "활성화", true),
-            SwitchKind::Public => (room::PUBLIC_DIALOG_MESSAGE, "전환", false),
-        };
-        let modal = self.modal(message, vec![ModalButton::confirm(confirm, "ok"), ModalButton::cancel("취소", "cancel")], wide, false, false, window, cx);
-        cx.subscribe_in(&modal, window, move |this, _, event: &ModalEvent, window, cx| {
-            this.notice = None;
-            let confirmed = matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok");
-            let show_pin_tip = this.host.update(cx, |host, cx| host.answer_notice(kind, confirmed, cx));
-            // 둘 중 처음 답한 뒤에 기본값 고정 안내를 한 번 보여 준다 (noticeAnswered, main.js L1328).
-            if show_pin_tip {
-                let tip = this.modal(room::PIN_TIP_DIALOG_MESSAGE, vec![ModalButton::confirm("확인", "ok")], false, false, false, window, cx);
-                cx.subscribe_in(&tip, window, |this, _, _: &ModalEvent, window, cx| {
-                    this.pin_tip = None;
-                    this.refocus_session(window, cx);
-                    cx.notify();
-                })
-                .detach();
-                this.pin_tip = Some(tip);
-            } else {
-                this.refocus_session(window, cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        self.notice = Some((kind, modal));
-        cx.notify();
     }
 
     /// macOS 입력 모니터링 안내를 켠다. 켜면 홈이 처음 보일 때와 구름에 들어갈 때마다 권한을 확인한다.
@@ -415,22 +369,22 @@ impl Root {
 
     /// 권한이 없으면 안내 창을 띄우고 시스템에 요청한다. 입장은 막지 않는다 (promptInputAccess, main.js L516).
     fn prompt_input_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.input_access_enabled || self.input_access.is_some() || cloudroom_core::input_access() {
+        if !self.input_access_enabled || self.is_open(Layer::InputAccess, cx) || self.host.read(cx).input_access() {
             return;
         }
-        cloudroom_core::write_diagnostic_log("input access: macOS Input Monitoring not granted; showing popup".to_owned());
+        self.host.read(cx).log("input access: macOS Input Monitoring not granted; showing popup".to_owned());
         self.open_input_access_dialog(window, cx);
         // 아직 답한 적이 없으면 시스템 창이 함께 뜬다. 이미 답했으면 [시스템 설정]을 눌러 간다.
         self.host.update(cx, |host, cx| host.request_input_access(false, cx));
         // 시스템 설정에서 허용하면 창이 저절로 닫힌다.
-        self.input_access_poll = Some(cx.spawn(async move |this, cx| {
+        self.input_access_poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let open = this.update(cx, |this, cx| {
-                    if this.input_access.is_some() && cloudroom_core::input_access() {
-                        this.close_input_access(cx);
+                let open = this.update_in(cx, |this, window, cx| {
+                    if this.is_open(Layer::InputAccess, cx) && this.host.read(cx).input_access() {
+                        this.close_input_access(window, cx);
                     }
-                    this.input_access.is_some()
+                    this.is_open(Layer::InputAccess, cx)
                 });
                 if !open.unwrap_or(false) {
                     break;
@@ -441,88 +395,39 @@ impl Root {
 
     /// 입력 모니터링 안내 창. 배경이나 키보드로는 닫히지 않고 버튼으로만 닫힌다 (inputAccessMarkup, main.js L550).
     pub fn open_input_access_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let message = "입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.";
-        let modal = self.modal(message, vec![ModalButton::confirm("시스템 설정", "ok"), ModalButton::cancel("나중에", "later")], false, false, false, window, cx);
-        cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| match event {
-            // 그사이 허용됐으면 닫기만 하고, 아니면 시스템 설정을 연다.
-            ModalEvent::Chosen(id) if id.as_ref() == "ok" => {
-                if cloudroom_core::input_access() {
-                    this.close_input_access(cx);
-                } else {
-                    this.host.update(cx, |host, cx| host.request_input_access(true, cx));
-                }
-            }
-            _ => this.close_input_access(cx),
-        })
-        .detach();
-        self.input_access = Some(modal);
-        cx.notify();
+        self.ask(Ask::InputAccess, window, cx);
     }
 
-    /// 지금 떠 있는 입력 모니터링 안내 창. 예제에서 쓴다.
-    pub fn input_access_dialog(&self) -> Option<&Entity<Modal>> {
-        self.input_access.as_ref()
-    }
-
-    fn close_input_access(&mut self, cx: &mut Context<Self>) {
+    fn close_input_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input_access_poll = None;
-        if self.input_access.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// 이전에 있던 구름으로 돌아갈지 묻는다. 창 밖을 누르면 닫힌다 (returnDialogMarkup, main.js L492).
-    fn open_return_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let modal = self.modal("이전에 참가했던 구름으로 돌아갈까요?", vec![ModalButton::confirm("돌아가기", "ok"), ModalButton::cancel("무작위 참가", "random")], false, true, false, window, cx);
-        cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| {
-            this.return_dialog = None;
-            let choice = match event {
-                ModalEvent::Chosen(id) if id.as_ref() == "ok" => session::ReturnChoice::Confirm,
-                ModalEvent::Chosen(_) => session::ReturnChoice::Random,
-                ModalEvent::Dismissed => session::ReturnChoice::Dismiss,
-            };
-            this.send(Msg::Session(session::Input::ReturnDialog(choice)), cx);
-        })
-        .detach();
-        self.return_dialog = Some(modal);
-        cx.notify();
-    }
-
-    /// 확인과 취소 버튼이 있는 창을 만든다. 누른 버튼은 "ok" 또는 "cancel"로 나온다.
-    fn confirm_modal(&mut self, text: &str, confirm: &str, cancel: &str, dismiss_on_escape: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Modal> {
-        self.modal(text, vec![ModalButton::confirm(confirm, "ok"), ModalButton::cancel(cancel, "cancel")], false, false, dismiss_on_escape, window, cx)
-    }
-
-    /// 메시지와 버튼으로 창을 만든다.
-    #[allow(clippy::too_many_arguments)]
-    fn modal(&mut self, text: &str, buttons: Vec<ModalButton>, wide: bool, dismiss_on_backdrop: bool, dismiss_on_escape: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Modal> {
-        let spec = ModalSpec { message: text.to_owned().into(), buttons, dismiss_on_backdrop, dismiss_on_escape, wide, animate: true, theme: self.theme };
-        cx.new(|cx| Modal::new(spec, window, cx))
-    }
-
-    /// 열려 있는 설정 화면. 예제에서 탭을 다뤄 볼 때 쓴다.
-    pub fn settings(&self) -> Option<&Entity<SettingsPanel>> {
-        self.settings.as_ref()
+        self.close(Layer::InputAccess, window, cx);
     }
 
     /// 설정 화면을 연다.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        if self.is_open(Layer::Settings, cx) {
             return;
         }
         let (model, tab) = (self.host.read(cx).settings_model(self.theme), self.settings_tab);
-        let panel = cx.new(|cx| SettingsPanel::new(model, tab, window, cx));
+        let panel = self.layers.update(cx, |layers, cx| layers.open(Layer::Settings, window, cx, |window, cx| cx.new(|cx| SettingsPanel::new(model, tab, window, cx))));
         cx.subscribe_in(&panel, window, |this, _, event: &SettingsEvent, window, cx| match event {
-            SettingsEvent::Close => this.close_settings(cx),
+            SettingsEvent::Close => this.close_settings(window, cx),
             // 설정에서 열면 최신 버전부터 보여 준다 (main.js L2686).
             SettingsEvent::OpenChangelog => this.open_changelog(0, window, cx),
             SettingsEvent::Tab(event) => this.on_tab_event(event, window, cx),
         })
         .detach();
-        self.settings = Some(panel);
         // 설정이 열려 있는 동안 구름 화면의 모서리 버튼은 그리지 않는다 (main.js L424).
         self.session.update(cx, |s, cx| s.set_controls(false, cx));
-        cx.notify();
+    }
+
+    /// 설정 화면을 닫는다. 그 위에 떠 있던 초기화 확인 창도 함께 닫힌다.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.settings(cx) {
+            self.settings_tab = panel.read(cx).tab();
+            self.close(Layer::Settings, window, cx);
+            self.session.update(cx, |s, cx| s.set_controls(true, cx));
+        }
     }
 
     /// 설정 탭에서 생긴 일을 호스트와 계정 흐름에 넘긴다.
@@ -532,23 +437,7 @@ impl Root {
             TabEvent::RefreshDevices => self.host.update(cx, |host, cx| host.refresh_devices(cx)),
             TabEvent::PreviewNotification(id) => self.host.update(cx, |host, cx| host.preview_notification(id, cx)),
             TabEvent::OpenLogs => self.host.update(cx, |host, cx| host.open_log_folder(cx)),
-            TabEvent::Reset => {
-                // Esc로도 닫힌다 (main.js L2195).
-                let modal = self.confirm_modal("설정에서 변경한 모든 값을\n초기화 할까요?", "초기화", "취소", true, window, cx);
-                cx.subscribe_in(&modal, window, |this, _, event: &ModalEvent, window, cx| {
-                    this.reset_confirm = None;
-                    if matches!(event, ModalEvent::Chosen(id) if id.as_ref() == "ok") {
-                        this.host.update(cx, |host, cx| host.reset_settings(cx));
-                    }
-                    if let Some(panel) = &this.settings {
-                        panel.update(cx, |panel, cx| panel.focus(window, cx));
-                    }
-                    cx.notify();
-                })
-                .detach();
-                self.reset_confirm = Some(modal);
-                cx.notify();
-            }
+            TabEvent::Reset => self.ask(Ask::Reset, window, cx),
             // 이모지 고르는 창은 설정 화면이 스스로 연다.
             TabEvent::PickEmoji => {}
             TabEvent::ChangeNickname => self.send(Msg::Account(account::Input::ChangeNickname), cx),
@@ -557,50 +446,14 @@ impl Root {
         }
     }
 
-    /// 열려 있는 변경사항 창. 예제에서 다뤄 볼 때 쓴다.
-    pub fn changelog(&self) -> Option<&Entity<ChangelogDialog>> {
-        self.changelog.as_ref()
-    }
-
-    /// 변경사항 창을 index 번째 버전에서 연다.
+    /// 변경사항 창을 index 번째 버전에서 연다. 닫히면 키보드는 아래 층(설정)이나 원래 있던 곳으로 돌아간다.
     pub fn open_changelog(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.changelog.is_some() {
+        if self.is_open(Layer::Changelog, cx) {
             return;
         }
         let theme = self.theme;
-        let dialog = cx.new(|cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx));
-        cx.subscribe_in(&dialog, window, |this, _, _: &ChangelogEvent, window, cx| {
-            this.changelog = None;
-            // 설정에서 열었으면 Esc가 다시 설정을 닫게 한다.
-            if let Some(panel) = &this.settings {
-                panel.update(cx, |panel, cx| panel.focus(window, cx));
-            }
-            cx.notify();
-        })
-        .detach();
-        self.changelog = Some(dialog);
-        cx.notify();
-    }
-
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.settings.take() {
-            self.settings_tab = panel.read(cx).tab();
-            self.session.update(cx, |s, cx| s.set_controls(true, cx));
-            cx.notify();
-        }
-    }
-
-    fn open_guest_confirm(&mut self, view: account::ModalView, window: &mut Window, cx: &mut Context<Self>) {
-        let modal = self.confirm_modal(view.text, view.confirm, view.cancel, false, window, cx);
-        cx.subscribe(&modal, |this, _, event: &ModalEvent, cx| {
-            let input = match event {
-                ModalEvent::Chosen(id) if id.as_ref() == "ok" => account::Input::GuestConfirmed,
-                _ => account::Input::GuestCancelled,
-            };
-            this.send(Msg::Account(input), cx);
-        })
-        .detach();
-        self.guest_confirm = Some(modal);
+        let dialog = self.layers.update(cx, |layers, cx| layers.open(Layer::Changelog, window, cx, |window, cx| cx.new(|cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx))));
+        cx.subscribe_in(&dialog, window, |this, _, _: &ChangelogEvent, window, cx| this.close(Layer::Changelog, window, cx)).detach();
     }
 
     /// 기다리던 알림을 거둔다.
@@ -608,10 +461,6 @@ impl Root {
         if let Some(text) = self.waiting_notice.take() {
             self.toast.update(cx, |t, cx| t.hide_text(&text, cx));
         }
-    }
-
-    fn send(&mut self, msg: Msg, cx: &mut Context<Self>) {
-        self.host.update(cx, |host, cx| host.send(msg, cx));
     }
 
     fn on_prompt_event(&mut self, event: &PromptEvent, cx: &mut Context<Self>) {
@@ -633,7 +482,7 @@ impl Root {
     fn on_host_event(&mut self, event: &HostEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             HostEvent::FocusInput => self.prompt.update(cx, |p, cx| p.focus_input(window, cx)),
-            HostEvent::CloseSettings => self.close_settings(cx),
+            HostEvent::CloseSettings => self.close_settings(window, cx),
             // 설정에서 연 입력 단계를 취소하면 계정 탭으로 돌아온다 (main.js L670).
             HostEvent::OpenSettingsAccountTab => {
                 self.settings_tab = SettingsTab::Account;
@@ -674,10 +523,10 @@ impl Root {
             // 구름에 들어갈 때마다 입력 모니터링 권한을 확인한다 (main.js L2206).
             HostEvent::PromptInputAccess => self.prompt_input_access(window, cx),
             HostEvent::InputAccess { result, from_button } => match result {
-                Ok(true) => self.close_input_access(cx),
+                Ok(true) => self.close_input_access(window, cx),
                 Ok(false) => {}
                 Err(error) => {
-                    cloudroom_core::write_diagnostic_log(format!("input access: request failed: {error}"));
+                    self.host.read(cx).log(format!("input access: request failed: {error}"));
                     if *from_button {
                         self.toast.update(cx, |t, cx| t.show(ToastSpec::text("권한을 요청하지 못했어요."), cx));
                     }
@@ -685,26 +534,19 @@ impl Root {
             },
             HostEvent::ClosePanels(panels) => {
                 self.session.update(cx, |s, cx| s.close_panels(panels.options, panels.mute_popup, cx));
-                if panels.leave_dialog {
-                    self.leave_confirm = None;
+                let closing = [(panels.leave_dialog, Layer::Leave), (panels.chat_dialog, Layer::ChatNotice), (panels.public_dialog, Layer::PublicNotice)];
+                for (_, layer) in closing.into_iter().filter(|(close, _)| *close) {
+                    self.close(layer, window, cx);
                 }
-                if self.notice.as_ref().is_some_and(|(kind, _)| if *kind == SwitchKind::Chat { panels.chat_dialog } else { panels.public_dialog }) {
-                    self.notice = None;
-                }
-                cx.notify();
             }
             HostEvent::CloseMemberMenu => self.session.update(cx, |s, cx| s.close_menu(cx)),
             HostEvent::ClearSpeaking => self.session.update(cx, |s, cx| s.clear_speaking(cx)),
-            HostEvent::ReturnDialog(true) => self.open_return_dialog(window, cx),
-            HostEvent::ReturnDialog(false) => {
-                self.return_dialog = None;
-                cx.notify();
-            }
+            HostEvent::ReturnDialog(true) => self.ask(Ask::Return, window, cx),
+            HostEvent::ReturnDialog(false) => self.close(Layer::Return, window, cx),
             // 팝업의 글자와 버튼이 바뀌었다. 개발 빌드 표시도 여기서 처음 붙는다.
             HostEvent::OverlaysChanged => {
                 let screen = self.host.update(cx, |host, _| host.screen());
                 self.sync_overlays(&screen, window, cx);
-                cx.notify();
             }
             // 업데이트한 뒤 처음 켰을 때 지금 버전의 변경사항을 보여 준다 (main.js L3232).
             HostEvent::OpenChangelog { index } => self.open_changelog(*index, window, cx),
@@ -719,37 +561,19 @@ impl Render for Root {
             account::View::Home => self.home.clone().into_any_element(),
             account::View::Session => self.session.clone().into_any_element(),
         };
-        // 연결 끊김 창 위에는 설정 물방울만 남아 눌린다.
-        let offline = self.offline.clone().filter(|_| self.settings.is_none());
-        let offline_droplet = offline.is_some().then(|| div().absolute().right(px(18.0)).top(px(16.0)).child(self.offline_droplet.clone()));
         div()
             .size_full()
             .relative()
-            // 내 프로필에서 연 이모지 고르는 창은 Esc로 닫힌다 (main.js L2193).
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.profile_picker.take().is_some() {
-                    cx.notify();
+            // 키보드를 듣지 않는 층(내 프로필에서 연 이모지 고르는 창)은 Esc를 여기서 받아 닫는다 (main.js L2193).
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.layers.update(cx, |layers, cx| {
+                        layers.escape(window, cx);
+                    });
                 }
             }))
             .child(screen)
-            .children(self.settings.clone())
-            // 업데이트 팝업은 설정 위, 확인 창 아래에 있다 (css z-index 35).
-            .child(self.update_popup.clone())
-            .children(self.changelog.clone())
-            .children(offline)
-            .children(offline_droplet)
-            .children(self.guest_confirm.clone())
-            .children(self.account_dialog.clone())
-            .children(self.reset_confirm.clone())
-            .children(self.leave_confirm.clone())
-            .children(self.input_access.clone())
-            .children(self.notice.as_ref().map(|(_, modal)| modal.clone()))
-            .children(self.pin_tip.clone())
-            .children(self.return_dialog.clone())
-            .children(self.profile.clone())
-            .children(self.profile_picker.clone())
-            // 개발 빌드 표시는 모든 것 위에 있다 (css z-index 1000).
-            .children(self.dev_badge.clone())
-            .child(self.toast.clone())
+            // 그 위의 것은 모두 층이고, 순서는 `Layer`가 정한다.
+            .child(self.layers.clone())
     }
 }

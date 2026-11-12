@@ -223,6 +223,16 @@ impl Host {
             .detach();
     }
 
+    /// macOS 입력 모니터링 권한이 지금 있는지.
+    pub fn input_access(&self) -> bool {
+        self.backend.input_access()
+    }
+
+    /// 진단 로그에 한 줄 적는다. 화면이 겪은 일을 남길 때 쓴다.
+    pub fn log(&self, line: String) {
+        self.backend.write_log(line);
+    }
+
     /// macOS 입력 모니터링 권한을 요청한다. 아직 답한 적이 없으면 시스템 창이 뜨고,
     /// 이미 답했으면 `open_settings`일 때 시스템 설정의 해당 화면을 연다. 결과는 `HostEvent::InputAccess`로 온다.
     pub fn request_input_access(&mut self, open_settings: bool, cx: &mut Context<Self>) {

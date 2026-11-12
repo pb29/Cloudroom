@@ -30,6 +30,8 @@ pub struct Screen {
     pub update_popup: Option<startup::UpdatePopupView>,
     /// 개발 빌드의 해시. 정식 빌드에서는 비어 있다.
     pub build_hash: String,
+    /// 개발 빌드를 만든 시각(초). 모르면 None.
+    pub built_at: Option<u64>,
 }
 
 impl Host {
@@ -48,6 +50,7 @@ impl Host {
             returning,
             update_popup: self.startup.update_popup(),
             build_hash: self.startup.build_hash().to_owned(),
+            built_at: self.backend.built_at(),
         }
     }
 

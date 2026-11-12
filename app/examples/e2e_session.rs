@@ -48,7 +48,7 @@ fn main() {
             };
             // 떠 있는 확인 창의 버튼을 누른 것처럼 한다. 창이 없으면 false.
             let press = |cx: &mut AsyncApp, id: &'static str| {
-                cx.update(|cx| match root.read(cx).session_dialog().cloned() {
+                cx.update(|cx| match root.read(cx).session_dialog(cx) {
                     Some(modal) => {
                         modal.update(cx, |_, cx| cx.emit(ModalEvent::Chosen(id.into())));
                         true
@@ -56,7 +56,7 @@ fn main() {
                     None => false,
                 })
             };
-            let dialog = |cx: &mut AsyncApp| cx.update(|cx| root.read(cx).session_dialog().is_some());
+            let dialog = |cx: &mut AsyncApp| cx.update(|cx| root.read(cx).session_dialog(cx).is_some());
             let saved = || cloudroom_core::load_settings();
             let view = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).view());
 

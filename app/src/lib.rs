@@ -7,6 +7,7 @@ pub mod emoji;
 pub mod emoji_picker;
 pub mod home;
 pub mod host;
+pub mod layers;
 pub mod notices;
 pub mod overlay;
 pub mod prompt;

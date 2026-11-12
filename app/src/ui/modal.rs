@@ -168,6 +168,11 @@ impl Modal {
         Self { spec, buttons, focus, fade, pop, space_w }
     }
 
+    /// 키보드를 받는 곳. 위에 떴던 창이 닫힌 뒤 키보드를 돌려받을 때 쓴다.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// 테마를 바꾼다.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.spec.theme = theme;

@@ -1,6 +1,6 @@
-//! 화면 왼쪽 위에 뜨는 두 가지: 업데이트 팝업과 개발 빌드 표시.
-//! main.js updatePopupMarkup(L2924)과 mountDevBadge(L1561), style.css L49-50, L237-239를 옮겼다.
-//! 둘 다 #stage 밖의 fixed라서 길이는 고정 px이다.
+//! 화면 모서리에 뜨는 것들: 왼쪽 위의 업데이트 팝업과 개발 빌드 표시, 연결 끊김 창 위에 남는 설정 물방울.
+//! main.js updatePopupMarkup(L2924)과 mountDevBadge(L1561), style.css L49-50, L237-239, L242를 옮겼다.
+//! 모두 #stage 밖의 fixed라서 길이는 고정 px이다.
 use crate::home::FONT;
 use crate::session::profile::local_time;
 use crate::theme::{box_shadow, Theme};
@@ -10,6 +10,8 @@ use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use cloudroom_logic::format::build_tip_text;
 use cloudroom_logic::startup::UpdatePopupView;
 use gpui_kit::*;
+use crate::ui::icon;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -210,6 +212,46 @@ impl Render for DevBadge {
             }))
             .child(self.label.clone())
             .children(bubble)
+    }
+}
+
+/// 연결 끊김 창 위의 물방울이 알리는 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropletEvent {
+    /// 눌렀다. 설정을 연다.
+    OpenSettings,
+}
+
+/// 연결 끊김 창 위에서도 눌리는 설정 물방울 (css L242). 홈과 구름 화면의 물방울과 같은 자리, 같은 크기다.
+pub struct OfflineDroplet {
+    look: Rc<Cell<Theme>>,
+    button: Entity<Button>,
+}
+
+impl EventEmitter<DropletEvent> for OfflineDroplet {}
+
+impl OfflineDroplet {
+    pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
+        let look = Rc::new(Cell::new(theme));
+        let (l, me) = (look.clone(), cx.weak_entity());
+        let button = cx.new(|_| {
+            Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| icon::droplet(f.u, l.get().droplet, None).into_any_element())).on_click(move |_, cx| {
+                let _ = me.update(cx, |_, cx| cx.emit(DropletEvent::OpenSettings));
+            })
+        });
+        Self { look, button }
+    }
+
+    /// 테마를 바꾼다.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.look.set(theme);
+        self.button.update(cx, |_, cx| cx.notify());
+    }
+}
+
+impl Render for OfflineDroplet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().absolute().right(px(18.0)).top(px(16.0)).child(self.button.clone())
     }
 }
 

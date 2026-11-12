@@ -375,9 +375,14 @@ impl SettingsPanel {
         Self { look, contents, tabs, close, scroll, picker: None, emoji, focus, version_tip: TipState::hover(), version_hovered: false, build, build_tip: TipState::hover(), build_tip_text: SharedString::default(), build_hovered: false }
     }
 
-    /// 키보드 포커스를 다시 가져온다. 위에 떴던 확인 창이 닫힌 뒤에 Esc가 다시 듣게 한다.
+    /// 키보드 포커스를 다시 가져온다. 갤러리가 위에 띄운 창을 닫은 뒤에 쓴다.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
+    }
+
+    /// 키보드를 받는 곳. 위에 떴던 확인 창이 닫힌 뒤에 Esc가 다시 듣게 할 때 쓴다.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     /// 지금 탭.

@@ -27,6 +27,8 @@ pub trait Backend {
     fn app_version(&self) -> String;
     /// 빌드의 커밋 해시. 정식 빌드가 아니면 None.
     fn build_hash(&self) -> Option<String>;
+    /// 빌드한 시각(초, 1970년부터). 정식 빌드가 아니거나 모르면 None.
+    fn built_at(&self) -> Option<u64>;
     fn is_dev_build(&self) -> bool;
 
     // ----- 설정 파일과 로그 -----
@@ -73,6 +75,8 @@ pub trait Backend {
     fn open_url(&self, url: &str) -> Result<(), String>;
     fn set_window_shown(&self, shown: bool);
     /// macOS 입력 모니터링 권한을 요청한다. 답은 권한이 있는지.
+    /// macOS 입력 모니터링 권한이 지금 있는지. 다른 운영체제에서는 늘 참이다.
+    fn input_access(&self) -> bool;
     fn request_input_access(&self, open_settings: bool) -> Reply<bool>;
     /// 채팅 알림에 붙일 이모지 그림을 만들어 둔다. 오래 걸리므로 화면 스레드 밖에서 한다.
     fn ensure_chat_icons(&self);
@@ -125,6 +129,10 @@ impl Backend for CoreBackend {
 
     fn build_hash(&self) -> Option<String> {
         core::app_build().map(|build| build.hash)
+    }
+
+    fn built_at(&self) -> Option<u64> {
+        core::app_build().and_then(|build| build.built_at)
     }
 
     fn is_dev_build(&self) -> bool {
@@ -243,6 +251,10 @@ impl Backend for CoreBackend {
 
     fn set_window_shown(&self, shown: bool) {
         core::set_window_shown(&self.core, shown);
+    }
+
+    fn input_access(&self) -> bool {
+        core::input_access()
     }
 
     fn request_input_access(&self, open_settings: bool) -> Reply<bool> {

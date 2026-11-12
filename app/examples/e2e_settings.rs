@@ -23,13 +23,13 @@ fn main() {
             // 소리 탭이 낸 것처럼 이벤트를 보낸다. 패널과 뿌리 화면, 호스트를 차례로 지난다.
             let emit = |cx: &mut AsyncApp, event: TabEvent| {
                 let _ = cx.update(|cx| {
-                    let panel = root.read(cx).settings().cloned().expect("설정 화면이 닫혔다");
+                    let panel = root.read(cx).settings(cx).expect("설정 화면이 닫혔다");
                     let sound = panel.read(cx).contents().sound.clone();
                     sound.update(cx, |_, cx| cx.emit(event));
                 });
             };
             let set_tab = |cx: &mut AsyncApp, tab: SettingsTab| {
-                let _ = cx.update(|cx| root.read(cx).settings().cloned().expect("panel").update(cx, |p, cx| p.set_tab(tab, cx)));
+                let _ = cx.update(|cx| root.read(cx).settings(cx).expect("panel").update(cx, |p, cx| p.set_tab(tab, cx)));
             };
             let saved = || cloudroom_core::load_settings();
             let live = |cx: &mut AsyncApp| cx.update(|cx| host.read(cx).settings().clone());
@@ -42,7 +42,7 @@ fn main() {
             check("빈 코드 알림이 참가 버튼 위에 붙음", noticed);
             shot(cx, "0_join_notice");
             let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| root.update(cx, |r, cx| r.open_settings(window, cx))));
-            check("설정 화면이 열림", until(cx, 3000, |cx| cx.update(|cx| root.read(cx).settings().is_some())).await);
+            check("설정 화면이 열림", until(cx, 3000, |cx| cx.update(|cx| root.read(cx).settings(cx).is_some())).await);
             // 열리는 애니메이션이 끝난 뒤에 찍는다.
             wait(cx, 400).await;
             shot(cx, "1_open");
@@ -93,11 +93,11 @@ fn main() {
             let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| root.update(cx, |r, cx| r.open_input_access_dialog(window, cx))));
             wait(cx, 500).await;
             shot(cx, "8_input_access");
-            let dialog = cx.update(|cx| root.read(cx).input_access_dialog().cloned());
+            let dialog = cx.update(|cx| root.read(cx).input_access_dialog(cx));
             if let Some(dialog) = dialog {
                 let _ = cx.update(|cx| dialog.update(cx, |_, cx| cx.emit(cloudroom_app::ui::modal::ModalEvent::Chosen("later".into()))));
             }
-            check("나중에를 누르면 안내 창이 닫힘", until(cx, 3000, |cx| cx.update(|cx| root.read(cx).input_access_dialog().is_none())).await);
+            check("나중에를 누르면 안내 창이 닫힘", until(cx, 3000, |cx| cx.update(|cx| root.read(cx).input_access_dialog(cx).is_none())).await);
             common::finish(cx);
         })
         .detach();
