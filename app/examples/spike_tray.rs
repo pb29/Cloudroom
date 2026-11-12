@@ -68,6 +68,8 @@ fn close_button(w: usize) {
     unsafe { let _: () = msg_send![w as *mut AnyObject, performClose: std::ptr::null_mut::<AnyObject>()]; }
 }
 #[cfg(not(target_os = "macos"))]
+fn native_window(_: &Window) -> Option<*mut std::ffi::c_void> { None }
+#[cfg(not(target_os = "macos"))]
 fn close_button(_: usize) {}
 #[cfg(not(target_os = "macos"))]
 fn set_shown(_: &Window, _: bool) {}

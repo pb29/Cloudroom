@@ -26,4 +26,6 @@ winresource = "0.1"
 [dev-dependencies]
 gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 gpui-pre-platform = { version = "=0.3.11", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"
