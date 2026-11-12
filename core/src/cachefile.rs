@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 
 const CHAT_LOG_MAX: usize = 1000;
-// 구름을 나간 뒤 채팅 기록을 남겨 두는 시간.
-const CHAT_TTL_MS: u64 = 18 * 60 * 60 * 1000;
+// 구름을 나간 뒤 채팅 기록을 남겨 두는 시간. 앱이 켜질 때, 구름에 들어올 때, 구름에서 나갈 때 이 시간이 지난 기록을 지운다.
+const CHAT_TTL_MS: u64 = 36 * 60 * 60 * 1000;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Room {
@@ -293,8 +293,9 @@ pub(crate) fn mark_left(room: &str) {
     with(|store| {
         if let Some(room) = store.rooms.get_mut(&key) {
             room.left_at = Some(now_ms());
-            save_logged(store);
         }
+        prune(store, now_ms());
+        save_logged(store);
     });
 }
 
