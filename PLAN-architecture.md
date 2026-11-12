@@ -8,7 +8,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 - Vocabulary: **module** (interface + implementation), **interface** (everything a caller must know), **deep** / **shallow**, **seam** (where behaviour can be swapped without editing there), **adapter** (a concrete thing at a seam), **leverage**, **locality**. One adapter is a hypothetical seam; two make it real.
 - Work split, as in `PLAN.md`: design, integration and review stay with the lead session; small independent packages (one example, one module, one test port) go to Sonnet subagents.
-- Rules that still apply: comments and commit messages in Korean, one short line per comment; never start the real binary from an unattended session; verify with `tools/e2e.sh` (macOS) or `tools/e2e.ps1` (Windows) and `cargo test -p cloudroom-app --lib`.
+- Rules that still apply: comments and commit messages in Korean, one short line per comment; never start the real binary from an unattended session; verify with `tools/e2e.sh` (macOS) or `tools/e2e.ps1` (Windows), `cargo test -p cloudroom-app --lib` and `cargo test -p cloudroom-app --test host`.
 - On Windows build examples with `-j 2` to `-j 4` (O-44: linking many debug binaries at once runs out of memory).
 - When a candidate is taken up, settle its interface first (two or three alternatives, pick one), record the decision under the candidate here, then implement.
 - Order: 1 → 2 → 4 (independent of 2, can run alongside) → 5 → 3. Take 6 and 7 when something changes in their area. Smaller findings can be picked up at any time.
@@ -40,15 +40,42 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 **Later, not part of this step.** `e2e.sh` and `e2e.ps1` are still two copies of the same flow (server lifecycle, resume check). A single runner (a small Rust tool next to `tools/package`) would remove that; decide after candidate 2, when fewer checks need a real server.
 
-### 2. A real seam between Host and core — `[ ]`
+### 2. A real seam between Host and core — `[x]` (done on Windows 2026-11-12; macOS run outstanding)
 
 **Why.** The three reducers are tested (313 tests); the module that turns their effects into core calls is not. `Host::new` takes the concrete `AppHandle` from `core::start`, calls 33 distinct core functions directly and reads the clock itself (`now_ms`, `host.rs:130`). Untested today: the pump's re-entrancy (`pump` / `dispatch`), `mirror_room` ordering, the cross-reducer wiring (`was_joined`, `resume_waiters`, `offline_changed`), the roughly 55 effect arms in `run_startup` / `run_account` / `run_session`, the JSON parsing in `on_core_event`, the chat and profile timers.
 
 **Direction.** Host takes its backend and its clock instead of reaching for them. Two adapters make the seam real: the real core, and a recording one that answers calls and replays core events. Host tests then run without a window or a server. Core's process-wide statics (finding 2.4) are why the substitute is an adapter and not a second `core::start`.
 
-**Open questions for the design step.** Where exactly the seam sits (one trait over all 33 calls, or a few grouped by area: connection, audio, settings files, system); how async calls return (today `Host::call` wraps a future and maps the result to a `Msg`); whether timers go through the same seam as the clock; whether `Host` tests can run on GPUI's `TestAppContext` (nothing in the crate uses it yet; note O-19 about the `test` macro clash).
+**Open questions for the design step (answered below).** Where exactly the seam sits (one trait over all 33 calls, or a few grouped by area: connection, audio, settings files, system); how async calls return (today `Host::call` wraps a future and maps the result to a `Msg`); whether timers go through the same seam as the clock; whether `Host` tests can run on GPUI's `TestAppContext` (nothing in the crate uses it yet; note O-19 about the `test` macro clash).
 
-**First tests to write once the seam exists.** Rapid re-entry waits for the previous disconnect (PLAN.md phase 1 says only `e2e_session` covers it); resume at startup; the offline popup path; `edit_settings` fan-out (drag does not save); chat rate limit and the cooldown timer.
+**Decisions (2026-11-12).**
+- **Where the seam sits: one trait, `Backend`, in `app/src/host/backend.rs`; Host holds `Rc<dyn Backend>`.** It speaks `logic` types only. Everything core-shaped moves behind it: `AppHandle`, the `state::<T>()` lookups, the tokio runtime, `JoinError`, and the serde conversions between core and logic types (`UpdateInfo`, `OutputDevice`, `Preferences`, `assets::core_catalog` / `core_sound_state`). `host.rs` stops importing `cloudroom_core` except for `CoreEvent`.
+  - Rejected: one trait per area (connection, audio, files, system). Nothing ever swaps one area alone, so it would be four seams with the same two adapters each and four things to pass in.
+  - Rejected: calls as data (`backend.run(Call)`). The recording adapter becomes trivial, but replies lose their types and every `done` closure has to unpack a reply enum.
+  - The trait is narrower than the 33 core functions where Host always passes the same thing: `play_sound(url, gain)`, `send_text(text)`, `connect(Box<session::ConnectParams>)`, `set_sound_state(&AudioSettings, &RoomState)`. 36 methods, grouped by area in the source.
+- **How async calls return: the method starts the work and returns a future.** `type Reply<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>`. The real adapter spawns on core's runtime before returning (work starts at call time, as today; dropping the reply does not cancel) and flattens the join error and the inner result into one `Result`. `Host::call` awaits the reply and maps it to a `Msg`. The seven hand-written spawn blocks become `call`.
+  - Rejected: callbacks (the real adapter would need a GPUI handle to get back to the main thread). Rejected: results arriving as events with request ids (changes ordering on the real path, and several calls have no request id today).
+- **Timers do not go through the seam; the clock does.** Timers stay on `cx.background_executor().timer`, which `TestAppContext` already fakes (`advance_clock`). Wall time becomes `Backend::now_ms()`, next to `local_utc_offset_seconds()`. The recording adapter derives its time from the test executor (`fixed epoch + executor.now() - start`), so advancing the test clock moves timers and `now_ms` together. A monotonic clock is not used in the app itself, because chat timestamps and the day roll-over need wall time.
+- **Host tests run on `TestAppContext`, as integration tests in `app/tests/`.** A throwaway test (a timer shaped like `start_job` and a pending call shaped like `call`) passed on Windows: nothing fires before `advance_clock` reaches the deadline, and a call resumes on `run_until_parked` after the test answers it. The dev-dependency `gpui-pre` is imported as `gpui`, so `use gpui::TestAppContext` works without the `gpui_kit::*` glob and O-19 does not apply. Tests use Host's public interface only. Answers must be sent from the test thread; a reply finished on a tokio thread would not be picked up by `run_until_parked`.
+- **Construction.** `Host::new(backend, events, catalog, notices, cx)` takes everything it used to fetch. `Host::with_core(handle, events, cx)` builds the real adapter, loads the catalog and notices, and registers the main-thread dispatcher; `main.rs` and the harness call that. Core events keep arriving on the `UnboundedReceiver<CoreEvent>`; a test keeps the sender. `Host::core()` goes; `shell::install` gets the `AppHandle` from its caller.
+- **Recording adapter.** `app/tests/support/recording.rs`: a log of calls as an enum (assertable with `assert_eq!`), plain values for the synchronous queries, and one pending slot per async call that the test answers. Move it next to the example harness if a gallery wants to run without core.
+- **Out of scope.** Root's own clock (`root.rs:28`) and the room decisions made in Root stay as they are until candidate 5. `shell::flash_taskbar` and `cx.quit()` stay in Host; without a window they do nothing in a test.
+
+**Steps.**
+- [x] `Backend` trait (36 methods) and `CoreBackend` in `app/src/host/backend.rs`; `Host::new` / `Host::with_core`; `main.rs` and `app/examples/common/mod.rs` call `with_core`. `host.rs` no longer calls core, except `with_core` registering the main-thread dispatcher. Verified with no behaviour change: 108 lib tests pass, `tools/e2e.ps1` exits 0, all examples build without warnings.
+- [x] Inside Host: the seven spawn blocks use `call` or the new `after` (wait for a reply, then act on Host); one `play` helper and `speaker_gain`. Timer keys stay strings: the reducers' timer ids do not derive `Hash`, and `logic/` was left alone.
+- [x] Recording adapter and test stage in `app/tests/support/mod.rs`: `Recording` (call log as `Call`, a `Slot` per async call that either answers at once or waits for `answer`), `Stage` (`started`, `in_room`, `send`, `settle`, `advance`, `core_event`, `server`, `events`, `toasts`). Connect, disconnect and API calls wait for the test by default; the rest succeed at once.
+- [x] First tests in `app/tests/host.rs`, 14 passing: guest reaches home; startup returns to the saved cloud; the room is mirrored on entry; rapid re-entry waits for the disconnect; mute-others is cleared outside the cloud; unreachable server opens the offline popup and a later reachable check clears it; a slider drag does not save; changed settings reach the backend once; a failed output device is reported; the eleventh quick chat message is blocked until the cooldown ends; an unsent message comes back; a received message is appended; profile timeout is reported once; an unsendable profile request fails at once.
+- [ ] Run on macOS (`tools/e2e.sh` and the two test commands). Nothing in this step was compiled there.
+
+**Where the code differs from the decisions above.**
+- `play_sound` and `ensure_chat_icons` return nothing instead of a `Reply`; Host never looked at their results. `ensure_chat_icons` now runs on core's blocking pool instead of GPUI's background executor; the delay before it stays in Host.
+- `shell.rs` takes the core handle from `cloudroom_core::shim::current()` instead of from its caller, so `shell::attach` keeps its signature. If core was never started it skips `native::restrict`.
+- A failed conversion of the update info in `apply_update` now arrives as a failed reply on the next turn instead of being queued at once.
+
+**Not covered yet.** Notification sounds (the test stage uses an empty sound catalog, so no `PlaySound` is recorded), the update flow, the account flow with a token (API replies), `session-binary` and `global-input` events, `attach_window`.
+
+**First tests planned at the design step (all written).** Rapid re-entry waits for the previous disconnect (PLAN.md phase 1 says only `e2e_session` covers it); resume at startup; the offline popup path; `edit_settings` fan-out (drag does not save); chat rate limit and the cooldown timer.
 
 ### 3. Collapse Root's dialogs into one overlay stack — `[ ]`
 
@@ -100,3 +127,4 @@ The three reducers' shared interface (`handle(now_ms, &mut Settings, Input) -> V
 ## Log
 
 - 2026-11-12. Review done by three Sonnet subagents (host / root, screens, widget kit + shell + harness) with the lead session checking the main counts. Candidate 1 started: harness module, `e2e_settings` reference conversion, both scripts fail on a failed check.
+- 2026-11-12. Candidate 2 design round: one `Backend` trait, replies as futures, clock through the seam and timers on GPUI's executor, Host tests on `TestAppContext` (checked with a throwaway test, since deleted). Implemented the same day: `Backend` / `CoreBackend`, the recording adapter, 14 Host tests; lib tests and `tools/e2e.ps1` pass on Windows.
