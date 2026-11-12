@@ -488,7 +488,7 @@ impl Host {
             r.members = self.mirrored.iter().filter_map(|m| serde_json::to_value(m).ok().and_then(|v| serde_json::from_value(v).ok())).collect();
         }
         // 내 이모지는 서버 값이 아니라 지금 설정과 자리비움 상태를 따른다 (refreshMembers, main.js L1772).
-        r.apply_my_emoji(self.sleeping, Some(&self.settings.emoji));
+        r.apply_my_emoji(self.sleeping, Some(self.settings.emoji()));
         let saved = &self.settings.user_volumes;
         if saved.len() != r.volumes.persistent.len() || saved.iter().any(|(uid, v)| r.volumes.persistent.get(uid) != Some(&f64::from(*v))) {
             r.volumes.persistent = saved.iter().map(|(uid, v)| (uid.clone(), f64::from(*v))).collect();
@@ -814,7 +814,7 @@ impl Host {
         self.mirror_room();
         // 열려 있는 내 프로필의 이모지도 따라 바꾼다 (main.js L1759).
         if let Some(profile) = self.profile.as_mut().filter(|p| p.slot == self.room.my_slot) {
-            profile.emoji = Some(self.settings.emoji.clone());
+            profile.emoji = Some(self.settings.emoji().to_owned());
         }
         if save { self.persist() } else { self.sync_sound_state() }
         cx.notify();

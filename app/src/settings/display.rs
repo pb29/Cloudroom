@@ -114,7 +114,7 @@ impl DisplayTab {
                 div().px(z(18.0)).py(z(14.0)).flex().flex_col()
                     .child(
                         div().h(z(25.0)).flex().items_center().gap(z(7.0)).line_height(z(20.0))
-                            .child(emoji::emoji(&s.emoji, 25.0 * chat_percent(s.chat_scale) / 100.0))
+                            .child(emoji::emoji(s.emoji(), 25.0 * chat_percent(s.chat_scale) / 100.0))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).text_size(z(15.0)).child(s.display_name()))
                             .child(div().flex_none().ml_auto().text_size(z(14.0)).child(format_clock(&clock_now(), s.use_24h))),
                     )

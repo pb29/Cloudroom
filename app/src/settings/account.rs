@@ -56,7 +56,7 @@ impl EventEmitter<TabEvent> for AccountTab {}
 
 impl AccountTab {
     pub fn new(model: Model, cx: &mut Context<Self>) -> Self {
-        let look = Rc::new(RefCell::new(Look { theme: model.theme, emoji: model.settings.emoji.clone() }));
+        let look = Rc::new(RefCell::new(Look { theme: model.theme, emoji: model.settings.emoji().to_owned() }));
         let theme = Rc::new(std::cell::Cell::new(model.theme));
         let me = cx.weak_entity();
         let emit = |event: TabEvent| {
@@ -82,7 +82,7 @@ impl AccountTab {
     /// 새 설정과 테마를 받아 다시 그린다.
     pub fn set_model(&mut self, model: Model, cx: &mut Context<Self>) {
         self.model = model;
-        *self.look.borrow_mut() = Look { theme: self.model.theme, emoji: self.model.settings.emoji.clone() };
+        *self.look.borrow_mut() = Look { theme: self.model.theme, emoji: self.model.settings.emoji().to_owned() };
         self.theme.set(self.model.theme);
         for b in [&self.emoji, &self.change_nickname, &self.change_handle, &self.logout] {
             b.update(cx, |_, cx| cx.notify());

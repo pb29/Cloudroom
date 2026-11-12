@@ -92,7 +92,10 @@ pub fn changelog() -> Vec<ChangelogEntry> {
 
 /// 설정에서 소리에 쓰는 값만 뽑는다. 변환에 실패하면 기본값.
 pub fn audio_settings(settings: &Settings) -> AudioSettings {
-    serde_json::to_value(settings).and_then(serde_json::from_value).unwrap_or_default()
+    let mut audio: AudioSettings = serde_json::to_value(settings).and_then(serde_json::from_value).unwrap_or_default();
+    // 서버에 알리는 내 이모지. 게스트면 게스트용을 쓴다.
+    audio.emoji = settings.emoji().to_owned();
+    audio
 }
 
 /// 코어 소리 엔진에 넘길 카탈로그.

@@ -264,12 +264,12 @@ impl Root {
         if self.is_open(Layer::ProfilePicker, cx) {
             return;
         }
-        let (theme, emoji) = (self.theme, self.host.read(cx).settings().emoji.clone());
+        let (theme, emoji) = (self.theme, self.host.read(cx).settings().emoji().to_owned());
         let picker = self.layers.update(cx, |layers, cx| layers.open(Layer::ProfilePicker, window, cx, |_, cx| cx.new(|cx| EmojiPicker::new(theme, emoji, Unit::Fixed, cx))));
         cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             if let PickerEvent::Chosen(id) = event {
                 let id = id.clone();
-                this.host.update(cx, |host, cx| host.edit_settings(&move |s| s.emoji = id.clone(), true, cx));
+                this.host.update(cx, |host, cx| host.edit_settings(&move |s| s.set_emoji(id.clone()), true, cx));
             }
             this.close(Layer::ProfilePicker, window, cx);
         })

@@ -47,7 +47,7 @@ impl Host {
             guest_confirm: self.account.guest_confirm_view(),
             account_dialog: self.account.dialog_view(),
             offline: self.session.is_offline(),
-            emoji: self.settings.emoji.clone(),
+            emoji: self.settings.emoji().to_owned(),
             returning,
             update_popup: self.startup.update_popup(),
             build_hash: self.startup.build_hash().to_owned(),

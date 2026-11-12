@@ -1284,7 +1284,7 @@ impl Session {
             connection_id: attempt,
             server_url: p.server_url.clone(),
             nickname: p.display_name(),
-            emoji: if self.sleeping { SLEEP_EMOJI.to_string() } else { Some(p.emoji.as_str()).filter(|e| !e.is_empty()).unwrap_or(DEFAULT_EMOJI).to_string() },
+            emoji: if self.sleeping { SLEEP_EMOJI.to_string() } else { Some(p.emoji()).filter(|e| !e.is_empty()).unwrap_or(DEFAULT_EMOJI).to_string() },
             token: p.token.clone(),
             key_sound: p.keyboard_sound.clone(),
             mouse_sound: p.mouse_sound.clone(),

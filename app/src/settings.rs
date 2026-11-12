@@ -289,7 +289,7 @@ impl SettingsPanel {
     /// 설정 화면을 만들고 키보드 포커스를 가져온다.
     pub fn new(model: Model, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = model.theme;
-        let emoji = model.settings.emoji.clone();
+        let emoji = model.settings.emoji().to_owned();
         let build = model.build.clone();
         let look = Rc::new(Cell::new(Look { theme, tab }));
         let bodies: Rc<RefCell<[Option<AnyView>; 5]>> = Rc::default();
@@ -416,7 +416,7 @@ impl SettingsPanel {
         cx.subscribe(&picker, |this, _, event: &PickerEvent, cx| {
             if let PickerEvent::Chosen(id) = event {
                 let id = id.clone();
-                cx.emit(SettingsEvent::Tab(TabEvent::edit(move |s| s.emoji = id.clone())));
+                cx.emit(SettingsEvent::Tab(TabEvent::edit(move |s| s.set_emoji(id.clone()))));
             }
             this.picker = None;
             cx.notify();
@@ -450,10 +450,10 @@ impl SettingsPanel {
                 tab.update(cx, |_, cx| cx.notify());
             }
         }
-        self.emoji = model.settings.emoji.clone();
+        self.emoji = model.settings.emoji().to_owned();
         self.build = model.build.clone();
         if let Some(picker) = &self.picker {
-            picker.update(cx, |p, cx| p.set_look(theme, model.settings.emoji.clone(), cx));
+            picker.update(cx, |p, cx| p.set_look(theme, model.settings.emoji().to_owned(), cx));
         }
         let c = &self.contents;
         c.sound.update(cx, |t, cx| t.set_model(model.clone(), cx));

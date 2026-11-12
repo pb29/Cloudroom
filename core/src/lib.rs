@@ -438,11 +438,45 @@ pub fn write_if_changed(path: &std::path::Path, text: &str) -> Result<(), String
     fs::rename(&temp, path).map_err(|e| e.to_string())
 }
 
+/// 게스트 이모지를 따로 두기 전의 파일은 게스트가 고른 이모지가 emoji에 들어 있다. 게스트면 그것을 게스트용으로 이어받는다.
+/// 계정으로 쓰던 파일은 emoji가 계정용이므로 게스트용은 기본값으로 둔다.
+fn inherit_guest_emoji(file_had_guest_emoji: bool, prefs: &mut Preferences) {
+    if !file_had_guest_emoji && prefs.is_guest {
+        prefs.emoji_guest = prefs.emoji.clone();
+    }
+}
+
+#[cfg(test)]
+mod guest_emoji_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_guest_file_keeps_its_emoji_as_the_guest_emoji() {
+        let mut prefs = Preferences { is_guest: true, emoji: "1f9a6".into(), ..Preferences::default() };
+        inherit_guest_emoji(false, &mut prefs);
+        assert_eq!((prefs.emoji.as_str(), prefs.emoji_guest.as_str()), ("1f9a6", "1f9a6"));
+    }
+
+    #[test]
+    fn an_account_file_or_an_already_split_file_is_left_alone() {
+        let mut account = Preferences { is_guest: false, emoji: "1f9a6".into(), ..Preferences::default() };
+        inherit_guest_emoji(false, &mut account);
+        assert_eq!(account.emoji_guest, "1f4a7");
+        let mut split = Preferences { is_guest: true, emoji: "1f9a6".into(), emoji_guest: "1f43b".into(), ..Preferences::default() };
+        inherit_guest_emoji(true, &mut split);
+        assert_eq!(split.emoji_guest, "1f43b");
+    }
+}
+
 pub fn load_settings() -> Preferences {
     let read = |path: Result<PathBuf, String>| path.ok().and_then(|path| fs::read_to_string(path).ok()).and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
     let Some(settings) = read(settings_path()) else { return Preferences::default() };
+    // 게스트 이모지를 따로 두기 전의 파일은 게스트가 고른 이모지가 emoji에 들어 있다. 게스트용으로 이어받는다.
+    let had_guest_emoji = settings.get("emojiGuest").is_some();
     // 형식이 틀린 키만 기본값으로 두고 나머지는 살린다.
-    Preferences::from_json(merge_session(settings, Some(cachefile::session_values()))).0
+    let mut prefs = Preferences::from_json(merge_session(settings, Some(cachefile::session_values()))).0;
+    inherit_guest_emoji(had_guest_emoji, &mut prefs);
+    prefs
 }
 
 pub fn save_settings(settings: Preferences) -> Result<(), String> {

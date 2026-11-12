@@ -36,8 +36,10 @@ pub struct Settings {
     pub nickname: String,
     /// 사용자명(@handle).
     pub handle: Option<String>,
-    /// 내 이모지 코드.
+    /// 계정으로 쓸 때의 내 이모지 코드.
     pub emoji: String,
+    /// 게스트로 쓸 때의 내 이모지 코드. 계정과 따로 둔다.
+    pub emoji_guest: String,
     /// 지금 테마.
     pub theme: String,
     /// 시스템 테마를 따를지 여부.
@@ -152,6 +154,7 @@ impl Default for Settings {
             nickname: String::new(),
             handle: None,
             emoji: "1f4a7".to_string(),
+            emoji_guest: "1f4a7".to_string(),
             theme: "cloudroom".to_string(),
             system_theme: false,
             light_theme: "cloudroom".to_string(),
@@ -230,6 +233,16 @@ impl Settings {
         self.left_at = None;
         self.room_ticket = None;
         true
+    }
+
+    /// 지금 쓰는 내 이모지. 게스트면 게스트용, 계정이면 계정용이다.
+    pub fn emoji(&self) -> &str {
+        if self.is_guest { &self.emoji_guest } else { &self.emoji }
+    }
+
+    /// 지금 쓰는 쪽(게스트 또는 계정)의 이모지를 바꾼다.
+    pub fn set_emoji(&mut self, id: String) {
+        if self.is_guest { self.emoji_guest = id } else { self.emoji = id }
     }
 
     /// 채팅 기록을 나눠 보관할 때 쓰는 주인. 계정이면 계정 이름, 계정 없이 쓰는 게스트는 하나로 묶는다.
@@ -331,6 +344,19 @@ fn lenient_seats<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SeatR
 #[cfg(test)]
 mod tests {
     #[test]
+    fn guests_and_accounts_keep_their_own_emoji() {
+        use super::Settings;
+        let mut s = Settings { emoji: "1f9a6".into(), is_guest: true, ..Settings::default() };
+        assert_eq!(s.emoji(), "1f4a7", "게스트는 계정 이모지를 물려받지 않는다");
+        s.set_emoji("1f98a".into());
+        assert_eq!((s.emoji(), s.emoji.as_str()), ("1f98a", "1f9a6"));
+        s.is_guest = false;
+        assert_eq!(s.emoji(), "1f9a6");
+        s.set_emoji("1f43b".into());
+        assert_eq!((s.emoji.as_str(), s.emoji_guest.as_str()), ("1f43b", "1f98a"));
+    }
+
+    #[test]
     fn chat_owner_separates_accounts_and_groups_guests() {
         use super::Settings;
         let mut s = Settings::default();
@@ -379,7 +405,7 @@ mod tests {
         let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         let mut expected = vec![
-            "serverUrl", "username", "token", "isGuest", "nickname", "handle", "emoji", "theme", "systemTheme", "lightTheme", "darkTheme",
+            "serverUrl", "username", "token", "isGuest", "nickname", "handle", "emoji", "emojiGuest", "theme", "systemTheme", "lightTheme", "darkTheme",
             "volume", "speakerDevice", "speakerDeviceName", "keyboardVolume", "mouseVolume", "tabletVolume", "keyboardSound", "mouseSound",
             "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
