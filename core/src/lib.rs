@@ -168,14 +168,26 @@ mod seat_return_preferences_tests {
     }
 }
 
+/// 점검용으로 앱 폴더를 바꿔 주는 환경 변수. Windows의 폴더 조회는 HOME을 보지 않으므로 따로 둔다.
+pub const DATA_DIR_ENV: &str = "CLOUDROOM_HOME";
+
+fn data_dir_override() -> Option<PathBuf> {
+    std::env::var_os(DATA_DIR_ENV).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// 설정, 로그, 캐시가 놓이는 앱 폴더.
+fn app_data_dir() -> Option<PathBuf> {
+    data_dir_override().or_else(|| directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")))
+}
+
 pub fn settings_path() -> Result<PathBuf, String> {
-    directories::BaseDirs::new()
-        .map(|dirs| dirs.data_local_dir().join("Cloudroom").join("settings.json"))
-        .ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
+    app_data_dir().map(|dir| dir.join("settings.json")).ok_or_else(|| "설정 폴더를 찾지 못했습니다.".to_owned())
 }
 
 pub fn legacy_settings_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    // 폴더를 바꿔 돌릴 때는 실제 사용자의 옛 설정을 끌어오지 않는다.
+    if data_dir_override().is_some() { return paths; }
     if let Some(dirs) = directories::ProjectDirs::from("", "Cloudroom", "Cloudroom") {
         paths.push(dirs.config_dir().join("settings.json"));
     }
@@ -213,9 +225,7 @@ pub fn migrate_settings_location() {
 }
 
 pub fn log_directory() -> Result<PathBuf, String> {
-    directories::BaseDirs::new()
-        .map(|dirs| dirs.data_local_dir().join("Cloudroom").join("logs"))
-        .ok_or_else(|| "로그 폴더를 찾지 못했습니다.".to_owned())
+    app_data_dir().map(|dir| dir.join("logs")).ok_or_else(|| "로그 폴더를 찾지 못했습니다.".to_owned())
 }
 
 pub fn diagnostic_log_path() -> Result<PathBuf, String> {
@@ -865,12 +875,12 @@ pub async fn request_input_access(app: crate::shim::AppHandle, open_settings: bo
 // 그래서 WebView가 잠들어 있어도 알림에 보낸 사람의 아바타를 붙일 수 있다.
 // 다시 만들 수 있는 파일(알림 아이콘)은 앱 폴더 바로 아래가 아니라 cache 폴더에 둔다. 지워도 앱이 다시 만든다.
 pub fn cache_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom").join("cache"))
+    app_data_dir().map(|dir| dir.join("cache"))
 }
 
 // 예전 버전이 앱 폴더 바로 아래에 만들던 알림 아이콘을 지우고, 채팅 임시 파일은 cache로 옮긴다.
 pub fn remove_legacy_cache_files() {
-    let Some(dir) = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")) else { return };
+    let Some(dir) = app_data_dir() else { return };
     // 알림 아이콘은 다시 만들지 않도록 새 위치(cache\emoji_profile)로 옮긴다. 새 위치에 이미 있으면 예전 것을 지운다.
     if let Some(target) = chat_icon_dir() {
         for old in [dir.join("chat-icons"), dir.join("cache").join("chat-icons")] {
