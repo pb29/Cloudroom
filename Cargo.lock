@@ -1440,6 +1440,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloudroom-clean"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "cloudroom-core"
 version = "0.1.10"
 dependencies = [

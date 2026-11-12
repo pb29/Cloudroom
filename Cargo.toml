@@ -1,5 +1,5 @@
 [workspace]
-members = ["client/src-tauri", "server", "app", "core", "logic", "tools/package"]
+members = ["client/src-tauri", "server", "app", "core", "logic", "tools/package", "tools/clean"]
 resolver = "3"
 
 # GPUI 클라이언트 배포용. 옛 클라이언트의 release 빌드는 건드리지 않게 따로 둔다 (tools/package가 쓴다).

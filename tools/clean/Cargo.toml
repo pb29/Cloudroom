@@ -1,0 +1,8 @@
+[package]
+name = "cloudroom-clean"
+version = "0.1.0"
+edition = "2024"
+description = "빌드 폴더(target)에서 확실히 더 쓰이지 않는 파일만 지운다."
+
+[dependencies]
+serde_json = "1"
