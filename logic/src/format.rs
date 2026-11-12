@@ -56,6 +56,29 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// 1970-01-01부터 센 날수를 (연, 월, 일)로 바꾼다. Howard Hinnant의 civil_from_days.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    ((yoe + era * 400 + i64::from(month <= 2)) as i32, month as u32, day as u32)
+}
+
+/// 유닉스 시각(초)에 시간대 차이(초)를 더한 로컬 날짜의 번호 (1970-01-01부터 센 날수).
+pub fn local_day(seconds: i64, offset_seconds: i64) -> i64 {
+    (seconds + offset_seconds).div_euclid(86_400)
+}
+
+/// 유닉스 시각(초)에 시간대 차이(초)를 더한 로컬 날짜와 시각.
+pub fn local_time(seconds: i64, offset_seconds: i64) -> LocalDateTime {
+    let (year, month, day) = civil_from_days(local_day(seconds, offset_seconds));
+    let of_day = (seconds + offset_seconds).rem_euclid(86_400);
+    LocalDateTime { year, month, day, hour: (of_day / 3600) as u32, minute: (of_day % 3600 / 60) as u32 }
+}
+
 /// `now`가 `msg`보다 며칠 뒤인지 (달력 날짜 기준). JS의 `Math.round(자정 차이 / 86400000)`와 같고, 일광절약 전환일에도 같다.
 pub fn day_diff(now: &LocalDateTime, msg: &LocalDateTime) -> i64 {
     days_from_civil(now.year, now.month, now.day) - days_from_civil(msg.year, msg.month, msg.day)
@@ -210,6 +233,27 @@ mod tests {
 
     fn dt(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> LocalDateTime {
         LocalDateTime { year, month, day, hour, minute }
+    }
+
+    #[test]
+    fn days_become_calendar_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        // 윤년의 2월 29일과 그다음 날.
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(19_783), (2024, 3, 1));
+    }
+
+    #[test]
+    fn offset_can_move_the_date() {
+        // 2026-03-01 16:30 UTC는 한국 시각으로 다음 날 01:30이다.
+        let utc = 20_513 * 86_400 + 16 * 3600 + 30 * 60;
+        let t = local_time(utc, 0);
+        assert_eq!((t.year, t.month, t.day, t.hour, t.minute), (2026, 3, 1, 16, 30));
+        let t = local_time(utc, 9 * 3600);
+        assert_eq!((t.year, t.month, t.day, t.hour, t.minute), (2026, 3, 2, 1, 30));
+        assert_eq!((local_day(utc, 0), local_day(utc, 9 * 3600)), (20_513, 20_514));
     }
 
     #[test]

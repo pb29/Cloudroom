@@ -1,6 +1,7 @@
 //! 버튼 갤러리: 호버 스케일 버튼 세 가지.
 use cloudroom_app::home::FONT;
-use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
+use cloudroom_app::ui::style::Unit;
 use gpui_kit::*;
 use std::rc::Rc;
 use std::time::Duration;

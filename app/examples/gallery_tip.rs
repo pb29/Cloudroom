@@ -2,7 +2,8 @@
 //! 그냥 실행하면 호버로 뜨고, 코드 입력 상자를 누르면 알림(5초), 스위치를 누르면 흔들린다.
 use cloudroom_app::home::FONT;
 use cloudroom_app::theme::{Theme, ThemeId};
-use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
+use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::tip::{tip, Align, Side, TipState, TipStyle, NOTICE_HOLD_MS};
 use gpui_kit::*;
 use std::path::PathBuf;

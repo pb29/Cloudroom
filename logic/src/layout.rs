@@ -168,6 +168,16 @@ pub const CHAT_SCALE_MIN: f32 = 80.0;
 /// 채팅 메시지 크기 설정의 최대(%). main.js L31.
 pub const CHAT_SCALE_MAX: f32 = 150.0;
 
+/// 저장된 채팅 글자 배율(%)을 고를 수 있는 범위 안으로. 0은 정하지 않은 것이라 100이다 (chatScalePercent, main.js L344).
+pub fn chat_percent(saved: u32) -> f32 {
+    if saved == 0 { 100.0 } else { (saved as f32).clamp(CHAT_SCALE_MIN, CHAT_SCALE_MAX) }
+}
+
+/// 채팅 글자 배율을 곱할 값으로.
+pub fn chat_zoom(saved: u32) -> f32 {
+    chat_percent(saved) / 100.0
+}
+
 /// layoutSession이 `#app`에 쓰는 CSS 변수들. 이름 뒤 괄호는 CSS 변수와 단위.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SessionLayout {
@@ -490,6 +500,18 @@ mod tests {
         near(r.y, y);
         near(r.w, w);
         near(r.h, h);
+    }
+
+    #[test]
+    fn chat_scale_stays_in_range() {
+        assert_eq!(chat_percent(0), 100.0);
+        assert_eq!(chat_percent(50), 80.0);
+        assert_eq!(chat_percent(130), 130.0);
+        assert_eq!(chat_percent(999), 150.0);
+        assert_eq!(chat_zoom(0), 1.0);
+        assert_eq!(chat_zoom(50), 0.8);
+        assert_eq!(chat_zoom(130), 1.3);
+        assert_eq!(chat_zoom(999), 1.5);
     }
 
     #[test]

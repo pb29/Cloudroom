@@ -2,7 +2,8 @@
 //! 화면은 `PromptView`와 테마의 함수이고, 사용자의 동작만 `PromptEvent`로 알린다.
 use crate::home::{Stage, FONT};
 use crate::theme::{self, Theme, ThemeId};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
+use crate::ui::style::Unit;
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
 use crate::ui::icon::{icon, Icon};
 use crate::sky;

@@ -1,7 +1,7 @@
 //! 슬라이더 갤러리: 값과 호버 상태별 모습을 --surface 카드 위에 그린다.
 //! 실행: cargo run -p cloudroom-app --example gallery_slider [저장폴더]
 use cloudroom_app::theme::{Theme, ThemeId};
-use cloudroom_app::ui::button::Unit;
+use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::slider::{Slider, SliderEvent};
 use gpui_kit::*;
 use std::path::PathBuf;

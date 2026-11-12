@@ -5,8 +5,8 @@
 //! 그래서 바탕이 단색인 곳에서만 원본과 같다.
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::Unit;
-use crate::ui::style::lerp_rgba;
+use crate::ui::drag::follow_pointer;
+use crate::ui::style::{lerp_rgba, Unit};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -383,21 +383,18 @@ impl Render for ScrollArea {
                 }
                 // 끄는 동안에는 포인터가 스크롤바를 벗어나도 창 단위로 따라간다.
                 if dragging {
-                    let e = entity.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, _, _, cx| e.update(cx, |this, cx| this.on_drag_move(ev.position, k, cx)));
-                    let e = entity.clone();
-                    window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
-                        if ev.button != MouseButton::Left {
-                            return;
-                        }
-                        e.update(cx, |this, cx| {
+                    follow_pointer(
+                        window,
+                        &entity,
+                        move |this, pos, _, cx| this.on_drag_move(pos, k, cx),
+                        |this, cx| {
                             if this.drag.take().is_some() {
                                 this.set_hot();
                                 this.arm_hide(cx);
                                 cx.notify();
                             }
-                        });
-                    });
+                        },
+                    );
                 }
             },
         )

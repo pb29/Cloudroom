@@ -5,8 +5,8 @@
 use crate::home::FONT;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
-use crate::ui::style::{hover_progress, lerp_rgba};
+use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
+use crate::ui::style::{hover_progress, lerp_rgba, measure_without_window, Unit};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -137,15 +137,8 @@ struct Item {
 
 /// 동작 버튼을 만든다. 너비 = 글자 너비 + 좌우 여백 (css L91 padding 6px 13px).
 fn make_button(cx: &mut App, theme: Theme, label: &str, f: ActionFn) -> Entity<Button> {
-    let run = TextRun {
-        len: label.len(),
-        font: Font { family: FONT.into(), weight: FontWeight::BOLD, ..Font::default() },
-        color: black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let tw = f32::from(WindowTextSystem::new(cx.text_system().clone()).shape_line(label.to_owned().into(), px(FONT_SIZE), &[run], None).width);
+    // 토스트는 창 없이도 띄우므로 창 없이 잰다.
+    let tw = measure_without_window(cx, label, FONT_SIZE, FontWeight::BOLD);
     let bs = ButtonSpec::centered(tw + ACTION_PAD.1 * 2.0, LINE + ACTION_PAD.0 * 2.0, 1.03, 140, Unit::Fixed);
     let fired = Rc::new(Cell::new(false));
     cx.new(|_| {

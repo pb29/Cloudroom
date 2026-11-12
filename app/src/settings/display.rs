@@ -3,11 +3,11 @@ use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT};
 use super::{Choices, Model, TabEvent};
 use crate::emoji;
 use crate::theme::ThemeId;
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
 use crate::ui::slider::{Slider, SliderEvent};
-use cloudroom_logic::format::{format_clock, LocalDateTime};
-use cloudroom_logic::layout::{CHAT_SCALE_MAX, CHAT_SCALE_MIN};
+use cloudroom_logic::format::{format_clock, local_time, LocalDateTime};
+use cloudroom_logic::layout::{chat_percent, chat_zoom, CHAT_SCALE_MAX, CHAT_SCALE_MIN};
 use cloudroom_logic::settings::Settings;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -16,11 +16,6 @@ use std::rc::Rc;
 /// 채팅 예시 상자의 크기. 무대 배율과 상관없이 실제 채팅과 같은 px로 그린다 (css L341-343).
 const SAMPLE_W: f32 = 420.0;
 const SAMPLE_H: f32 = 116.0;
-
-/// 채팅 글자 배율(%)을 고를 수 있는 범위 안으로 (chatScalePercent, main.js L344).
-pub fn chat_percent(saved: u32) -> f32 {
-    if saved == 0 { 100.0 } else { (saved as f32).clamp(CHAT_SCALE_MIN, CHAT_SCALE_MAX) }
-}
 
 /// 라이트 테마로 고를 수 있는 값 (LIGHT_THEMES, main.js L316). 그 밖의 값은 구름으로 본다.
 pub fn light_choice(saved: &str) -> ThemeId {
@@ -31,11 +26,10 @@ fn choices(ids: &[ThemeId]) -> Choices {
     ids.iter().map(|id| (id.setting().into(), id.name().into())).collect()
 }
 
-/// 지금 시각의 시와 분. 채팅 예시의 시계에 쓴다.
+/// 지금의 로컬 시각. 채팅 예시의 시계에 쓴다.
 fn clock_now() -> LocalDateTime {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let day = (secs + cloudroom_core::local_utc_offset_seconds()).rem_euclid(86400);
-    LocalDateTime { year: 1970, month: 1, day: 1, hour: (day / 3600) as u32, minute: (day % 3600 / 60) as u32 }
+    local_time(secs, cloudroom_core::local_utc_offset_seconds())
 }
 
 /// 디스플레이 탭.
@@ -113,7 +107,7 @@ impl DisplayTab {
     fn chat_sample(&self, ui: &Ui) -> Div {
         let (s, t) = (&self.model.settings, ui.t);
         // z는 채팅 글자 배율이다. 상자는 무대 배율을 따르지 않는다.
-        let z = chat_percent(s.chat_scale) / 100.0;
+        let z = chat_zoom(s.chat_scale);
         let z = |v: f32| px(v * z);
         div().flex_none().w(px(SAMPLE_W)).h(px(SAMPLE_H)).overflow_hidden().rounded(ui.u(14.0)).bg(Rgba { a: 0.1, ..t.hl })
             .child(
@@ -148,16 +142,8 @@ impl Render for DisplayTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_percent, light_choice};
+    use super::light_choice;
     use crate::theme::ThemeId;
-
-    #[core::prelude::v1::test]
-    fn chat_percent_stays_in_range() {
-        assert_eq!(chat_percent(0), 100.0);
-        assert_eq!(chat_percent(50), 80.0);
-        assert_eq!(chat_percent(130), 130.0);
-        assert_eq!(chat_percent(999), 150.0);
-    }
 
     #[core::prelude::v1::test]
     fn light_theme_falls_back_to_cloudroom() {

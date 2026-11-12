@@ -3,12 +3,13 @@
 //! 실행: cargo run -p cloudroom-app --example gallery_session [저장폴더]  (폴더를 주면 장면별, 테마별 PNG를 찍고 끝낸다)
 use cloudroom_app::emoji_picker::{EmojiPicker, PickerEvent};
 use cloudroom_app::session::chat::{self, ChatEvent};
-use cloudroom_app::session::profile::{local_time, ProfileDialog, ProfileEvent};
+use cloudroom_app::session::profile::{ProfileDialog, ProfileEvent};
 use cloudroom_app::session::{Model, SessionEvent, SessionScreen};
 use cloudroom_app::theme::{Theme, ThemeId};
-use cloudroom_app::ui::button::Unit;
+use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use cloudroom_logic::chat::{ChatState, IncomingChat, ReceiveCtx};
+use cloudroom_logic::format::local_time;
 use cloudroom_logic::room::{self, Member, ProfileData, RoomState, SwitchKind};
 use gpui_kit::*;
 use serde_json::json;

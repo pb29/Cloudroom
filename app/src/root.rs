@@ -12,7 +12,7 @@ use crate::session::profile::{ProfileDialog, ProfileEvent};
 use crate::session::{SessionEvent, SessionScreen};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
 use crate::theme::{Theme, ThemeId};
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
 use crate::ui::modal::Modal;
 use crate::ui::toast::{Toast, ToastSpec};
 use cloudroom_logic::{account, session};

@@ -2,10 +2,11 @@
 //! 시각은 호스트가 백엔드의 시계로 읽는다. 화면은 시계를 따로 두지 않는다.
 use std::rc::Rc;
 
-use cloudroom_logic::{account, room, seat_returns, startup};
+use cloudroom_logic::format::{local_day, local_time};
+use cloudroom_logic::{account, layout, room, seat_returns, startup};
 
 use super::Host;
-use crate::{session as session_view, session::chat as chat_view, session::profile::local_time, settings as settings_view, theme::Theme};
+use crate::{session as session_view, session::chat as chat_view, settings as settings_view, theme::Theme};
 
 /// 뿌리 화면이 호스트가 바뀔 때마다 보는 값.
 #[derive(Debug, Clone)]
@@ -66,7 +67,7 @@ impl Host {
     pub fn chat_model(&mut self) -> chat_view::Model {
         let now_ms = self.now_ms();
         let offset = self.backend.utc_offset_seconds();
-        let key = (self.chat_rev, self.settings.use_24h, (now_ms.div_euclid(1000) + offset).div_euclid(86_400));
+        let key = (self.chat_rev, self.settings.use_24h, local_day(now_ms.div_euclid(1000), offset));
         let lines = match &self.chat_lines {
             Some((k, lines)) if *k == key => lines.clone(),
             _ => {
@@ -79,7 +80,7 @@ impl Host {
         chat_view::Model {
             lines,
             rev: self.chat_rev,
-            zoom: chat_view::zoom(self.settings.chat_scale),
+            zoom: layout::chat_zoom(self.settings.chat_scale),
             has_older: self.chat.shown() < self.chat.log().len(),
             has_unread: self.chat.has_unread(),
             calm_on: self.limiter.calm_on(),

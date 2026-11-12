@@ -1,11 +1,12 @@
 //! 홈 화면(구름 띄우기 / 구름 찾기). style.css의 .greeting, .create-cloud, .find-title, .code-entry, .search-button 좌표를 그대로 옮겼다.
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face};
+use crate::ui::style::Unit;
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
 use crate::ui::icon::{self, icon, Icon};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::{sky, theme::{Theme, ThemeId}};
-use cloudroom_logic::{fields, layout, session::NoticeAnchor};
+use cloudroom_logic::{fields, format, layout, session::NoticeAnchor};
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -26,17 +27,11 @@ impl Stage {
     pub fn s(&self, v: f32) -> Pixels { px(v * self.k) }
 }
 
+/// 지금의 로컬 시각에 맞는 인사말.
 fn greeting() -> &'static str {
-    let hour = chrono_hour();
-    if (5..12).contains(&hour) { "좋은 아침이에요" } else if (12..18).contains(&hour) { "좋은 오후예요" } else if (18..22).contains(&hour) { "좋은 저녁이에요" } else { "좋은 밤이에요" }
-}
-
-fn chrono_hour() -> u32 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    // 로컬 시각이 필요하다. 윈도우 API 없이 쓰기 위해 core의 chrono 대신 간단히 계산하지 않고 환경의 오프셋을 쓴다.
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let offset = cloudroom_core::local_utc_offset_seconds();
-    (((secs + offset).rem_euclid(86400)) / 3600) as u32
+    format::greeting(format::local_time(secs, cloudroom_core::local_utc_offset_seconds()).hour)
 }
 
 /// 홈에서 사용자가 고른 동작. 뿌리 화면이 받아 구름 접속 리듀서에 넣는다.

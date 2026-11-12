@@ -1,6 +1,28 @@
-//! 부품과 화면이 함께 쓰는 꾸밈 도우미: 색 섞기, 호버 진행도, 글자 너비.
+//! 부품과 화면이 함께 쓰는 꾸밈 도우미: 길이 단위, 색 섞기, 호버 진행도, 글자 너비.
 use crate::home::FONT;
 use gpui_kit::*;
+
+/// 디자인 단위를 픽셀로 바꾸는 배율을 고르는 방식.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// 무대 배율 k를 곱한다.
+    Stage,
+    /// 배율 1 (고정 CSS px).
+    Fixed,
+}
+
+impl Unit {
+    /// 지금 창에서 디자인 단위 하나의 픽셀 수.
+    pub fn k(self, window: &Window) -> f32 {
+        match self {
+            Unit::Stage => {
+                let v = window.viewport_size();
+                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
+            }
+            Unit::Fixed => 1.0,
+        }
+    }
+}
 
 /// 두 색을 t(0..1)만큼 섞는다.
 pub fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
@@ -16,11 +38,20 @@ pub fn hover_progress(scale: f32, hover_scale: f32) -> f32 {
 
 /// 한 줄 글자의 너비를 잰다. 크기는 px.
 pub fn measure(window: &Window, text: &str, size: f32, weight: FontWeight) -> f32 {
+    measure_with(window.text_system(), text, size, weight)
+}
+
+/// 창이 없는 곳에서 한 줄 글자의 너비를 잰다. 창이 있으면 `measure`를 쓴다.
+pub fn measure_without_window(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
+    measure_with(&WindowTextSystem::new(cx.text_system().clone()), text, size, weight)
+}
+
+fn measure_with(system: &WindowTextSystem, text: &str, size: f32, weight: FontWeight) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
     let run = TextRun { len: text.len(), font: Font { family: FONT.into(), weight, ..Font::default() }, color: black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().shape_line(text.to_owned().into(), px(size), &[run], None).width)
+    f32::from(system.shape_line(text.to_owned().into(), px(size), &[run], None).width)
 }
 
 #[cfg(test)]

@@ -2,12 +2,11 @@
 //! main.js updatePopupMarkup(L2924)과 mountDevBadge(L1561), style.css L49-50, L237-239, L242를 옮겼다.
 //! 모두 #stage 밖의 fixed라서 길이는 고정 px이다.
 use crate::home::FONT;
-use crate::session::profile::local_time;
 use crate::theme::{box_shadow, Theme};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
-use crate::ui::style::{hover_progress, lerp_rgba, measure};
+use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
+use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
-use cloudroom_logic::format::build_tip_text;
+use cloudroom_logic::format::{build_tip_text, local_time};
 use cloudroom_logic::startup::UpdatePopupView;
 use gpui_kit::*;
 use crate::ui::icon;

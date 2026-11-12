@@ -2,19 +2,19 @@
 //! main.js의 chatPanelMarkup / receiveChat / autosizeChatInput / showLinkTip과 style.css L338-416을 옮겼다.
 //! 채팅 상태(`Model`)를 받아 그리고, 바꿀 일은 `ChatEvent`로 알린다. 크기는 창 배율과 상관없이 고정 px이고 글자 배율만 따른다.
 use super::cloud;
-use super::profile::local_time;
 use crate::emoji;
 use crate::home::FONT;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::field::{ChatField, FieldColors, FieldEvent};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
-use crate::ui::style::{lerp_rgba, measure};
+use crate::ui::style::{lerp_rgba, measure, Unit};
 use cloudroom_logic::chat::{self, ChatState, MessageKind};
 use cloudroom_logic::chat_rules::{self, fit_chat_nick, is_draft_empty, CHAT_MAX_LEN};
 use cloudroom_logic::chat_scroll::{Follow, List, MarkerStep, Measured};
+use cloudroom_logic::format::local_time;
 use cloudroom_logic::layout;
 use cloudroom_logic::links::Segment;
 use gpui_kit::*;
@@ -68,11 +68,6 @@ pub fn lines(chat: &ChatState, my_slot: i64, now_ms: i64, use_24h: bool, offset_
             Line { divider, head, text: text.into(), links }
         })
         .collect()
-}
-
-/// 설정의 채팅 글자 배율(%)을 곱할 값으로 (chatScalePercent, main.js L344).
-pub fn zoom(saved: u32) -> f32 {
-    if saved == 0 { 1.0 } else { (saved as f32).clamp(layout::CHAT_SCALE_MIN, layout::CHAT_SCALE_MAX) / 100.0 }
 }
 
 /// 채팅 화면이 보는 값.
@@ -771,7 +766,7 @@ impl Render for ChatPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{link_tip_place, lines, shake_dx, zoom};
+    use super::{link_tip_place, lines, shake_dx};
     use cloudroom_logic::chat::ChatState;
     use serde_json::json;
 
@@ -800,14 +795,6 @@ mod tests {
         assert_eq!(link_tip_place((400.0, 200.0, 16.0, 19.0), 90.0, 416.0).0, 322.0);
         // 위에 자리가 없으면 링크 아래에 둔다.
         assert_eq!(link_tip_place((100.0, 20.0, 80.0, 19.0), 90.0, 416.0).1, 45.0);
-    }
-
-    #[core::prelude::v1::test]
-    fn zoom_stays_in_range() {
-        assert_eq!(zoom(0), 1.0);
-        assert_eq!(zoom(50), 0.8);
-        assert_eq!(zoom(130), 1.3);
-        assert_eq!(zoom(999), 1.5);
     }
 
     #[core::prelude::v1::test]

@@ -1,30 +1,9 @@
 //! 호버하면 커지는 버튼. div에는 변환이 없어서 기준점 주위 지오메트리를 프레임마다 다시 계산한다.
 use crate::ui::anim::{Easing, Transition};
+use crate::ui::style::Unit;
 use gpui_kit::*;
 use std::rc::Rc;
 use std::time::Instant;
-
-/// 디자인 단위를 픽셀로 바꾸는 배율을 고르는 방식.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    /// 무대 배율 k를 곱한다.
-    Stage,
-    /// 배율 1 (고정 CSS px).
-    Fixed,
-}
-
-impl Unit {
-    /// 지금 창에서 디자인 단위 하나의 픽셀 수.
-    pub fn k(self, window: &Window) -> f32 {
-        match self {
-            Unit::Stage => {
-                let v = window.viewport_size();
-                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
-            }
-            Unit::Fixed => 1.0,
-        }
-    }
-}
 
 /// 버튼 규격. 길이는 모두 디자인 단위다.
 #[derive(Clone, Copy, Debug, PartialEq)]

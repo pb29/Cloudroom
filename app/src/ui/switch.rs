@@ -1,7 +1,7 @@
 //! 켜고 끄는 스위치. 세션 더보기의 `.switch`와 설정의 `.toggle-row input` 두 모양을 한 부품으로 그린다.
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
 use crate::ui::style::lerp_rgba as lerp;
 use gpui_kit::*;
 use std::time::Instant;

@@ -1,7 +1,8 @@
 //! 음량 슬라이더. 트랙·손잡이·따라다니는 말풍선을 그리고 끌기를 처리한다.
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::Unit;
+use crate::ui::drag::follow_pointer;
+use crate::ui::style::Unit;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -213,25 +214,23 @@ impl Render for Slider {
             move |_, _, window, _| {
                 // 끄는 동안에는 포인터가 상자를 벗어나도 창 단위로 따라간다.
                 if dragging {
-                    let e = entity.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, _, window, cx| {
-                        let k = e.read(cx).k(window);
-                        e.update(cx, |this, cx| if this.dragging { this.drag_to(ev.position, k, cx) });
-                    });
-                    let e = entity.clone();
-                    window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
-                        if ev.button != MouseButton::Left {
-                            return;
-                        }
-                        e.update(cx, |this, cx| {
+                    follow_pointer(
+                        window,
+                        &entity,
+                        |this, pos, window, cx| {
+                            if this.dragging {
+                                this.drag_to(pos, this.k(window), cx);
+                            }
+                        },
+                        |this, cx| {
                             if this.dragging {
                                 this.dragging = false;
                                 this.retarget();
                                 cx.emit(SliderEvent::Committed(this.value));
                                 cx.notify();
                             }
-                        });
-                    });
+                        },
+                    );
                 }
             },
         )

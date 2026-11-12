@@ -2,7 +2,8 @@
 use super::rows::{action_button, sync_dropdown, Toggle, Ui, ROW_H, ROW_W};
 use super::{Choices, Model, TabEvent};
 use crate::theme::Theme;
-use crate::ui::button::{Button, Unit};
+use crate::ui::button::Button;
+use crate::ui::style::Unit;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
 use gpui_kit::*;
 use std::cell::Cell;

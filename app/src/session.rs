@@ -4,11 +4,11 @@
 use crate::home::{Stage, FONT};
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use crate::ui::icon::{self, icon, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::slider::{Slider, SliderEvent};
-use crate::ui::style::{hover_progress, lerp_rgba, measure};
+use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::emoji;

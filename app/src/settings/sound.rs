@@ -2,7 +2,8 @@
 use super::rows::{sync_dropdown, Toggle, Ui, ROW_W, WIDE_W};
 use super::{Choices, Model, TabEvent};
 use crate::theme::{rgba, Theme};
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
+use crate::ui::drag::follow_pointer;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::slider::{Slider, SliderEvent};
@@ -90,19 +91,22 @@ impl Render for BalanceSlider {
                 if !dragging {
                     return;
                 }
-                let e = me.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, _, window, cx| e.update(cx, |this, cx| if this.dragging { this.drag_to(ev.position, window, cx) }));
-                window.on_mouse_event(move |ev: &MouseUpEvent, _, _, cx| {
-                    if ev.button == MouseButton::Left {
-                        me.update(cx, |this, cx| {
-                            if this.dragging {
-                                this.dragging = false;
-                                cx.emit(SliderEvent::Committed(this.value));
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
+                follow_pointer(
+                    window,
+                    &me,
+                    |this, pos, window, cx| {
+                        if this.dragging {
+                            this.drag_to(pos, window, cx);
+                        }
+                    },
+                    |this, cx| {
+                        if this.dragging {
+                            this.dragging = false;
+                            cx.emit(SliderEvent::Committed(this.value));
+                            cx.notify();
+                        }
+                    },
+                );
             },
         )
         .absolute()

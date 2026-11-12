@@ -2,7 +2,7 @@
 //! 구름 화면이 누른 자리에 그리고, 밖을 누르거나 Esc를 누르면 버린다. 길이는 모두 고정 px이다.
 use crate::home::FONT;
 use crate::theme::{box_shadow, rgba, Theme};
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
 use crate::ui::slider::{Slider, SliderEvent};
 use cloudroom_logic::room;
 use gpui_kit::*;

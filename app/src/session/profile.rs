@@ -4,11 +4,10 @@ use crate::emoji;
 use crate::home::FONT;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::modal::card_width;
-use crate::ui::style::{hover_progress, lerp_rgba};
+use crate::ui::style::{hover_progress, lerp_rgba, Unit};
 use crate::ui::tip::{tip, TipState, TipStyle};
-use cloudroom_logic::format::LocalDateTime;
 use cloudroom_logic::room::{ProfileNames, ProfileView};
 use gpui_kit::*;
 use std::cell::RefCell;
@@ -22,25 +21,6 @@ const EMOJI_HOVER: f32 = 1.05;
 /// 통계 줄의 글자 크기와 줄 높이 1.9 (css L307).
 const STAT_FONT: f32 = 17.0;
 const STAT_LINE: f32 = STAT_FONT * 1.9;
-
-/// 1970-01-01부터 센 날수를 (연, 월, 일)로 바꾼다. Howard Hinnant의 civil_from_days.
-fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    ((yoe + era * 400 + i64::from(month <= 2)) as i32, month as u32, day as u32)
-}
-
-/// 유닉스 시각(초)에 시간대 차이(초)를 더한 로컬 날짜와 시각.
-pub fn local_time(seconds: i64, offset_seconds: i64) -> LocalDateTime {
-    let local = seconds + offset_seconds;
-    let (year, month, day) = civil_from_days(local.div_euclid(86_400));
-    let of_day = local.rem_euclid(86_400);
-    LocalDateTime { year, month, day, hour: (of_day / 3600) as u32, minute: (of_day % 3600 / 60) as u32 }
-}
 
 /// 프로필 창이 알리는 일.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,30 +154,5 @@ impl Render for ProfileDialog {
             root = root.opacity(fade);
         }
         root
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{civil_from_days, local_time};
-
-    #[core::prelude::v1::test]
-    fn days_become_calendar_dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
-        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
-        // 윤년의 2월 29일과 그다음 날.
-        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
-        assert_eq!(civil_from_days(19_783), (2024, 3, 1));
-    }
-
-    #[core::prelude::v1::test]
-    fn offset_can_move_the_date() {
-        // 2026-03-01 16:30 UTC는 한국 시각으로 다음 날 01:30이다.
-        let utc = 20_513 * 86_400 + 16 * 3600 + 30 * 60;
-        let t = local_time(utc, 0);
-        assert_eq!((t.year, t.month, t.day, t.hour, t.minute), (2026, 3, 1, 16, 30));
-        let t = local_time(utc, 9 * 3600);
-        assert_eq!((t.year, t.month, t.day, t.hour, t.minute), (2026, 3, 2, 1, 30));
     }
 }

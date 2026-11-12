@@ -3,9 +3,9 @@
 use super::{Model, TabEvent};
 use crate::home::FONT;
 use crate::theme::Theme;
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::dropdown::Dropdown;
-use crate::ui::style::{hover_progress, lerp_rgba};
+use crate::ui::style::{hover_progress, lerp_rgba, Unit};
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use cloudroom_logic::layout;
 use cloudroom_logic::settings::Settings;

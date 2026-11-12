@@ -5,9 +5,8 @@
 use crate::home::FONT;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::Unit;
 use crate::ui::icon::{icon, Icon};
-use crate::ui::style::lerp_rgba;
+use crate::ui::style::{lerp_rgba, Unit};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;

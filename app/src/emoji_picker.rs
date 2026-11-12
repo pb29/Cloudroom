@@ -2,7 +2,7 @@
 //! 소유 화면이 자기 위에 그리고, 사건을 받으면 버린다. 설정에서는 무대 배율을, 구름 안 프로필에서는 고정 px을 쓴다.
 use crate::emoji;
 use crate::theme::{self, rgba, Theme};
-use crate::ui::button::Unit;
+use crate::ui::style::Unit;
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use gpui_kit::*;
 use std::cell::RefCell;

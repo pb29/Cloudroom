@@ -4,10 +4,10 @@
 use crate::home::FONT;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, Unit};
+use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::icon::{self, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
-use crate::ui::style::{self, hover_progress, lerp_rgba};
+use crate::ui::style::{self, hover_progress, lerp_rgba, Unit};
 use cloudroom_logic::changelog::{ChangelogEntry, ChangelogPager, DeltaMode, Direction, IdleTimer, ScrollAnchor};
 use gpui_kit::*;
 use std::cell::Cell;

@@ -1,7 +1,7 @@
 //! 스위치 갤러리: 두 모양의 여러 상태를 --surface 카드 위에 그린다.
 //! 실행: cargo run -p cloudroom-app --example gallery_switch [저장폴더]
 use cloudroom_app::theme::{Theme, ThemeId};
-use cloudroom_app::ui::button::Unit;
+use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use gpui_kit::*;
 use std::path::PathBuf;
