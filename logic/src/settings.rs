@@ -232,6 +232,16 @@ impl Settings {
         true
     }
 
+    /// 채팅 기록을 나눠 보관할 때 쓰는 주인. 계정이면 계정 이름, 계정 없이 쓰는 게스트는 하나로 묶는다.
+    /// 로그인도 게스트도 아니면 None이라 기록을 남기지도 보여 주지도 않는다.
+    pub fn chat_owner(&self) -> Option<String> {
+        match self.username.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => Some(format!("user:{name}")),
+            None if self.is_guest => Some("guest".to_owned()),
+            None => None,
+        }
+    }
+
     /// 로그인 정보와 자리 기록을 모두 지우고, 저장이 필요한지 돌려준다 (로그아웃 L2843, 만료 L3312).
     pub fn clear_credentials(&mut self) -> bool {
         self.username = None;
@@ -320,6 +330,20 @@ fn lenient_seats<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SeatR
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chat_owner_separates_accounts_and_groups_guests() {
+        use super::Settings;
+        let mut s = Settings::default();
+        assert_eq!(s.chat_owner(), None, "로그인도 게스트도 아니면 주인이 없다");
+        s.is_guest = true;
+        assert_eq!(s.chat_owner().as_deref(), Some("guest"));
+        s.username = Some("alice".into());
+        s.is_guest = false;
+        assert_eq!(s.chat_owner().as_deref(), Some("user:alice"));
+        s.username = Some(String::new());
+        assert_eq!(s.chat_owner(), None);
+    }
+
     use super::*;
     use serde_json::json;
 

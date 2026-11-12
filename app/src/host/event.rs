@@ -106,7 +106,6 @@ pub(super) fn of_account(effect: &account::Effect) -> Option<HostEvent> {
         | E::CancelTimer(_)
         | E::SendNick
         | E::LeaveSession
-        | E::ClearChatCache
         | E::ShowOffline
         | E::ResumeSession { .. }
         | E::Log(_)

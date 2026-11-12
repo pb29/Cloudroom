@@ -35,7 +35,8 @@ pub trait Backend {
 
     fn load_settings(&self) -> Result<Value, String>;
     fn save_settings(&self, settings: &Settings) -> Result<(), String>;
-    fn clear_chat_cache(&self);
+    /// 채팅 기록을 보관할 때 쓰는 주인(로그인한 계정)을 알린다.
+    fn set_chat_owner(&self, owner: Option<String>);
     fn log_path(&self) -> Result<String, String>;
     fn write_log(&self, line: String);
     fn open_log_folder(&self) -> Result<(), String>;
@@ -149,8 +150,8 @@ impl Backend for CoreBackend {
         core::save_settings(settings.clone())
     }
 
-    fn clear_chat_cache(&self) {
-        core::cachefile::clear_chat_cache();
+    fn set_chat_owner(&self, owner: Option<String>) {
+        core::cachefile::set_owner(owner);
     }
 
     fn log_path(&self) -> Result<String, String> {

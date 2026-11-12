@@ -241,8 +241,6 @@ pub struct ChatAlertsArgs {
 /// 백엔드 채팅 캐시 호출.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatCacheCommand {
-    /// 캐시를 모두 지운다 (`clear_chat_cache`). 로그아웃할 때. main.js L2840.
-    Clear,
     /// 예전 WebView 저장소의 기록을 옮긴다 (`import_chat_cache { cache }`). main.js L1213.
     Import(String),
 }
@@ -251,7 +249,6 @@ impl ChatCacheCommand {
     /// invoke 명령 이름.
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Clear => "clear_chat_cache",
             Self::Import(_) => "import_chat_cache",
         }
     }
@@ -259,7 +256,6 @@ impl ChatCacheCommand {
     /// invoke 인자 JSON.
     pub fn args(&self) -> serde_json::Value {
         match self {
-            Self::Clear => serde_json::json!({}),
             Self::Import(cache) => serde_json::json!({ "cache": cache }),
         }
     }
@@ -757,7 +753,6 @@ mod tests {
         assert_eq!(migrate_legacy_cache(Some("")), None);
         let cmd = migrate_legacy_cache(Some("{\"A\":{}}")).unwrap();
         assert_eq!((cmd.name(), cmd.args()), ("import_chat_cache", serde_json::json!({"cache": "{\"A\":{}}"})));
-        assert_eq!((ChatCacheCommand::Clear.name(), ChatCacheCommand::Clear.args()), ("clear_chat_cache", serde_json::json!({})));
         let note = ChatNotification { title: "t".into(), body: "b".into(), emoji: "e".into() };
         assert_eq!(serde_json::to_value(&note).unwrap(), serde_json::json!({"title":"t","body":"b","emoji":"e"}));
         assert_eq!(serde_json::to_value(ChatAlertsArgs { tray: true, flash: false }).unwrap(), serde_json::json!({"tray":true,"flash":false}));

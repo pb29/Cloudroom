@@ -363,7 +363,6 @@ pub enum Effect {
     /// 구름에서 나간다 (leaveSession).
     LeaveSession,
     /// 채팅 캐시 삭제 (clearChatCache, L1208).
-    ClearChatCache,
     /// 연결 끊김 팝업을 띄운다 (showOffline, L3259).
     ShowOffline,
     /// 구름에 다시 들어가기 시도 (resumeSession, L2363). 결과는 `Resumed`.
@@ -941,7 +940,6 @@ impl Account {
         }
         match action {
             AccountDialog::Logout => {
-                fx.push(Effect::ClearChatCache);
                 if has_text(&prefs.token) {
                     // 실패해도 로그아웃은 계속된다 (L2841).
                     fx.push(self.api(prefs, Method::Post, "api/logout".into(), None, prefs.token.clone(), Call::Logout));
@@ -1798,8 +1796,7 @@ mod tests {
         d.send(Input::Logout);
         let fx = d.send(Input::DialogConfirm);
         assert_eq!(fx[0], Effect::LeaveSession);
-        assert_eq!(fx[1], Effect::ClearChatCache);
-        assert!(matches!(&fx[2], Effect::Api { method: Method::Post, path, token: Some(t), body: None, .. } if path == "api/logout" && t == "tok"));
+        assert!(matches!(&fx[1], Effect::Api { method: Method::Post, path, token: Some(t), body: None, .. } if path == "api/logout" && t == "tok"));
         assert!(d.acct.dialog_view().is_none());
         let fx = d.reply(Ok(json!({})));
         assert!(fx.contains(&Effect::Persist { request: None }));

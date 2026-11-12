@@ -29,6 +29,31 @@ struct Store {
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
+// 지금 로그인한 계정을 가리키는 값(계정 이름이나 게스트). 채팅 기록은 이 값별로 따로 보관한다.
+static OWNER: Mutex<Option<String>> = Mutex::new(None);
+// 지금 들어와 있는 구름의 (구름 코드, 저장 키). 들어올 때 정하므로 도중에 계정이 바뀌어도 기록이 엉뚱한 곳에 남지 않는다.
+static ACTIVE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// 채팅 기록의 주인을 알린다. None이면 로그인하지 않은 상태라 기록을 남기지도, 보여 주지도 않는다.
+pub fn set_owner(owner: Option<String>) {
+    *OWNER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = owner;
+}
+
+fn owner() -> Option<String> {
+    OWNER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+// 저장 키. 주인이 다르면 같은 구름 코드라도 기록이 섞이지 않는다.
+fn room_key(owner: &str, code: &str) -> String {
+    format!("{owner}|{code}")
+}
+
+// 주인을 가르기 전의 기록은 구름 코드만 키로 쓴다. 지금 계정이 처음 그 구름을 열 때 넘겨받는다.
+// (예전에는 로그아웃할 때 기록을 지웠으므로, 남아 있는 기록은 지금 계정의 것이다)
+fn claim_legacy(store: &mut Store, key: &str, code: &str) {
+    if store.rooms.contains_key(key) { return; }
+    if let Some(room) = store.rooms.remove(code) { store.rooms.insert(key.to_owned(), room); }
+}
 
 fn path() -> Option<PathBuf> {
     crate::cache_dir().map(|dir| dir.join("cache"))
@@ -215,27 +240,44 @@ pub(crate) fn set_session_values(value: Value) -> Result<(), String> {
 pub(crate) fn record_chat(room: &str, text: &str) {
     if room.is_empty() { return; }
     let Some(entry) = entry_from_message(text) else { return };
+    let Some(key) = key_for(room) else { return };
     with(|store| {
-        let room = store.rooms.entry(room.to_owned()).or_default();
+        claim_legacy(store, &key, room);
+        let room = store.rooms.entry(key).or_default();
         room.log.push(entry);
         trim(&mut room.log);
         save_logged(store);
     });
 }
 
+// 지금 들어와 있는 구름이면 들어올 때 정한 키를, 아니면 현재 주인의 키를 돌려준다. 주인이 없으면 None.
+fn key_for(code: &str) -> Option<String> {
+    if let Some((active_code, key)) = ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+        if active_code == code { return Some(key.clone()); }
+    }
+    owner().map(|owner| room_key(&owner, code))
+}
+
 // 입장 응답(joined)에 그 구름의 채팅 기록(history)을 실어 화면에 넘긴다. 다른 메시지는 그대로 둔다.
+// 기록은 지금 계정의 것만 싣는다.
 pub(crate) fn attach_history(text: &str) -> String {
     let Ok(mut message) = serde_json::from_str::<Value>(text) else { return text.to_owned() };
     if message.get("t").and_then(Value::as_str) != Some("joined") { return text.to_owned(); }
     let Some(code) = message.get("code").and_then(Value::as_str).map(str::to_owned) else { return text.to_owned() };
-    let history = with(|store| {
-        prune(store, now_ms());
-        let room = store.rooms.entry(code).or_default();
-        room.left_at = None;
-        let history = room.log.clone();
-        save_logged(store);
-        history
-    });
+    let key = owner().map(|owner| room_key(&owner, &code));
+    *ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = key.clone().map(|key| (code.clone(), key));
+    let history = match key {
+        Some(key) => with(|store| {
+            prune(store, now_ms());
+            claim_legacy(store, &key, &code);
+            let room = store.rooms.entry(key).or_default();
+            room.left_at = None;
+            let history = room.log.clone();
+            save_logged(store);
+            history
+        }),
+        None => Vec::new(),
+    };
     message["history"] = Value::Array(history);
     message.to_string()
 }
@@ -243,18 +285,16 @@ pub(crate) fn attach_history(text: &str) -> String {
 // 구름을 나가거나 연결이 끊긴 시각을 남긴다. 이 시각부터 보관 시간이 흐른다.
 pub(crate) fn mark_left(room: &str) {
     if room.is_empty() { return; }
+    let Some(key) = key_for(room) else { return };
+    {
+        let mut active = ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active.as_ref().is_some_and(|(code, _)| code == room) { *active = None; }
+    }
     with(|store| {
-        if let Some(room) = store.rooms.get_mut(room) {
+        if let Some(room) = store.rooms.get_mut(&key) {
             room.left_at = Some(now_ms());
             save_logged(store);
         }
-    });
-}
-
-pub fn clear_chat_cache() {
-    with(|store| {
-        store.rooms.clear();
-        save_logged(store);
     });
 }
 
@@ -316,5 +356,36 @@ mod tests {
         prune(&mut store, 1000 + CHAT_TTL_MS + 1);
         assert!(!store.rooms.contains_key("OLD"));
         assert!(store.rooms.contains_key("NOW"));
+    }
+
+    #[test]
+    fn the_same_code_keeps_separate_history_per_owner() {
+        assert_ne!(room_key("user:alice", "ABCDEF"), room_key("user:bob", "ABCDEF"));
+        assert_ne!(room_key("user:alice", "ABCDEF"), room_key("guest", "ABCDEF"));
+        assert_eq!(room_key("guest", "ABCDEF"), room_key("guest", "ABCDEF"));
+    }
+
+    #[test]
+    fn old_history_without_an_owner_moves_to_the_first_account_that_opens_it() {
+        let mut store = Store::default();
+        store.rooms.insert("ABCDEF".into(), Room { log: vec![json!({"time": 1, "cid": "a", "text": "old"})], left_at: None });
+        let key = room_key("user:alice", "ABCDEF");
+        claim_legacy(&mut store, &key, "ABCDEF");
+        assert!(!store.rooms.contains_key("ABCDEF"));
+        assert_eq!(store.rooms[&key].log.len(), 1);
+        // 다른 계정이 같은 구름을 열면 이미 넘어간 기록은 보이지 않는다.
+        let other = room_key("user:bob", "ABCDEF");
+        claim_legacy(&mut store, &other, "ABCDEF");
+        assert!(!store.rooms.contains_key(&other));
+    }
+
+    #[test]
+    fn claiming_never_overwrites_history_that_already_has_an_owner() {
+        let mut store = Store::default();
+        let key = room_key("user:alice", "ABCDEF");
+        store.rooms.insert(key.clone(), Room { log: vec![json!({"text": "mine"})], left_at: None });
+        store.rooms.insert("ABCDEF".into(), Room { log: vec![json!({"text": "legacy"})], left_at: None });
+        claim_legacy(&mut store, &key, "ABCDEF");
+        assert_eq!(store.rooms[&key].log[0]["text"], "mine");
     }
 }

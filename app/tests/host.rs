@@ -34,6 +34,14 @@ fn a_guest_starts_at_home() {
 }
 
 #[test]
+fn the_chat_history_owner_follows_the_account_and_is_sent_once() {
+    // 설정을 읽기 전에는 주인이 없고, 게스트 설정을 읽으면 게스트 하나로 묶인다. 같은 값은 다시 알리지 않는다.
+    let stage = Stage::started(guest());
+    stage.settle();
+    assert_eq!(*stage.backend.chat_owners.borrow(), [None, Some("guest".to_owned())]);
+}
+
+#[test]
 fn startup_returns_to_the_saved_cloud() {
     // 자리를 남기고 떠난 뒤의 설정으로 다시 켠다.
     let first = Stage::in_room("ABCDEF");

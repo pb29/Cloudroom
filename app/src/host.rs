@@ -106,6 +106,8 @@ pub struct Host {
     limiter: ChatLimiter,
     /// 채팅 기록이 바뀔 때마다 올리는 번호. 화면이 다시 그릴지 정할 때 본다.
     chat_rev: u64,
+    /// core에 마지막으로 알린 채팅 기록의 주인. 아직 알리지 않았으면 None.
+    chat_owner_sent: Option<Option<String>>,
     /// 그릴 모양으로 바꿔 둔 채팅 줄과 그때의 (번호, 24시간제, 날짜).
     chat_lines: Option<((u64, bool, i64), Rc<Vec<chat_view::Line>>)>,
     /// 창에 포커스가 있는지와 창이 보이는지. 둘 다 참이어야 채팅을 읽은 것으로 친다 (isClientActive).
@@ -195,6 +197,7 @@ impl Host {
             chat: ChatState::new(),
             limiter: ChatLimiter::new(),
             chat_rev: 0,
+            chat_owner_sent: None,
             chat_lines: None,
             window_active: false,
             window_visible: true,
@@ -349,12 +352,16 @@ impl Host {
         let now = self.now_ms();
         match msg {
             Msg::Startup(input) => {
-                for effect in self.startup.handle(now, &mut self.settings, input) {
+                let effects = self.startup.handle(now, &mut self.settings, input);
+                self.sync_chat_owner();
+                for effect in effects {
                     self.run_startup(effect, cx);
                 }
             }
             Msg::Account(input) => {
-                for effect in self.account.handle(now, &mut self.settings, input) {
+                let effects = self.account.handle(now, &mut self.settings, input);
+                self.sync_chat_owner();
+                for effect in effects {
                     self.run_account(effect, cx);
                 }
             }
@@ -372,6 +379,16 @@ impl Host {
                     self.queue.push_back(Msg::Account(account::Input::SessionJoined(joined)));
                 }
             }
+        }
+    }
+
+    /// 로그인한 계정이 바뀌었으면 core에 알린다. 채팅 기록을 계정별로 나눠 보관하는 데 쓴다.
+    /// 효과(구름 접속, 구름 떠나기)를 실행하기 전에 부르므로, 접속 응답이 오기 전에 주인이 정해진다.
+    fn sync_chat_owner(&mut self) {
+        let owner = self.settings.chat_owner();
+        if self.chat_owner_sent.as_ref() != Some(&owner) {
+            self.backend.set_chat_owner(owner.clone());
+            self.chat_owner_sent = Some(owner);
         }
     }
 
@@ -1043,7 +1060,6 @@ impl Host {
                 }
             }
             E::LeaveSession => self.queue.push_back(Msg::Session(session::Input::Leave { keep_seat: false })),
-            E::ClearChatCache => self.backend.clear_chat_cache(),
             E::ShowOffline => self.queue.push_back(Msg::Session(session::Input::ShowOffline)),
             E::ResumeSession { request } => self.resume(ResumeWaiter::Account(request)),
             E::Log(line) => self.backend.write_log(line),

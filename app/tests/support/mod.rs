@@ -25,7 +25,6 @@ pub const EPOCH_MS: i64 = 1_800_000_000_000;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     SaveSettings,
-    ClearChatCache,
     WriteLog(String),
     OpenLogFolder,
     SetLogging(bool),
@@ -108,6 +107,8 @@ pub struct Recording {
     calls: RefCell<Vec<Call>>,
     /// 저장하라고 받은 설정들. 마지막 것이 지금 파일에 있을 내용이다.
     pub saved: RefCell<Vec<Settings>>,
+    /// core에 알린 채팅 기록의 주인들. 바뀔 때만 알리므로 같은 값이 연달아 오지 않는다.
+    pub chat_owners: RefCell<Vec<Option<String>>>,
     /// `load_settings`가 돌려줄 내용.
     pub stored: RefCell<Result<Value, String>>,
     /// `open_url`과 `open_log_folder`가 실패하게 한다.
@@ -132,6 +133,7 @@ impl Recording {
             executor,
             calls: RefCell::default(),
             saved: RefCell::default(),
+            chat_owners: RefCell::default(),
             stored: RefCell::new(Ok(stored)),
             fail_open: RefCell::new(false),
             connects: Slot::held(),
@@ -211,8 +213,8 @@ impl Backend for Recording {
         Ok(())
     }
 
-    fn clear_chat_cache(&self) {
-        self.note(Call::ClearChatCache);
+    fn set_chat_owner(&self, owner: Option<String>) {
+        self.chat_owners.borrow_mut().push(owner);
     }
 
     fn log_path(&self) -> Result<String, String> {
