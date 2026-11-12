@@ -2,7 +2,7 @@
 //!
 //! 쓰는 법: 앵커(상대 위치 상자) 안에 `tip(..)`의 결과를 자식으로 넣는다. 말풍선은 `deferred`로
 //! 그려서 뒤따르는 형제보다 항상 위에 나온다(GPUI에는 z-index가 없다). 소유자가 따로 할 일은 없다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use cloudroom_logic::palette::Shadow;
@@ -281,7 +281,7 @@ pub fn tip(state: &TipState, style: &TipStyle, text: impl Into<SharedString>, an
         .rounded(px(style.radius * u))
         .bg(style.bg)
         .text_color(style.fg)
-        .font_family(FONT)
+        .app_font()
         .font_weight(FontWeight::BOLD)
         .text_size(px(style.font_size * u))
         .line_height(px(style.line_height * u))

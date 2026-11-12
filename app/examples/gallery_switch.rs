@@ -36,6 +36,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(480.0), px(260.0)), cx))),

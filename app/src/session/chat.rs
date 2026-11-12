@@ -3,7 +3,7 @@
 //! 채팅 상태(`Model`)를 받아 그리고, 바꿀 일은 `ChatEvent`로 알린다. 크기는 창 배율과 상관없이 고정 px이고 글자 배율만 따른다.
 use super::cloud;
 use crate::emoji;
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face};
@@ -169,7 +169,7 @@ fn wrapped_rows(window: &Window, text: &str, width: f32) -> i32 {
     if text.is_empty() {
         return 1;
     }
-    let run = TextRun { len: text.len(), font: Font { family: FONT.into(), ..Font::default() }, color: black(), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: text.len(), font: crate::font::font(), color: black(), background_color: None, underline: None, strikethrough: None };
     match window.text_system().shape_text(text.to_owned().into(), px(INPUT_FONT), &[run], Some(px(width.max(1.0))), None) {
         Ok(lines) => lines.iter().map(|line| line.wrap_boundaries().len() as i32 + 1).sum(),
         Err(_) => text.split('\n').count() as i32,
@@ -578,7 +578,7 @@ impl ChatPanel {
             }));
             items.push(message.child(body.child(wrap.child(text))).into_any_element());
         }
-        div().w_full().flex().flex_col().pt(zp(24.0)).pr(zp(21.0)).pb(zp(24.0)).pl(zp(17.0)).font_family(FONT).font_weight(FontWeight::NORMAL).text_color(t.hl_text).children(items).into_any_element()
+        div().w_full().flex().flex_col().pt(zp(24.0)).pr(zp(21.0)).pb(zp(24.0)).pl(zp(17.0)).app_font().font_weight(FontWeight::NORMAL).text_color(t.hl_text).children(items).into_any_element()
     }
 
     /// "진정하세요" 말풍선. 보내기 버튼의 가운데에서 튀어나온다 (css L414-416).
@@ -606,7 +606,7 @@ impl ChatPanel {
                 .shadow(vec![box_shadow(t.pal.calm_bubble_shadow, s)])
                 .opacity(alpha)
                 .whitespace_nowrap()
-                .font_family(FONT)
+                .app_font()
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .text_size(px(34.0 * s))
                 .line_height(px(34.0 * 1.35 * s))
@@ -725,7 +725,7 @@ impl Render for ChatPanel {
                     .py(px(10.0))
                     .pl(px(INPUT_PAD))
                     .pr(px(if multi { INPUT_PAD } else { INPUT_PAD_SEND }))
-                    .font_family(FONT)
+                    .app_font()
                     .text_size(px(INPUT_FONT))
                     .line_height(px(chat_rules::CHAT_LINE_HEIGHT as f32))
                     .child(self.field.clone()),
@@ -752,7 +752,7 @@ impl Render for ChatPanel {
                 .bg(t.hl)
                 .opacity(tip_alpha)
                 .whitespace_nowrap()
-                .font_family(FONT)
+                .app_font()
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(16.0))
                 .line_height(px(22.0))

@@ -2,7 +2,7 @@
 //!
 //! 목록은 `deferred`로 그려서 뒤따르는 형제보다 위에 나오고, 스크롤 영역에 잘리지 않는다.
 //! 원본은 설정 내용 영역에 잘리지만 여기서는 잘리지 않으므로, 버튼이 움직이면(스크롤, 창 크기) 닫는다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::icon::{icon, Icon};
@@ -298,7 +298,7 @@ impl Render for Dropdown {
             .rounded(px(10.0 * k))
             .bg(bg)
             .text_color(on_accent)
-            .font_family(FONT)
+            .app_font()
             .font_weight(FontWeight::BOLD)
             .text_size(px(17.0 * k))
             .line_height(px(22.0 * k))
@@ -427,7 +427,7 @@ impl Render for Dropdown {
             .bg(t.surface)
             .shadow(vec![theme::box_shadow(pal.card_shadow, k)])
             .text_color(t.hl_text)
-            .font_family(FONT)
+            .app_font()
             .text_size(px(16.0 * k))
             .line_height(px(20.0 * k))
             // 뒤에 있는 줄이 호버·클릭을 받지 않게 한다.

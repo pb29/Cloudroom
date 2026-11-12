@@ -1,7 +1,7 @@
 //! 설정 탭들이 함께 쓰는 줄과 부품: 제목, 켜고 끄는 줄, 드롭다운 줄, 강조색 버튼.
 //! 위에서 아래로 쌓는 flex 열이라서 줄마다 위 간격만 준다. 간격은 원본의 top 차이에서 나왔다.
 use super::{Model, TabEvent};
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::dropdown::Dropdown;
@@ -50,7 +50,7 @@ impl Ui {
     /// 탭 내용의 뿌리. 폭 550, 위아래 여백 25인 세로 열이다.
     pub fn body(&self) -> Div {
         div().w(self.u(layout::SETTINGS_INNER_WIDTH)).pt(self.u(layout::HEADING_TOP)).pb(self.u(layout::SETTINGS_BOTTOM_PAD))
-            .flex().flex_col().font_family(FONT).text_color(self.t.hl_text).text_size(self.u(ROW_FONT)).line_height(self.u(LABEL_LINE))
+            .flex().flex_col().app_font().text_color(self.t.hl_text).text_size(self.u(ROW_FONT)).line_height(self.u(LABEL_LINE))
     }
 
     /// 큰 제목 (.heading). gap은 위 요소와의 간격.
@@ -144,7 +144,7 @@ pub fn action_button(w: f32, font: f32, label: &'static str, look: Rc<Cell<Theme
         let t = look.get();
         div().size_full().flex().items_center().justify_center().rounded(px(8.0 * f.u))
             .bg(lerp_rgba(t.hl, t.hl_dark, hover_progress(f.scale, ACTION_HOVER))).text_color(t.on_accent)
-            .font_family(FONT).text_size(px(font * f.u)).line_height(px(font * f.u * 1.2)).child(label).into_any_element()
+            .app_font().text_size(px(font * f.u)).line_height(px(font * f.u * 1.2)).child(label).into_any_element()
     }))
     .on_click(on_click)
 }

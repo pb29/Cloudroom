@@ -1,6 +1,6 @@
 //! 토스트 갤러리: 글자만, 긴 글, 동작 버튼.
 //! 실행: cargo run -p cloudroom-app --example gallery_toast [저장폴더]  (폴더를 주면 테마별 PNG를 찍고 끝낸다)
-use cloudroom_app::home::FONT;
+use cloudroom_app::font::AppFont;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::toast::{Toast, ToastSpec};
 use gpui_kit::*;
@@ -32,7 +32,7 @@ impl Render for Gallery {
         let toast = self.toast.clone();
         let btn = |label: &'static str, i: usize| {
             let toast = toast.clone();
-            div().id(label).px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).font_family(FONT).cursor_pointer().child(label)
+            div().id(label).px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child(label)
                 .on_click(move |_, _, cx| {
                     let spec = states()[i].1.clone();
                     toast.update(cx, |x, cx| x.show(spec, cx));
@@ -40,17 +40,17 @@ impl Render for Gallery {
         };
         let multi = {
             let toast = toast.clone();
-            div().id("multi").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).font_family(FONT).cursor_pointer().child("3개 연속")
+            div().id("multi").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("3개 연속")
                 .on_click(move |_, _, cx| {
                     toast.update(cx, |x, cx| for (_, spec) in states() { x.show(spec, cx); });
                 })
         };
         let clear = {
             let toast = toast.clone();
-            div().id("clear").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).font_family(FONT).cursor_pointer().child("모두 숨김")
+            div().id("clear").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("모두 숨김")
                 .on_click(move |_, _, cx| toast.update(cx, |x, cx| x.hide(cx)))
         };
-        let theme_btn = div().id("theme").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).font_family(FONT).cursor_pointer().child("테마 바꾸기")
+        let theme_btn = div().id("theme").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("테마 바꾸기")
             .on_click(cx.listener(|this, _, _, cx| {
                 let next = common::next_theme(this.theme.id);
                 this.theme = Theme::get(next);
@@ -75,6 +75,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::window_options(Some("gallery_toast"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {

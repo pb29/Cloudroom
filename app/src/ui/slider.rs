@@ -1,4 +1,5 @@
 //! 음량 슬라이더. 트랙·손잡이·따라다니는 말풍선을 그리고 끌기를 처리한다.
+use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::drag::follow_pointer;
@@ -330,7 +331,7 @@ impl Render for Slider {
                             .text_color(tip_fg)
                             .text_size(px(15.0 * k))
                             .line_height(px(20.0 * k))
-                            .font_family(crate::home::FONT)
+                            .app_font()
                             .whitespace_nowrap()
                             .child((self.tooltip)(self.value)),
                     ),

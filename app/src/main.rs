@@ -18,6 +18,7 @@ fn main() {
     let pending = shell::prepare(&app, claim);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         let host = cx.new(|cx| host::Host::with_core(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
         let options = WindowOptions {

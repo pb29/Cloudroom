@@ -1,6 +1,6 @@
 //! 말풍선 갤러리: 배치 변형을 앵커 상자마다 보여 준다. 인자로 폴더를 주면 세 테마를 강제 표시 상태로 찍고 끝낸다.
 //! 그냥 실행하면 호버로 뜨고, 코드 입력 상자를 누르면 알림(5초), 스위치를 누르면 흔들린다.
-use cloudroom_app::home::FONT;
+use cloudroom_app::font::AppFont;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use cloudroom_app::ui::style::Unit;
@@ -77,7 +77,7 @@ impl Render for Gallery {
         let theme = self.theme;
         let mut busy = false;
         // 위쪽 띠는 하늘, 나머지는 구름 색 위에 올려 본다.
-        let mut root = div().size_full().relative().bg(theme.sky).font_family(FONT)
+        let mut root = div().size_full().relative().bg(theme.sky).app_font()
             .child(div().absolute().left(px(0.0)).top(px(110.0)).w_full().h(px(582.0)).bg(theme.cloud_base));
         for i in 0..self.items.len() {
             self.items[i].state.tick(now);
@@ -119,6 +119,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::window_options(Some("gallery_tip"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {

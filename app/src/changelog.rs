@@ -1,7 +1,7 @@
 //! 변경사항 창 (changelog.js; css L418-438, L518-521, L532-535).
 //! 한 번에 한 버전만 보인다. 끝에서 계속 굴리면 안내가 뜨고, 더 굴리면 이전이나 최신 버전으로 넘어간다.
 //! 모달이라 무대 배율을 곱하지 않는다. 머리글은 원본의 sticky 대신 스크롤 영역 밖에 둔다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face};
@@ -63,7 +63,7 @@ fn keep_all(text: &str, space_w: f32) -> Div {
 
 /// 한 버전의 본문: 묶음 제목과 글머리표 항목들.
 fn body(entry: &ChangelogEntry, has_head: bool, t: Theme, space_w: f32) -> Div {
-    let mut out = div().w_full().flex().flex_col().px(px(PAD_X)).font_family(FONT).text_color(t.hl_text);
+    let mut out = div().w_full().flex().flex_col().px(px(PAD_X)).app_font().text_color(t.hl_text);
     if entry.sections.is_empty() {
         return out;
     }
@@ -242,7 +242,7 @@ fn hint(text: &'static str, v: f32, above: bool, t: Theme) -> Div {
     let place = if above { place.top(px(14.0 + shift)) } else { place.bottom(px(14.0 - shift)) };
     place.child(
         div().px(px(15.0)).py(px(5.0)).rounded(px(11.0)).bg(t.hl).text_color(t.on_accent).flex().flex_col().items_center()
-            .font_family(FONT).font_weight(FontWeight::BOLD).text_size(px(15.0)).line_height(px(22.0))
+            .app_font().font_weight(FontWeight::BOLD).text_size(px(15.0)).line_height(px(22.0))
             .children(text.split('\n').map(|line| div().whitespace_nowrap().child(line))),
     )
 }
@@ -262,7 +262,7 @@ impl Render for ChangelogDialog {
         let entry = self.entries.get(self.shown.get());
         let head = entry.filter(|e| has_head(e)).map(|e| {
             let line = |text: &str, size: f32, height: f32| div().text_size(px(size)).line_height(px(height)).child(text.to_owned());
-            div().flex_none().flex().flex_col().gap(px(2.0)).pt(px(22.0)).pr(px(62.0)).pb(px(14.0)).pl(px(PAD_X)).font_family(FONT).text_color(t.hl_text)
+            div().flex_none().flex().flex_col().gap(px(2.0)).pt(px(22.0)).pr(px(62.0)).pb(px(14.0)).pl(px(PAD_X)).app_font().text_color(t.hl_text)
                 .children(e.tagline.as_deref().map(|s| line(s, 28.0, 36.0).font_weight(FontWeight::EXTRA_BOLD)))
                 .children(e.date.as_deref().map(|s| line(s, 17.0, 24.0)))
                 .children(e.version.as_deref().map(|s| line(version_label(s), 14.0, 20.0).text_color(t.hl_text_soft)))

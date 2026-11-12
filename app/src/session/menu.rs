@@ -1,6 +1,6 @@
 //! 참가자를 우클릭하면 뜨는 메뉴: 프로필, 사용자 음량, 음소거 (openMemberMenu, main.js L2128; css L317-323, L391-395).
 //! 구름 화면이 누른 자리에 그리고, 밖을 누르거나 Esc를 누르면 버린다. 길이는 모두 고정 px이다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::style::Unit;
 use crate::ui::slider::{Slider, SliderEvent};
@@ -125,7 +125,7 @@ impl Render for MemberMenu {
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-            .font_family(FONT)
+            .app_font()
             .font_weight(FontWeight::BOLD)
             .text_size(px(17.0))
             .line_height(px(22.0))

@@ -1,5 +1,4 @@
 //! 부품과 화면이 함께 쓰는 꾸밈 도우미: 길이 단위, 색 섞기, 호버 진행도, 글자 너비.
-use crate::home::FONT;
 use gpui_kit::*;
 
 /// 디자인 단위를 픽셀로 바꾸는 배율을 고르는 방식.
@@ -50,7 +49,7 @@ fn measure_with(system: &WindowTextSystem, text: &str, size: f32, weight: FontWe
     if text.is_empty() {
         return 0.0;
     }
-    let run = TextRun { len: text.len(), font: Font { family: FONT.into(), weight, ..Font::default() }, color: black(), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: text.len(), font: Font { weight, ..crate::font::font() }, color: black(), background_color: None, underline: None, strikethrough: None };
     f32::from(system.shape_line(text.to_owned().into(), px(size), &[run], None).width)
 }
 

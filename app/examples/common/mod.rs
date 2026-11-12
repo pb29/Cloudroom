@@ -69,6 +69,7 @@ impl Stage {
     /// 호스트를 만들고 창을 열어 뿌리 화면을 붙인 뒤 호스트를 시작한다. `gpui_kit::init`도 여기서 부른다.
     pub fn open_with(core: AppHandle, events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>, options: WindowOptions, cx: &mut App) -> Self {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         let host = cx.new(|cx| Host::with_core(core, events, cx));
         cx.set_global(Keep(host.clone()));
         let for_window = host.clone();

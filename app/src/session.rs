@@ -1,7 +1,8 @@
 //! 구름 화면: 큰 구름 위의 참가자 목록, 모서리의 떠나기·음소거·더보기 버튼과 그 팝업, 참가자 메뉴.
 //! main.js의 sessionMarkup / sessionControlsMarkup / bindSession과 style.css L95-142, L269-291을 옮겼다.
 //! 구름 상태(`Model`)를 받아 그리고, 바꿀 일은 `SessionEvent`로 알린다. 채팅이 켜진 구름은 참가자 한 줄 옆에 채팅(`chat::ChatPanel`)이 놓인다.
-use crate::home::{Stage, FONT};
+use crate::font::AppFont;
+use crate::home::Stage;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
@@ -656,7 +657,7 @@ impl SessionScreen {
             .grid()
             .grid_cols(if rows.single_column { 1 } else { 2 })
             .gap_x(px(layout::MEMBER_COL_GAP))
-            .font_family(FONT)
+            .app_font()
             .children(cells)
             .into_any_element()
     }
@@ -782,7 +783,7 @@ impl SessionScreen {
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-            .font_family(FONT)
+            .app_font()
             .font_weight(FontWeight::BOLD)
             .text_size(px(20.0))
             .text_color(t.hl_text)
@@ -810,7 +811,7 @@ impl SessionScreen {
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
             .opacity(v)
             .occlude()
-            .child(div().flex_none().w(px(42.0)).font_family(FONT).font_weight(FontWeight::BOLD).text_size(px(16.0)).line_height(px(22.0)).text_color(t.hl_text).child(format!("{}%", self.model.volume)))
+            .child(div().flex_none().w(px(42.0)).app_font().font_weight(FontWeight::BOLD).text_size(px(16.0)).line_height(px(22.0)).text_color(t.hl_text).child(format!("{}%", self.model.volume)))
             .child(self.volume.clone())
     }
 }

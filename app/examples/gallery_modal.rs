@@ -87,6 +87,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         let options = common::window_options(Some("gallery_modal"), cx);
         let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| {
             let home = cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx));

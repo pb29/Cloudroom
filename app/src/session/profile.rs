@@ -1,7 +1,7 @@
 //! 참가자 프로필 창 (profileDialogMarkup, main.js L1482; css L246-253, L300-308).
 //! 뿌리 화면이 구름 화면 위에 그리고, 닫으라는 사건을 받으면 버린다. 길이는 모두 고정 px이다.
 use crate::emoji;
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face};
@@ -128,7 +128,7 @@ impl Render for ProfileDialog {
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-            .font_family(FONT)
+            .app_font()
             .text_color(t.hl_text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().mb(px(20.0)).flex().items_center().gap(px(18.0)).child(icon).child(names.min_w_0().flex().flex_col().gap(px(2.0))))

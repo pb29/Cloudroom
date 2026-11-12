@@ -1,6 +1,7 @@
 //! 계정 입력 단계 카드(가입·로그인·사용자명·별명). main.js promptMarkup()과 style.css의 .setup-* 규칙을 옮겼다.
 //! 화면은 `PromptView`와 테마의 함수이고, 사용자의 동작만 `PromptEvent`로 알린다.
-use crate::home::{Stage, FONT};
+use crate::font::AppFont;
+use crate::home::Stage;
 use crate::theme::{self, Theme, ThemeId};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use crate::ui::style::Unit;
@@ -90,7 +91,7 @@ fn pill_face(look: Rc<Cell<Look>>, label: String) -> FaceFn {
         let t = look.get().theme;
         let bg = crate::ui::style::lerp_rgba(t.hl, t.hl_dark, crate::ui::style::hover_progress(f.scale, 1.03));
         div().size_full().flex().items_center().justify_center().rounded(px(10.0 * f.u)).bg(bg).text_color(t.on_accent)
-            .font_family(FONT).text_size(px(PILL_FONT * f.u)).line_height(px(PILL_FONT * f.u * LH)).child(label.clone()).into_any_element()
+            .app_font().text_size(px(PILL_FONT * f.u)).line_height(px(PILL_FONT * f.u * LH)).child(label.clone()).into_any_element()
     })
 }
 
@@ -194,7 +195,7 @@ impl Render for PromptCard {
         let root = div().size_full().relative().overflow_hidden().bg(t.sky).child(sky_layer);
         let Some(v) = &self.view else { return root };
 
-        let text = |s: String, size: f32| div().font_family(FONT).text_size(px(size * u)).line_height(px(size * u * LH)).child(s);
+        let text = |s: String, size: f32| div().app_font().text_size(px(size * u)).line_height(px(size * u * LH)).child(s);
         let mut card = div().w(px(CARD_W * u)).flex().flex_col().pt(px(28.0 * u)).pb(px(26.0 * u)).px(px(30.0 * u))
             .rounded(px(14.0 * u)).bg(t.surface).shadow(vec![theme::box_shadow(t.pal.card_shadow, u)]).text_color(t.hl_text);
         if !v.heading.is_empty() {
@@ -210,7 +211,7 @@ impl Render for PromptCard {
         }
         let input_pl = if v.prefix.is_some() { 2.0 } else { 0.0 };
         wrap = wrap.child(div().flex_1().min_w_0().h(px(58.0 * u)).flex().items_center().pl(px(input_pl * u)).pr(px(8.0 * u))
-            .font_family(FONT).text_size(px(23.0 * u)).line_height(px(23.0 * u * 1.2)).child(self.field.clone()));
+            .app_font().text_size(px(23.0 * u)).line_height(px(23.0 * u * 1.2)).child(self.field.clone()));
         if v.eye_visible {
             // 눈 버튼: 호버하면 hl-pale-2 배경. 비밀번호가 보이는 동안에는 사선을 긋는다.
             let hover_bg = theme::rgba(t.pal.hl_pale_2);

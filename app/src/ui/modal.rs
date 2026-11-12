@@ -1,6 +1,6 @@
 //! 모달 카드와 뒤 배경. style.css의 .modal-backdrop / .modal-card (L208~222)를 옮겼다.
 //! 카드는 `position: fixed` 안의 고정 px이라 무대 배율을 곱하지 않는다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{self, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
@@ -114,7 +114,7 @@ fn face(theme: Theme, kind: ModalKind, label: SharedString) -> FaceFn {
             ModalKind::Cancel => (lerp_rgba(theme::rgba(theme.pal.hl_pale_2), theme::rgba(theme.pal.hl_soft), p), lerp_rgba(theme.hl_text, theme.on_accent, p)),
         };
         div().size_full().flex().items_center().justify_center().rounded(px(10.0 * f.u)).bg(bg).text_color(fg)
-            .font_family(FONT).font_weight(FontWeight::BOLD).text_size(px(BTN_FONT * f.u)).line_height(px(BTN_FONT * f.u * 1.2))
+            .app_font().font_weight(FontWeight::BOLD).text_size(px(BTN_FONT * f.u)).line_height(px(BTN_FONT * f.u * 1.2))
             .child(label.clone()).into_any_element()
     })
 }
@@ -205,7 +205,7 @@ impl Render for Modal {
         });
         // 버튼이 없는 카드(연결 끊김)는 메시지 아래 여백도 없다 (css L241).
         let gap = if self.buttons.is_empty() { 0.0 } else { MSG_GAP };
-        let message = div().w_full().flex().flex_col().mb(px(gap)).font_family(FONT).font_weight(FontWeight::BOLD)
+        let message = div().w_full().flex().flex_col().mb(px(gap)).app_font().font_weight(FontWeight::BOLD)
             .text_size(px(MSG_SIZE)).line_height(px(MSG_LINE)).text_color(t.hl_text).children(lines);
         let buttons = div().flex().flex_row().justify_center().gap(px(BTN_GAP)).children(self.buttons.iter().cloned());
 

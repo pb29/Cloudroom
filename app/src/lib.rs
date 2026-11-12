@@ -5,6 +5,7 @@ pub mod chat_icons;
 pub mod embedded;
 pub mod emoji;
 pub mod emoji_picker;
+pub mod font;
 pub mod home;
 pub mod host;
 pub mod layers;

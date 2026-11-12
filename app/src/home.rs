@@ -1,4 +1,5 @@
 //! 홈 화면(구름 띄우기 / 구름 찾기). style.css의 .greeting, .create-cloud, .find-title, .code-entry, .search-button 좌표를 그대로 옮겼다.
+use crate::font::AppFont;
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::style::Unit;
@@ -10,8 +11,6 @@ use cloudroom_logic::{fields, format, layout, session::NoticeAnchor};
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-/// style.css 글꼴 순서에서 플랫폼에 맞는 것. macOS는 Apple SD Gothic Neo, 윈도우는 Malgun Gothic.
-pub const FONT: &str = if cfg!(target_os = "macos") { "Apple SD Gothic Neo" } else { "Malgun Gothic" };
 
 /// 설계 좌표(951x692)를 창 좌표로 바꾸는 배율과 위치. 창을 덮도록 가로세로 비율을 지킨 채 커진다.
 #[derive(Clone, Copy)]
@@ -108,7 +107,7 @@ impl Home {
                     sky::paint_cloud(window, &t, f32::from(b.origin.x), f32::from(b.origin.y), u, u * cloud.scale, cloud.shadow_alpha, cloud.sigma);
                 }).absolute().size_full())
                 .child(div().absolute().left(px(label_at.0 * u)).top(px(label_at.1 * u)).w(px(458.0 * u)).h(px(110.0 * u)).flex().items_center().justify_center()
-                    .font_family(FONT).text_size(px(44.0 * u)).text_color(t.hl_text).child("구름 띄우기"))
+                    .app_font().text_size(px(44.0 * u)).text_color(t.hl_text).child("구름 띄우기"))
                 .into_any_element()
         })).on_click(emit(HomeEvent::Create)));
         // 찾기 버튼.
@@ -230,7 +229,7 @@ impl Render for Home {
         let (ecx, ecy) = (ENTRY.x + ENTRY.w / 2.0, ENTRY.y + ENTRY.h / 2.0);
         let ex = |x: f32| st.x(ecx + (ENTRY.x + x - ecx) * f);
         let ey = |y: f32| st.y(ecy + (ENTRY.y + y - ecy) * f);
-        let text = |v: &str, size: f32, color: Rgba| div().font_family(FONT).text_size(st.s(size)).text_color(color).child(v.to_owned());
+        let text = |v: &str, size: f32, color: Rgba| div().app_font().text_size(st.s(size)).text_color(color).child(v.to_owned());
         let sky_layer = canvas(|_, _, _| (), move |_, _, window, _| {
             // 홈 배경 캔버스의 큰 구름. 작은 구름은 구름 띄우기 버튼이 그린다.
             for c in layout::HOME_BACKGROUND_CANVAS_CLOUDS {
@@ -245,7 +244,7 @@ impl Render for Home {
         // 브라우저는 안내 문구를 34px 글줄의 기준선에 맞추므로 조금 내려 그린다.
         let code_drop = if empty { 6.0 } else { 0.0 };
         let code = div().absolute().left(ex(18.0)).top(ey(10.0)).w(st.s(205.0 * f)).h(st.s(60.0 * f)).pt(st.s(code_drop * f)).flex().items_center()
-            .font_family(FONT).text_size(st.s(code_size * f)).line_height(st.s(code_size * f * 1.2)).child(self.code.clone());
+            .app_font().text_size(st.s(code_size * f)).line_height(st.s(code_size * f * 1.2)).child(self.code.clone());
         // 참가 버튼: 커지지 않고 호버 때 배경과 아이콘 색만 바뀐다.
         let (hover_bg, hover_fg) = (t.enter_hover_bg, t.enter_hover_fg);
         let enter = div().id("enter").group("enter").absolute().left(ex(221.0)).top(ey(10.0)).w(st.s(52.0 * f)).h(st.s(60.0 * f))

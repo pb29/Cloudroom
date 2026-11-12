@@ -1,7 +1,7 @@
 //! 화면 모서리에 뜨는 것들: 왼쪽 위의 업데이트 팝업과 개발 빌드 표시, 연결 끊김 창 위에 남는 설정 물방울.
 //! main.js updatePopupMarkup(L2924)과 mountDevBadge(L1561), style.css L49-50, L237-239, L242를 옮겼다.
 //! 모두 #stage 밖의 fixed라서 길이는 고정 px이다.
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
@@ -65,7 +65,7 @@ fn button_face(theme: Theme, label: &'static str) -> FaceFn {
         // 호버 배경은 배율 전환을 따라 섞는다.
         let bg = lerp_rgba(theme.hl, theme.hl_dark, hover_progress(f.scale, BUTTON_HOVER));
         div().size_full().flex().items_center().justify_center().rounded(px(BUTTON_RADIUS * f.u)).bg(bg).text_color(theme.on_accent)
-            .font_family(FONT).font_weight(FontWeight::BOLD).text_size(px(POPUP_FONT * f.u)).line_height(px(POPUP_LINE * f.u))
+            .app_font().font_weight(FontWeight::BOLD).text_size(px(POPUP_FONT * f.u)).line_height(px(POPUP_LINE * f.u))
             .child(label).into_any_element()
     })
 }
@@ -131,7 +131,7 @@ impl Render for UpdatePopup {
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-            .font_family(FONT)
+            .app_font()
             .font_weight(FontWeight::BOLD)
             .text_size(px(POPUP_FONT))
             .line_height(px(POPUP_LINE))
@@ -198,7 +198,7 @@ impl Render for DevBadge {
             .justify_center()
             .rounded(px(8.0))
             .whitespace_nowrap()
-            .font_family(FONT)
+            .app_font()
             .text_size(px(BADGE_FONT))
             .line_height(px(BADGE_LINE))
             .text_color(white())

@@ -2,7 +2,7 @@
 //! 화면이 함께 쓰는 기본 부품. main.js showToast + style.css .toast 를 옮겼다.
 //! 화면 뿌리(창 전체를 덮는 relative 요소)에 하나만 두면 스스로 위쪽 가운데에 자리 잡는다.
 //! 여러 개가 오면 아래로 쌓인다 (옛 클라이언트와 달리 덮어쓰지 않는다).
-use crate::home::FONT;
+use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
@@ -296,7 +296,7 @@ fn action_face(theme: &Theme, label: &str, f: &Face) -> AnyElement {
         .rounded(px(ACTION_RADIUS * f.u))
         .bg(bg)
         .text_color(theme.on_accent)
-        .font_family(FONT)
+        .app_font()
         .font_weight(FontWeight::BOLD)
         .text_size(px(FONT_SIZE * f.u))
         .line_height(px(LINE * f.u))
@@ -347,7 +347,7 @@ impl Render for Toast {
                 .rounded(px(RADIUS))
                 .bg(t.surface)
                 .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-                .font_family(FONT)
+                .app_font()
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(FONT_SIZE))
                 .line_height(px(LINE))

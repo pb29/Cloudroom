@@ -2,7 +2,8 @@
 //! style.css의 .settings-* (L154-170, L227)와 main.js settingsMarkup / bindSettings를 옮겼다.
 //! 탭의 내용은 `settings/` 아래의 다섯 화면이다. 설정 값(`Model`)을 받아 그리고, 바꿀 일은 `TabEvent`로 알린다.
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
-use crate::home::{Stage, FONT};
+use crate::font::AppFont;
+use crate::home::Stage;
 use crate::svgpath::{self, Seg};
 use crate::theme::{rgba, Theme};
 use crate::ui::button::{Button, ButtonSpec, Face};
@@ -311,7 +312,7 @@ impl SettingsPanel {
                             (lerp_rgba(Rgba { a: 0.0, ..soft }, soft, v), lerp_rgba(t.hl_text_soft, t.on_accent, v), FontWeight::NORMAL)
                         };
                         div().size_full().px(px(10.0 * f.u)).flex().items_center().rounded(px(9.0 * f.u)).bg(bg).text_color(fg)
-                            .font_family(FONT).font_weight(weight).text_size(px(layout::SETTINGS_TAB_FONT * f.u)).line_height(px(layout::SETTINGS_TAB_FONT * f.u * 1.2))
+                            .app_font().font_weight(weight).text_size(px(layout::SETTINGS_TAB_FONT * f.u)).line_height(px(layout::SETTINGS_TAB_FONT * f.u * 1.2))
                             .child(id.label()).into_any_element()
                     }))
                     .on_click(move |_, cx| {
@@ -501,7 +502,7 @@ impl Render for SettingsPanel {
             .justify_end()
             .items_center()
             .cursor_pointer()
-            .font_family(FONT)
+            .app_font()
             .text_size(st.s(VERSION_FONT))
             .line_height(st.s(VERSION_LINE))
             .text_color(version_color)
@@ -528,7 +529,7 @@ impl Render for SettingsPanel {
                 .flex()
                 .justify_end()
                 .items_center()
-                .font_family(FONT)
+                .app_font()
                 .text_size(st.s(BUILD_FONT))
                 .line_height(st.s(BUILD_LINE))
                 .text_color(if self.build_hovered { t.hl_text } else { rgba(t.pal.muted_note) })

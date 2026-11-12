@@ -1,5 +1,5 @@
 //! 버튼 갤러리: 호버 스케일 버튼 세 가지.
-use cloudroom_app::home::FONT;
+use cloudroom_app::font::AppFont;
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use cloudroom_app::ui::style::Unit;
 use gpui_kit::*;
@@ -22,7 +22,7 @@ fn stroke(window: &mut Window, origin: Point<Pixels>, size: f32, width: f32, col
 /// 글자만 있는 얼굴.
 fn text_face(label: &'static str, size: f32, bold: bool, bg: Option<u32>, fg: u32, radius: f32) -> FaceFn {
     Rc::new(move |f: &Face, _, _| {
-        let mut d = div().size_full().flex().items_center().justify_center().font_family(FONT)
+        let mut d = div().size_full().flex().items_center().justify_center().app_font()
             .text_size(px(size * f.u)).line_height(px(size * f.u * 1.2)).text_color(rgb(fg)).rounded(px(radius * f.u));
         if let Some(bg) = bg { d = d.bg(rgb(bg)); }
         if bold { d = d.font_weight(FontWeight::BOLD); }
@@ -69,6 +69,7 @@ impl Render for Gallery {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         // 창이 닫히면 프로세스도 끝낸다.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {

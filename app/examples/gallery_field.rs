@@ -1,5 +1,5 @@
 //! 갤러리: 글자 입력 칸 세 종(비밀번호·방 코드·채팅). `GALLERY_AUTO=1`이면 자동 점검 후 스스로 끝낸다.
-use cloudroom_app::home::FONT;
+use cloudroom_app::font::AppFont;
 use cloudroom_app::ui::field::{ChatField, FieldColors, FieldEvent, FieldSpec, TextField};
 use cloudroom_logic::chat_rules::CHAT_MAX_LEN;
 use cloudroom_logic::fields::{clamp_utf16, normalize_room_code, ROOM_CODE_LEN};
@@ -64,7 +64,7 @@ impl Render for Gallery {
         div()
             .size_full()
             .bg(rgb(0x8fd3f4))
-            .font_family(FONT)
+            .app_font()
             .p(px(24.0))
             .flex()
             .flex_col()
@@ -111,6 +111,7 @@ fn main() {
     let auto = std::env::var("GALLERY_AUTO").is_ok_and(|v| v == "1");
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(420.0), px(360.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("gallery_field".into()), ..Default::default() }),

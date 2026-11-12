@@ -11,6 +11,7 @@ fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cloudroom_app::font::init(cx);
         let options = common::app_window_options(Some("gallery_home"), cx);
         let (handle, home) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx))).expect("window");
         // 누른 동작을 그대로 찍어 본다.
