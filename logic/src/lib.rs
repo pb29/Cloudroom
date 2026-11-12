@@ -4,6 +4,7 @@ pub mod account;
 pub mod changelog;
 pub mod chat;
 pub mod chat_rules;
+pub mod chat_scroll;
 pub mod fields;
 pub mod format;
 pub mod layout;

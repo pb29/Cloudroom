@@ -14,13 +14,14 @@ use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::style::{lerp_rgba, measure};
 use cloudroom_logic::chat::{self, ChatState, MessageKind};
 use cloudroom_logic::chat_rules::{self, fit_chat_nick, is_draft_empty, CHAT_MAX_LEN};
+use cloudroom_logic::chat_scroll::{Follow, List, MarkerStep, Measured};
 use cloudroom_logic::layout;
 use cloudroom_logic::links::Segment;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// 머리글: 이모지, 별명, 시각.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,8 +145,6 @@ const SEND_BOTTOM: f32 = 10.0;
 const SEND_BOTTOM_MULTI: f32 = -34.0;
 /// 보내기 버튼이 흔들리는 시간 (css L412).
 const SHAKE_MS: f32 = 420.0;
-/// 이만큼 위로 올리면 이전 기록을 더 그린다 (main.js L2024).
-const OLDER_AT: f32 = 60.0;
 /// "링크 연결" 안내의 높이와, 링크나 패널 가장자리와의 간격 (css L373, main.js L1234).
 const LINK_TIP_H: f32 = 32.0;
 const LINK_TIP_GAP: f32 = 6.0;
@@ -210,15 +209,6 @@ struct SendLook {
     dim: bool,
 }
 
-/// 다음에 그린 뒤 맞출 스크롤 위치.
-#[derive(Clone, Copy, PartialEq)]
-enum Pending {
-    /// 읽지 않은 구분선이 위에서 20% 자리에 올 때까지만 내린다.
-    Marker,
-    /// 이전 기록을 더 그린 뒤에도 맨 아래에서 이만큼 떨어져 있게 한다.
-    FromBottom(f32),
-}
-
 /// 포인터가 올라가 있는 링크.
 #[derive(Clone, Copy, PartialEq)]
 struct Hover {
@@ -248,15 +238,10 @@ pub struct ChatPanel {
     calm: Transition,
     calm_alpha: Transition,
     calm_text: String,
-    /// 맨 아래에 붙어 있는지. 붙어 있으면 내용이나 창 크기가 바뀌어도 맨 아래를 지킨다 (chatScrollState.stick).
-    stick: bool,
-    /// 마지막으로 본 스크롤 위치. 달라졌으면 스크롤된 것이다.
-    seen_top: f32,
-    /// 이때까지의 스크롤은 사용자가 한 것으로 보지 않는다 (chatSuppressUntil).
-    suppress_until: Instant,
-    pending: Option<Pending>,
-    marker_armed: bool,
-    loading_older: bool,
+    /// 어디를 보고 있을지 정하는 규칙. 여기서는 재서 넘기고 정한 대로 옮긴다.
+    follow: Follow,
+    /// 규칙에 넘기는 시각의 기준점.
+    born: Instant,
     /// 읽지 않은 구분선의 창 좌표 y. 그릴 때마다 다시 잰다.
     marker_y: Rc<Cell<Option<f32>>>,
     hover: Option<Hover>,
@@ -317,7 +302,6 @@ impl ChatPanel {
             })
         });
 
-        let now = Instant::now();
         Self {
             theme,
             model,
@@ -335,12 +319,8 @@ impl ChatPanel {
             calm: Transition::new(0.05, 140, Easing::EASE),
             calm_alpha: Transition::new(0.0, 120, Easing::EASE),
             calm_text: String::new(),
-            stick: true,
-            seen_top: 0.0,
-            suppress_until: now,
-            pending: None,
-            marker_armed: false,
-            loading_older: false,
+            follow: Follow::new(),
+            born: Instant::now(),
             marker_y: Rc::new(Cell::new(None)),
             hover: None,
             link_tip: Transition::new(0.0, 150, Easing::EASE),
@@ -364,13 +344,23 @@ impl ChatPanel {
         f32::from(self.handle.max_offset().y).max(0.0)
     }
 
-    /// 맨 아래를 보고 있는지 (nearChatBottom, main.js L1077).
-    pub fn at_bottom(&self) -> bool {
-        chat::near_bottom(f64::from(self.max_scroll()), f64::from(self.scroll_top()), 0.0)
+    /// 지금 잰 스크롤 값.
+    fn measured(&self) -> Measured {
+        Measured { top: f64::from(self.scroll_top()), max: f64::from(self.max_scroll()) }
     }
 
-    fn suppress(&mut self) {
-        self.suppress_until = Instant::now() + Duration::from_millis(u64::from(chat::SCROLL_SUPPRESS_MS));
+    /// 규칙에 넘기는 시각(ms).
+    fn now_ms(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64
+    }
+
+    /// 맨 아래를 보고 있는지 (nearChatBottom, main.js L1077).
+    pub fn at_bottom(&self) -> bool {
+        self.measured().at_bottom()
+    }
+
+    fn scroll_to(&self, top: f64) {
+        self.handle.set_offset(point(px(0.0), px(-(top as f32))));
     }
 
     /// 새 채팅 상태와 테마를 받는다.
@@ -394,14 +384,7 @@ impl ChatPanel {
         if model.rev != self.model.rev {
             // 줄 번호가 달라지므로 링크 안내는 거둔다.
             self.set_hover(None, cx);
-            // 이전 기록이 앞에 붙었으면 보던 자리를 지킨다 (showOlderChat, main.js L1013).
-            if self.loading_older {
-                self.loading_older = false;
-                if model.lines.len() > self.model.lines.len() {
-                    self.pending = Some(Pending::FromBottom(self.max_scroll() - self.scroll_top()));
-                    self.stick = false;
-                }
-            }
+            self.follow.lines_changed(model.lines.len() > self.model.lines.len(), self.measured());
         }
         self.model = model;
         cx.notify();
@@ -419,25 +402,15 @@ impl ChatPanel {
 
     /// 채팅 한 줄이 붙었다. 어디까지 내릴지 정한다 (receiveChat, main.js L1188-1197).
     pub fn received(&mut self, mine: bool, inactive: bool, cx: &mut Context<Self>) {
-        // 구분선이 정말 있는지는 그린 뒤에 안다. 없으면 맨 아래로 내린다.
-        match chat::scroll_after_receive(mine, self.at_bottom(), inactive, true) {
-            chat::ScrollPlan::StickBottom => self.stick = true,
-            chat::ScrollPlan::Keep => self.stick = false,
-            chat::ScrollPlan::UpToUnreadMarker => {
-                self.stick = false;
-                self.pending = Some(Pending::Marker);
-                self.marker_armed = false;
-            }
-        }
-        self.suppress();
+        self.follow.received(mine, inactive, self.measured(), self.now_ms());
         cx.notify();
     }
 
     /// 구름에 들어와 기록을 새로 받았다. 맨 아래에서 시작하고 입력 칸에는 초안을 넣는다 (restoreChat, main.js L1202).
     pub fn restored(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
-        (self.stick, self.pending, self.loading_older, self.shake_at) = (true, None, false, None);
+        self.follow.restored(self.now_ms());
+        self.shake_at = None;
         self.set_hover(None, cx);
-        self.suppress();
         self.field.update(cx, |f, cx| f.set_value(draft, window, cx));
         cx.notify();
     }
@@ -497,8 +470,8 @@ impl ChatPanel {
 
     /// 맨 위로 올린다 (갤러리 캡처용).
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
-        self.stick = false;
-        self.handle.set_offset(point(px(0.0), px(0.0)));
+        self.follow.release();
+        self.scroll_to(0.0);
         cx.notify();
     }
 
@@ -517,37 +490,30 @@ impl ChatPanel {
         cx.notify();
     }
 
-    /// 읽지 않은 구분선이 위에서 20% 자리를 넘지 않게 내린다. 구분선이 없으면 맨 아래로 간다 (main.js L1193-1197).
+    /// 읽지 않은 구분선의 자리를 재서 넘기고, 정해진 데까지 내린다 (main.js L1193-1197).
     fn apply_marker(&mut self, cx: &mut Context<Self>) {
-        if self.pending.take() != Some(Pending::Marker) {
-            return;
+        let (view, at) = (self.view.get(), self.measured());
+        let marker_top = self.marker_y.get().map(|y| f64::from(y - f32::from(view.origin.y)) + at.top);
+        match self.follow.marker_measured(marker_top, at, f64::from(f32::from(view.size.height)), self.now_ms()) {
+            MarkerStep::Idle => return,
+            MarkerStep::ScrollTo(top) => self.scroll_to(top),
+            MarkerStep::Bottom => {}
         }
-        let view = self.view.get();
-        match self.marker_y.get() {
-            Some(y) => {
-                let (top, max) = (f64::from(self.scroll_top()), f64::from(self.max_scroll()));
-                let marker_top = f64::from(y - f32::from(view.origin.y)) + top;
-                let target = chat::limited_scroll_top(max, top, marker_top, f64::from(f32::from(view.size.height)));
-                self.handle.set_offset(point(px(0.0), px(-(target as f32))));
-            }
-            None => self.stick = true,
-        }
-        self.suppress();
         cx.notify();
     }
 
     /// 스크롤 영역 안에 그릴 내용. 이전 기록이 앞에 붙은 첫 그림에서는 새 높이를 먼저 재서 보던 자리를 지킨다.
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(Pending::FromBottom(from_bottom)) = self.pending {
-            self.pending = None;
+        if self.follow.placing() {
             let view = self.view.get();
+            let mut new_max = None;
             if view.size.width > px(0.0) {
                 let mut probe = self.list(true, window, cx);
                 let content = probe.layout_as_root(size(AvailableSpace::Definite(view.size.width), AvailableSpace::MinContent), window, cx);
-                let max = f32::from(content.height - view.size.height).max(0.0);
-                let top = (max - from_bottom).clamp(0.0, max);
-                self.handle.set_offset(point(px(0.0), px(-top)));
-                self.seen_top = top;
+                new_max = Some(f64::from(f32::from(content.height - view.size.height)));
+            }
+            if let Some(top) = self.follow.placed(new_max) {
+                self.scroll_to(top);
             }
         }
         self.list(false, window, cx)
@@ -676,35 +642,30 @@ impl Render for ChatPanel {
                 // 링크가 보이지 않으면 가운데로 옮기고, 다음에 그릴 때 자리를 잡는다.
                 self.forced_scrolled = true;
                 let top = (self.scroll_top() + f32::from(rect.center().y - view.center().y)).clamp(0.0, self.max_scroll());
-                self.handle.set_offset(point(px(0.0), px(-top)));
-                (self.stick, self.seen_top) = (false, top);
+                self.scroll_to(f64::from(top));
+                self.follow.jumped(f64::from(top));
             } else {
                 (self.forced_hover, self.forced_scrolled) = (None, false);
                 self.set_hover(Some((hover, rect)), cx);
             }
         }
 
-        // 스크롤 위치가 달라졌으면 붙어 있는지를 다시 정하고, 사용자가 한 것이면 읽음과 이전 기록을 살핀다 (main.js L2021-2025).
-        let (top, max) = (self.scroll_top(), self.max_scroll());
-        if (top - self.seen_top).abs() > 0.01 {
-            self.seen_top = top;
-            self.stick = chat::near_bottom(f64::from(max), f64::from(top), 0.0);
-            if self.forced_hover.is_none() {
-                self.set_hover(None, cx);
-            }
-            if now >= self.suppress_until {
-                self.check_seen(cx);
-            }
-            if top < OLDER_AT && self.model.has_older && !self.loading_older && self.pending.is_none() {
-                self.loading_older = true;
-                cx.emit(ChatEvent::Older);
-            }
+        // 잰 값을 넘기고, 규칙이 정한 대로 알리고 옮긴다 (main.js L2021-2025).
+        let list = List { has_older: self.model.has_older, has_unread: self.model.has_unread };
+        let step = self.follow.frame(self.measured(), list, self.now_ms());
+        if step.moved && self.forced_hover.is_none() {
+            self.set_hover(None, cx);
         }
-        if self.stick {
+        if step.seen {
+            cx.emit(ChatEvent::Seen);
+        }
+        if step.older {
+            cx.emit(ChatEvent::Older);
+        }
+        if step.to_bottom {
             self.handle.scroll_to_bottom();
         }
-        if self.pending == Some(Pending::Marker) && !self.marker_armed {
-            self.marker_armed = true;
+        if step.measure_marker {
             cx.on_next_frame(window, |this, _, cx| this.apply_marker(cx));
         }
 
