@@ -15,7 +15,7 @@ fn main() {
     let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(30);
     let create: Option<PathBuf> = args.iter().position(|a| a == "--create").and_then(|at| args.get(at + 1)).map(PathBuf::from);
     let url = cloudroom_core::load_settings().server_url;
-    assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
+    assert!(url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {url}");
     let (core, events) = cloudroom_core::start(assets::resources_dir());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -41,8 +41,13 @@ fn main() {
                 executor.timer(Duration::from_millis(2500)).await;
                 let home = cx.update(|cx| root.read(cx).home().clone());
                 cx.update(|cx| home.update(cx, |_, cx| cx.emit(HomeEvent::Create)));
-                executor.timer(Duration::from_millis(1500)).await;
-                let code = cx.update(|cx| host.read(cx).room.code.clone());
+                // 구름이 생길 때까지 기다린다. Windows에서는 1.5초로 모자랄 때가 있었다.
+                let mut code = String::new();
+                for _ in 0..50 {
+                    executor.timer(Duration::from_millis(300)).await;
+                    code = cx.update(|cx| host.read(cx).room.code.clone());
+                    if !code.is_empty() { break; }
+                }
                 std::fs::create_dir_all(&dir).ok();
                 let _ = std::fs::write(dir.join("code.txt"), &code);
                 println!("soak: created {code}");

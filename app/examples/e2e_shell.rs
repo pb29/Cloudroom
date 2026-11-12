@@ -37,7 +37,7 @@ mod mac {
             return;
         };
         let url = cloudroom_core::load_settings().server_url;
-        assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
+        assert!(url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {url}");
         let agent = std::path::PathBuf::from(std::env::var("HOME").expect("HOME")).join("Library/LaunchAgents/Cloudroom.plist");
         let (core, events) = cloudroom_core::start(assets::resources_dir());
         let app = gpui_kit::application();

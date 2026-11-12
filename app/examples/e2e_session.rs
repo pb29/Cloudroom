@@ -25,7 +25,7 @@ fn main() {
     let _ = std::fs::remove_file(out.join("peer-leave.txt"));
     // 실제 서버와 실제 설정을 건드리지 않게, 켜기 전에 설정 파일이 로컬 주소를 가리키는지 확인한다.
     let url = cloudroom_core::load_settings().server_url;
-    assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
+    assert!(url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {url}");
     let (core, events) = cloudroom_core::start(assets::resources_dir());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -269,6 +269,9 @@ fn main() {
             shot(cx, "10_rejoined");
             // 서버가 꺼지면 화면은 그대로 두고 연결 끊김 창을 띄운 채 다시 연결을 시도한다.
             if let Some(pid) = server_pid {
+                #[cfg(windows)]
+                let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid]).output();
+                #[cfg(not(windows))]
                 let _ = std::process::Command::new("kill").arg(&pid).status();
                 wait(5000).await;
                 check("서버가 꺼지면 연결 끊김 창이 뜸", cx.update(|cx| host.read(cx).session.is_offline()) && view(cx) == View::Session);

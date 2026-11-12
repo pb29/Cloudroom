@@ -15,7 +15,7 @@ fn main() {
     std::fs::create_dir_all(&out).ok();
     // 실제 서버로 나가지 않게, 켜기 전에 설정 파일이 로컬 서버를 가리키는지 확인한다.
     let url = cloudroom_core::load_settings().server_url;
-    assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
+    assert!(url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {url}");
     let (core, events) = cloudroom_core::start(assets::resources_dir());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);

@@ -17,7 +17,7 @@ fn main() {
     let id = std::env::args().nth(2).unwrap_or_else(|| format!("e2e{}", millis % 100_000_000));
     std::fs::create_dir_all(&out).ok();
     let url = cloudroom_core::load_settings().server_url;
-    assert!(url.starts_with("http://localhost"), "로컬 서버가 아니다: {url}");
+    assert!(url.starts_with("http://localhost") || url.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {url}");
     let (core, events) = cloudroom_core::start(assets::resources_dir());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
