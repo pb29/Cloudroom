@@ -23,7 +23,7 @@ function Build([string]$cargoArgs) {
     if ($LASTEXITCODE -ne 0) { throw "빌드 실패: cargo build $cargoArgs" }
 }
 Build "-p cloudroom-server"
-Build "-p cloudroom-app --example e2e_settings --example e2e_session --example e2e_account --example soak"
+Build "-p cloudroom-app --example e2e_settings --example e2e_shell --example e2e_session --example e2e_account --example soak"
 Build "-p cloudroom-core --example e2e_peer"
 
 # 점검마다 새 앱 폴더를 쓴다. 설정 내용을 받아 적고 그 폴더를 CLOUDROOM_HOME으로 둔다.
@@ -57,7 +57,9 @@ try {
     Use-Home "settings" $guest
     Run "$bin\examples\e2e_settings.exe `"$Out\settings`"" "PASS|FAIL|panicked"
 
-    Write-Output "== e2e_shell: macOS에서만 돈다 (Windows 판은 아직 없다)"
+    Write-Output "== e2e_shell (플랫폼 셸: 닫기, 트레이, 중복 실행, 시스템 시작 항목)"
+    Use-Home "shell" $guest
+    Run "$bin\examples\e2e_shell.exe" "PASS|FAIL|SKIP|panicked"
 
     New-Item -ItemType Directory -Force "$Out\session", "$Out\server-data" | Out-Null
     $env:PORT = $port
