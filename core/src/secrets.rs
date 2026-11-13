@@ -99,6 +99,12 @@ pub fn on_save(vault: &dyn Vault, token: Option<&str>, log: &dyn Fn(String)) -> 
     }
 }
 
+/// 제거할 때 사용자 데이터를 지우면서 보안 저장소의 로그인 토큰도 지운다. (시험과 점검 실행에서는 건드리지 않는다)
+pub fn purge() {
+    if vault_disabled() { return; }
+    let _ = OsVault::new().delete();
+}
+
 // 저장소가 지금 담고 있다고 아는 값. 설정을 저장할 때마다 보안 저장소를 부르지 않으려고 기억해 둔다.
 static KNOWN: Mutex<Option<Option<String>>> = Mutex::new(None);
 

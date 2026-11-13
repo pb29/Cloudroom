@@ -11,6 +11,8 @@ mod macos_input;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod updater;
+#[cfg(windows)]
+pub mod velopack_update;
 pub mod mixer;
 pub mod audio;
 pub mod soundcore;
@@ -850,7 +852,14 @@ pub fn is_dev_build() -> bool {
 
 pub async fn check_update(server_url: String) -> Result<Option<updater::UpdateInfo>, String> {
     if is_dev_build() { return Ok(None); }
-    updater::check(&server_url, env!("CARGO_PKG_VERSION")).await
+    find_update(&server_url).await
+}
+
+// 새 버전이 있는지 확인한다. Velopack으로 설치된 Windows 앱은 Velopack 피드를, 그 밖에는 서버의 version 파일을 본다.
+async fn find_update(server_url: &str) -> Result<Option<updater::UpdateInfo>, String> {
+    #[cfg(windows)]
+    if let Some(result) = velopack_update::check(server_url).await { return result; }
+    updater::check(server_url, env!("CARGO_PKG_VERSION")).await
 }
 
 // 화면(JS)이 업데이트 팝업을 그리는 데 쓰는 상태. 시작할 때 Rust가 정하고, 화면은 준비되면 읽어 가거나 이벤트로 받는다.
@@ -873,7 +882,7 @@ pub fn update_state() -> Option<serde_json::Value> {
 pub async fn startup_update(app: &crate::shim::AppHandle) -> Option<updater::UpdateInfo> {
     if is_dev_build() { return None; }
     let server_url = load_settings().server_url;
-    let info = match updater::check(&server_url, env!("CARGO_PKG_VERSION")).await {
+    let info = match find_update(&server_url).await {
         Ok(info) => info?,
         Err(error) => { diagnostic_log(format!("startup update check failed: {error}")); return None; }
     };
@@ -895,6 +904,17 @@ pub async fn apply_update(app: crate::shim::AppHandle, info: updater::UpdateInfo
 }
 
 pub async fn download_and_install(app: &crate::shim::AppHandle, info: &updater::UpdateInfo) -> Result<(), String> {
+    // Velopack 업데이트: 변경분을 받고 재시작하면서 적용한다. 성공하면 이 프로세스는 여기서 끝난다.
+    #[cfg(windows)]
+    if velopack_update::is_velopack_update(info) {
+        let emitter = app.clone();
+        let result = velopack_update::download_and_restart(&load_settings().server_url, info, move |received, total| {
+            let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
+        })
+        .await;
+        if let Err(error) = &result { diagnostic_log(format!("velopack update failed: {error}")); }
+        return result;
+    }
     let staging = updater::staging_path(&info.url)?;
     let emitter = app.clone();
     let downloaded = updater::download(info, &staging, move |received, total| {
@@ -1158,7 +1178,7 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
         }
         // 업데이트 확인은 3시간(10초 x 1080)마다. 개발 빌드는 확인하지 않는다.
         if ticks % 1080 == 0 && !is_dev_build() {
-            match updater::check(&server_url, env!("CARGO_PKG_VERSION")).await {
+            match find_update(&server_url).await {
                 Ok(Some(info)) => {
                     let changed = announced.as_ref().is_none_or(|old| old.version != info.version || old.sha256 != info.sha256 || old.url != info.url);
                     if changed {
