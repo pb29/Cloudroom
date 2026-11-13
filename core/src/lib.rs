@@ -1148,7 +1148,7 @@ pub fn clear_chat_notifications() {
 pub fn set_split_clicks(kinds: Vec<u8>) {
     input::set_split_clicks(kinds);
 }
-// 서버 연결 확인(10초마다)과 업데이트 확인(3시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
+// 서버 연결 확인(10초마다)과 업데이트 확인(6시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
 //  - server-unreachable: 서버가 연속 2번 이상 응답하지 않을 때(그 뒤로 30초마다 다시 알림)
 //  - update-info: 새 업데이트가 있거나 업데이트 정보가 바뀌었을 때
 pub async fn background_checks(app: crate::shim::AppHandle) {
@@ -1176,8 +1176,8 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
                 }
             }
         }
-        // 업데이트 확인은 3시간(10초 x 1080)마다. 개발 빌드는 확인하지 않는다.
-        if ticks % 1080 == 0 && !is_dev_build() {
+        // 업데이트 확인은 6시간(10초 x 2160)마다. 개발 빌드는 확인하지 않는다.
+        if ticks % UPDATE_CHECK_TICKS == 0 && !is_dev_build() {
             match find_update(&server_url).await {
                 Ok(Some(info)) => {
                     let changed = announced.as_ref().is_none_or(|old| old.version != info.version || old.sha256 != info.sha256 || old.url != info.url);
@@ -1201,6 +1201,9 @@ const TRAY_ICON_PNG: &[u8] = include_bytes!("../../client/assets/icon/cloudroom-
 pub fn flash_taskbar(app: AppHandle, on: bool) {
     let _ = app.emit("flash-taskbar", serde_json::json!({ "on": on }));
 }
+
+/// 업데이트 확인 주기. 10초마다 한 칸이므로 2160칸은 6시간이다.
+const UPDATE_CHECK_TICKS: u64 = 2160;
 
 static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
