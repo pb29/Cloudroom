@@ -153,9 +153,66 @@ fn data_dir_override() -> Option<PathBuf> {
     std::env::var_os(DATA_DIR_ENV).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// 설정, 로그, 캐시가 놓이는 앱 폴더.
+/// 설정, 로그, 캐시가 놓이는 앱 폴더. 설치 프로그램(Velopack)이 관리하는 설치 폴더(`Cloudroom`)와 따로 둔다.
+/// 설치와 업데이트, 제거가 이 폴더를 건드리지 않게 하기 위해서이다.
 fn app_data_dir() -> Option<PathBuf> {
-    data_dir_override().or_else(|| directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom")))
+    data_dir_override().or_else(|| directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join(DATA_DIR_NAME)))
+}
+
+const DATA_DIR_NAME: &str = "CloudroomData";
+
+/// 예전 버전이 설정, 로그, 캐시를 두던 곳. (설치 폴더 바로 아래)
+fn install_dir_with_old_data() -> Option<PathBuf> {
+    if data_dir_override().is_some() { return None; }
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("Cloudroom"))
+}
+
+/// 설치 폴더에 속하는 파일. 사용자 데이터가 아니므로 옮기지 않는다.
+fn is_install_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "cloudroom.exe" | "uninstall.exe" | "update.exe" | "cloudroom.zip" | "current" | "packages")
+        || lower.ends_with(".new") || lower.ends_with(".bak") || lower.ends_with(".migrate")
+}
+
+/// `from`의 사용자 데이터를 `to`로 옮긴다. `to`에 같은 이름이 있으면 폴더는 안쪽까지 합치고 파일은 `to`의 것을 둔다.
+fn move_user_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if from == to || is_install_entry(&name.to_string_lossy()) { continue; }
+        let (source, dest) = (entry.path(), to.join(&name));
+        if !dest.exists() {
+            fs::rename(&source, &dest)?;
+        } else if source.is_dir() && dest.is_dir() {
+            move_user_data_nested(&source, &dest)?;
+            let _ = fs::remove_dir(&source);
+        }
+    }
+    Ok(())
+}
+
+fn move_user_data_nested(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, dest) = (entry.path(), to.join(entry.file_name()));
+        if !dest.exists() {
+            fs::rename(&source, &dest)?;
+        } else if source.is_dir() && dest.is_dir() {
+            move_user_data_nested(&source, &dest)?;
+            let _ = fs::remove_dir(&source);
+        }
+    }
+    Ok(())
+}
+
+/// 설치 폴더 아래에 남은 예전 데이터(settings.json, cache, logs)를 새 데이터 폴더로 옮긴다.
+pub fn migrate_data_dir() {
+    let (Some(old), Some(new)) = (install_dir_with_old_data(), app_data_dir()) else { return };
+    if !old.is_dir() { return; }
+    if let Err(error) = move_user_data(&old, &new) {
+        diagnostic_log(format!("could not move app data from {} to {}: {error}", old.display(), new.display()));
+    }
 }
 
 pub fn settings_path() -> Result<PathBuf, String> {
@@ -1131,6 +1188,7 @@ static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedReceiver<shim::CoreEvent>) {
     let _ = APP_STARTED.set(std::time::Instant::now());
     wait_for_relaunch();
+    migrate_data_dir();
     migrate_settings_location();
     remove_legacy_cache_files();
     updater::startup_housekeeping();
@@ -1202,6 +1260,29 @@ mod migrate_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn user_data_leaves_the_install_folder_and_the_app_files_stay() {
+        let root = temp("data-split");
+        let (install, data) = (root.join("Cloudroom"), root.join("CloudroomData"));
+        fs::create_dir_all(install.join("cache").join("emoji_profile")).unwrap();
+        fs::create_dir_all(install.join("current")).unwrap();
+        fs::write(install.join("cache").join("emoji_profile").join("a.png"), "png").unwrap();
+        fs::write(install.join("settings.json"), "{}").unwrap();
+        fs::write(install.join("Update.exe"), "u").unwrap();
+        fs::write(install.join("current").join("cloudroom.exe"), "app").unwrap();
+        // 새 폴더에 이미 있는 파일은 덮어쓰지 않고, 폴더는 합친다.
+        fs::create_dir_all(data.join("cache").join("emoji_profile")).unwrap();
+        fs::write(data.join("cache").join("emoji_profile").join("b.png"), "b").unwrap();
+        move_user_data(&install, &data).unwrap();
+        assert_eq!(fs::read_to_string(data.join("settings.json")).unwrap(), "{}");
+        assert!(data.join("cache").join("emoji_profile").join("a.png").exists());
+        assert!(data.join("cache").join("emoji_profile").join("b.png").exists());
+        assert!(install.join("Update.exe").exists() && install.join("current").join("cloudroom.exe").exists());
+        assert!(!install.join("settings.json").exists());
+        assert!(!data.join("Update.exe").exists() && !data.join("current").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
