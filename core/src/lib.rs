@@ -176,33 +176,39 @@ fn is_install_entry(name: &str) -> bool {
         || lower.ends_with(".new") || lower.ends_with(".bak") || lower.ends_with(".migrate")
 }
 
-/// `from`의 사용자 데이터를 `to`로 옮긴다. `to`에 같은 이름이 있으면 폴더는 안쪽까지 합치고 파일은 `to`의 것을 둔다.
+/// `from`의 사용자 데이터를 `to`로 옮긴다. `to`에 같은 이름이 있으면 폴더는 안쪽까지 합치고,
+/// 파일은 더 나중에 고친 쪽을 쓰고 오래된 쪽은 `.old`로 남긴다.
 fn move_user_data(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
         if from == to || is_install_entry(&name.to_string_lossy()) { continue; }
-        let (source, dest) = (entry.path(), to.join(&name));
-        if !dest.exists() {
-            fs::rename(&source, &dest)?;
-        } else if source.is_dir() && dest.is_dir() {
-            move_user_data_nested(&source, &dest)?;
-            let _ = fs::remove_dir(&source);
-        }
+        move_user_entry(&entry.path(), &to.join(&name))?;
     }
     Ok(())
 }
 
-fn move_user_data_nested(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let (source, dest) = (entry.path(), to.join(entry.file_name()));
-        if !dest.exists() {
-            fs::rename(&source, &dest)?;
-        } else if source.is_dir() && dest.is_dir() {
-            move_user_data_nested(&source, &dest)?;
-            let _ = fs::remove_dir(&source);
+fn move_user_entry(source: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    if !dest.exists() {
+        fs::rename(source, dest)?;
+    } else if source.is_dir() && dest.is_dir() {
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            move_user_entry(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        let _ = fs::remove_dir(source);
+    } else if source.is_file() && dest.is_file() {
+        let modified = |path: &std::path::Path| fs::metadata(path).and_then(|meta| meta.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        let mut old_name = dest.as_os_str().to_owned();
+        old_name.push(".old");
+        let old_path = PathBuf::from(old_name);
+        let _ = fs::remove_file(&old_path);
+        if modified(source) > modified(dest) {
+            fs::rename(dest, &old_path)?;
+            fs::rename(source, dest)?;
+        } else {
+            fs::rename(source, &old_path)?;
         }
     }
     Ok(())
@@ -1305,6 +1311,22 @@ mod migrate_tests {
         assert!(install.join("Update.exe").exists() && install.join("current").join("cloudroom.exe").exists());
         assert!(!install.join("settings.json").exists());
         assert!(!data.join("Update.exe").exists() && !data.join("current").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn when_both_folders_have_settings_the_newer_one_wins_and_the_other_is_kept_as_old() {
+        let root = temp("data-newer");
+        let (install, data) = (root.join("Cloudroom"), root.join("CloudroomData"));
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(install.join("settings.json"), "live").unwrap();
+        fs::write(data.join("settings.json"), "stale").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(data.join("settings.json")).unwrap().set_modified(old).unwrap();
+        move_user_data(&install, &data).unwrap();
+        assert_eq!(fs::read_to_string(data.join("settings.json")).unwrap(), "live");
+        assert_eq!(fs::read_to_string(data.join("settings.json.old")).unwrap(), "stale");
         let _ = fs::remove_dir_all(&root);
     }
 
