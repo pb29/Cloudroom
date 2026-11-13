@@ -17,6 +17,8 @@ mod payload;
 mod sys;
 #[cfg(windows)]
 mod uninstall;
+#[cfg(windows)]
+mod velopack;
 
 #[cfg(windows)]
 mod app {

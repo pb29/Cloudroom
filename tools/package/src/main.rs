@@ -106,7 +106,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// 설치 파일: [설치 프로그램 본체][압축한 앱][메타 JSON][메타 길이 u32][매직 8바이트].
-fn setup_bytes(stub: &[u8], app: &[u8], version: &str) -> Result<Vec<u8>> {
+fn setup_bytes(stub: &[u8], app: &[u8], version: &str, kind: &str) -> Result<Vec<u8>> {
     let mut packed = Vec::new();
     {
         // 옛 스크립트와 같은 설정: 품질 11, 창 크기 24.
@@ -114,7 +114,7 @@ fn setup_bytes(stub: &[u8], app: &[u8], version: &str) -> Result<Vec<u8>> {
         writer.write_all(app).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }
-    let meta = serde_json::json!({ "version": version, "raw_len": app.len(), "sha256": sha256_hex(app), "payload_len": packed.len() }).to_string();
+    let meta = serde_json::json!({ "version": version, "raw_len": app.len(), "sha256": sha256_hex(app), "payload_len": packed.len(), "kind": kind }).to_string();
     let mut out = Vec::with_capacity(stub.len() + packed.len() + meta.len() + 12);
     out.extend_from_slice(stub);
     out.extend_from_slice(&packed);
@@ -211,9 +211,25 @@ fn win(options: &Options) -> Result<()> {
     let app_path = options.app.clone().unwrap_or_else(|| root().join("target/dist/cloudroom-app.exe"));
     let stub_path = options.stub.clone().unwrap_or_else(|| root().join("installer/target/release/cloudroom-installer.exe"));
     let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    let setup = setup_bytes(&read(&stub_path)?, &read(&app_path)?, &version)?;
     let io = |e: std::io::Error| e.to_string();
     fs::create_dir_all(&options.out).map_err(io)?;
+    // 앱을 Velopack 패키지로 묶고, 그 Setup.exe를 설치 파일에 넣는다. 옛 업데이터가 받는 파일은 여전히 이 Cloudroom64Setup.exe 하나이다.
+    // 패키지(.nupkg), releases.win.json, RELEASES는 Velopack 업데이트용으로 `velopack` 폴더에 남는다.
+    let stage = options.out.join("velopack-stage");
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(io)?;
+    fs::copy(&app_path, stage.join("cloudroom.exe")).map_err(|e| format!("{}: {e}", app_path.display()))?;
+    let velopack = options.out.join("velopack");
+    // vpk는 같은 버전을 다시 묶지 않는다. 같은 버전을 다시 만드는 경우(시험 빌드)에는 이전 묶음을 지우고 새로 만든다.
+    // 버전을 올려 만들 때는 이전 패키지가 남아 있어야 vpk가 변경분(delta)을 만들 수 있으므로 지우지 않는다.
+    if velopack.join(format!("Cloudroom-{version}-full.nupkg")).exists() {
+        println!("same version again: replacing {}", velopack.display());
+        fs::remove_dir_all(&velopack).map_err(io)?;
+    }
+    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
+    let _ = fs::remove_dir_all(&stage);
+    let velopack_setup = velopack.join("Cloudroom-win-Setup.exe");
+    let setup = setup_bytes(&read(&stub_path)?, &read(&velopack_setup)?, &version, "velopack")?;
     let name = "Cloudroom64Setup.exe";
     fs::write(options.out.join(name), &setup).map_err(io)?;
     let sha = sha256_hex(&setup);
@@ -286,7 +302,7 @@ mod tests {
     fn setup_file_reads_back_the_way_the_installer_reads_it() {
         let stub = b"MZ-stub-bytes".to_vec();
         let app: Vec<u8> = (0..200_000u32).flat_map(|n| (n % 251).to_le_bytes()).collect();
-        let setup = setup_bytes(&stub, &app, "0.1.10").unwrap();
+        let setup = setup_bytes(&stub, &app, "0.1.10", "velopack").unwrap();
         let total = setup.len();
         assert_eq!(&setup[total - 8..], MAGIC);
         let json_len = u32::from_le_bytes(setup[total - 12..total - 8].try_into().unwrap()) as usize;

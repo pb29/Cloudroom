@@ -16,6 +16,9 @@ pub struct Meta {
     pub raw_len: u64,
     pub sha256: String,
     pub payload_len: u64,
+    /// 압축한 파일이 무엇인지. 비어 있으면 앱 실행 파일 자체(옛 방식), "velopack"이면 Velopack의 Setup.exe이다.
+    #[serde(default)]
+    pub kind: String,
 }
 
 pub struct Payload {

@@ -17,7 +17,7 @@ pub struct Settings {
     pub system: bool,
 }
 
-fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut last = Ok(());
     for _ in 0..12 {
         match fs::rename(from, to) {
@@ -30,6 +30,9 @@ fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
+    if payload.meta.kind == "velopack" {
+        return crate::velopack::run(exe, payload, dir, settings, progress);
+    }
     let log = |message: String| sys::log(dir, &message);
     log(format!("install start: version={} dir={} update={}", payload.meta.version, dir.display(), settings.update));
     progress(1.0);
