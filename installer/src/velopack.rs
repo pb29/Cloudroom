@@ -92,11 +92,31 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
     };
     progress(65.0);
 
-    let status = std::process::Command::new(&setup).args(["-s", "-t"]).arg(dir).status();
+    // Setup의 자체 기록을 남겨 두었다가, 실패했을 때 설치 기록(logs\installer.log)에 덧붙인다.
+    let setup_log = std::env::temp_dir().join(format!("Cloudroom-velopack-setup-{}.log", std::process::id()));
+    let app = dir.join("current").join(APP_EXE);
+    // 파일을 잠깐 다른 프로그램이 잡고 있는 것 같은 일시적인 실패를 견디도록 몇 번 다시 시도한다. 실패한 시도의 Setup 기록은 남겨 둔다.
+    let mut installed = false;
+    for attempt in 1..=3 {
+        let _ = fs::remove_file(&setup_log);
+        let result = std::process::Command::new(&setup).args(["-s", "-v", "--log"]).arg(&setup_log).arg("-t").arg(dir).status();
+        installed = matches!(&result, Ok(status) if status.success()) && app.exists();
+        if installed {
+            break;
+        }
+        sys::log(dir, &format!("velopack setup attempt {attempt} failed: {result:?}"));
+        if let Ok(text) = fs::read_to_string(&setup_log) {
+            let lines: Vec<&str> = text.lines().collect();
+            for line in &lines[lines.len().saturating_sub(40)..] {
+                sys::log(dir, &format!("  setup: {line}"));
+            }
+        }
+        if attempt < 3 {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
     let _ = sys::remove_file_retry(&setup);
     progress(93.0);
-    let app = dir.join("current").join(APP_EXE);
-    let installed = matches!(&status, Ok(status) if status.success()) && app.exists();
 
     progress(97.0);
     if !installed {
@@ -104,7 +124,8 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         for name in &moved {
             let _ = rename_retry(&data.join(name), &dir.join(name));
         }
-        sys::fail(dir, &format!("velopack setup failed: {status:?}"));
+        sys::fail(dir, "velopack setup failed after 3 attempts");
+        let _ = fs::remove_file(&setup_log);
         return Err("설치하지 못했습니다. 실행 중인 Cloudroom을 닫고 다시 시도해 주세요.".into());
     }
     // 옛 Tauri 앱이 WebView2 데이터를 두던 폴더는 더 쓰이지 않는다. (시험용 /nosystem 실행에서는 건드리지 않는다)
@@ -116,6 +137,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
             }
         }
     }
+    let _ = fs::remove_file(&setup_log);
     progress(100.0);
     sys::log(dir, "velopack install done");
     Ok(app)
