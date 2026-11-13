@@ -65,34 +65,34 @@ fn move_entries(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> std::io:
     Ok(moved)
 }
 
-/// 옛 방식(Velopack 이전)으로 설치된 앱 파일. Setup이 지우므로 실패했을 때 되돌릴 수 있게 옆 폴더로 치워 둔다.
-const LEGACY_APP_FILES: [&str; 2] = ["cloudroom.exe", "uninstall.exe"];
-
 fn rollback_dir(dir: &Path) -> PathBuf {
     dir.with_file_name("Cloudroom.rollback")
 }
 
-/// 옛 앱 파일을 `rollback`으로 옮기고 옮긴 이름을 돌려준다. 이미 Velopack으로 설치된 폴더(Update.exe가 있음)에서는 아무것도 옮기지 않는다.
-fn stash_legacy_files(dir: &Path, rollback: &Path) -> std::io::Result<Vec<String>> {
+/// 설치 폴더 안의 모든 것을 `rollback`으로 옮겨 폴더를 비운다. 옮긴 이름을 돌려준다.
+///
+/// Velopack Setup은 설치 폴더가 비어 있지 않으면 그 폴더를 통째로 이름을 바꿔 두려 하는데, 어떤 프로세스가 그 폴더를 작업 폴더로 쓰거나
+/// 붙잡고 있으면 "다른 프로세스가 사용 중"(오류 32)으로 실패한다. 폴더가 비어 있으면 붙잡혀 있어도 그대로 설치한다.
+/// 그리고 실패했을 때 되돌릴 수 있도록 지우지 않고 옮겨 둔다. 사용 중이라 옮기지 못한 항목은 그대로 두고 건너뛴다.
+fn stash_all(dir: &Path, rollback: &Path) -> std::io::Result<Vec<String>> {
     let mut stashed = Vec::new();
-    if dir.join("Update.exe").exists() {
-        return Ok(stashed);
-    }
-    for name in LEGACY_APP_FILES {
-        let file = dir.join(name);
-        if file.is_file() {
-            fs::create_dir_all(rollback)?;
-            let target = rollback.join(name);
-            let _ = fs::remove_file(&target);
-            rename_retry(&file, &target)?;
-            stashed.push(name.to_owned());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        fs::create_dir_all(rollback)?;
+        let target = rollback.join(&name);
+        if target.exists() {
+            let _ = if target.is_dir() { fs::remove_dir_all(&target) } else { fs::remove_file(&target) };
+        }
+        if rename_retry(&entry.path(), &target).is_ok() {
+            stashed.push(name.to_string_lossy().into_owned());
         }
     }
     Ok(stashed)
 }
 
-/// 치워 둔 옛 앱 파일을 돌려놓는다. 이미 같은 이름이 생겼다면 그대로 둔다.
-fn restore_legacy_files(dir: &Path, rollback: &Path, stashed: &[String]) {
+/// 치워 둔 항목을 설치 폴더로 돌려놓는다. 이미 같은 이름이 생겼다면 그대로 둔다.
+fn restore_all(dir: &Path, rollback: &Path, stashed: &[String]) {
     for name in stashed {
         let target = dir.join(name);
         if !target.exists() {
@@ -109,6 +109,8 @@ fn data_dir(dir: &Path) -> PathBuf {
 pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
     sys::log(dir, &format!("velopack install start: version={} dir={} update={}", payload.meta.version, dir.display(), settings.update));
     progress(1.0);
+    // 이 프로세스가 설치 폴더를 작업 폴더로 쓰고 있으면(앱이 그 폴더에서 실행한 경우) Setup이 폴더를 옮기지 못한다.
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     fs::create_dir_all(dir).map_err(|e| format!("폴더를 만들지 못했습니다: {e}"))?;
     let data = data_dir(dir);
 
@@ -144,10 +146,16 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
             return Err("설정 파일을 옮기지 못했습니다. 이전 버전은 그대로 유지됩니다.".into());
         }
     };
-    // 옛 앱 파일(cloudroom.exe, uninstall.exe)도 옆으로 치워 둔다. Setup이 실패해도 이전 버전이 그대로 남도록 하기 위해서이다.
+    // 설치 폴더를 비운다. (위 stash_all 설명 참고) 지난번에 중간에 멈춘 흔적이 있으면 먼저 돌려놓는다.
     let rollback = rollback_dir(dir);
-    let stashed = stash_legacy_files(dir, &rollback).unwrap_or_else(|error| {
-        sys::log(dir, &format!("could not stash the old app files: {error}"));
+    if rollback.exists() {
+        if let Ok(names) = fs::read_dir(&rollback).map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()) {
+            restore_all(dir, &rollback, &names);
+        }
+        let _ = fs::remove_dir_all(&rollback);
+    }
+    let stashed = stash_all(dir, &rollback).unwrap_or_else(|error| {
+        sys::log(dir, &format!("could not empty the install folder: {error}"));
         Vec::new()
     });
     progress(65.0);
@@ -159,7 +167,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
     let mut installed = false;
     for attempt in 1..=3 {
         let _ = fs::remove_file(&setup_log);
-        let result = std::process::Command::new(&setup).args(["-s", "-v", "--log"]).arg(&setup_log).arg("-t").arg(dir).status();
+        let result = std::process::Command::new(&setup).args(["-s", "-v", "--log"]).arg(&setup_log).arg("-t").arg(dir).current_dir(std::env::temp_dir()).status();
         installed = matches!(&result, Ok(status) if status.success()) && app.exists();
         if installed {
             break;
@@ -184,7 +192,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         for name in &moved {
             let _ = rename_retry(&data.join(name), &dir.join(name));
         }
-        restore_legacy_files(dir, &rollback, &stashed);
+        restore_all(dir, &rollback, &stashed);
         let _ = fs::remove_dir(&rollback);
         sys::fail(dir, "velopack setup failed after 3 attempts");
         let _ = fs::remove_file(&setup_log);
@@ -269,30 +277,20 @@ mod tests {
     }
 
     #[test]
-    fn the_old_app_files_are_stashed_and_come_back_after_a_failed_install() {
+    fn the_install_folder_is_emptied_and_everything_comes_back_after_a_failed_install() {
         let root = temp("stash");
         let (dir, rollback) = (root.join("Cloudroom"), root.join("Cloudroom.rollback"));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.join("current")).unwrap();
         fs::write(dir.join("cloudroom.exe"), "old app").unwrap();
         fs::write(dir.join("uninstall.exe"), "old uninstaller").unwrap();
-        let stashed = stash_legacy_files(&dir, &rollback).unwrap();
-        assert_eq!(stashed.len(), 2);
-        assert!(!dir.join("cloudroom.exe").exists() && !dir.join("uninstall.exe").exists());
-        restore_legacy_files(&dir, &rollback, &stashed);
+        fs::write(dir.join("current").join("cloudroom.exe"), "velopack app").unwrap();
+        let stashed = stash_all(&dir, &rollback).unwrap();
+        assert_eq!(stashed.len(), 3);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "the folder must be empty so Setup does not have to rename it");
+        restore_all(&dir, &rollback, &stashed);
         assert_eq!(fs::read_to_string(dir.join("cloudroom.exe")).unwrap(), "old app");
         assert_eq!(fs::read_to_string(dir.join("uninstall.exe")).unwrap(), "old uninstaller");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_velopack_install_is_left_alone_when_stashing() {
-        let root = temp("stash-velopack");
-        let (dir, rollback) = (root.join("Cloudroom"), root.join("Cloudroom.rollback"));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Update.exe"), "u").unwrap();
-        fs::write(dir.join("Cloudroom.exe"), "stub").unwrap();
-        assert!(stash_legacy_files(&dir, &rollback).unwrap().is_empty());
-        assert!(dir.join("Cloudroom.exe").exists());
+        assert_eq!(fs::read_to_string(dir.join("current").join("cloudroom.exe")).unwrap(), "velopack app");
         let _ = fs::remove_dir_all(&root);
     }
 
