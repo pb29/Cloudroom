@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// 채팅 예시 상자의 크기. 무대 배율과 상관없이 실제 채팅과 같은 px로 그린다 (css L341-343).
-const SAMPLE_W: f32 = 420.0;
+const SAMPLE_W: f32 = 450.0;
 const SAMPLE_H: f32 = 116.0;
 
 /// 라이트 테마로 고를 수 있는 값 (LIGHT_THEMES, main.js L316). 그 밖의 값은 구름으로 본다.
@@ -60,7 +60,7 @@ impl DisplayTab {
         };
         let s = &model.settings;
         let themes = [
-            dropdown(&[ThemeId::Cloudroom, ThemeId::Darkcloud, ThemeId::Pastel], ThemeId::from_setting(&s.theme), |s, id| s.theme = id),
+            dropdown(&[ThemeId::Cloudroom, ThemeId::Pastel, ThemeId::Darkcloud], ThemeId::from_setting(&s.theme), |s, id| s.theme = id),
             dropdown(&[ThemeId::Cloudroom, ThemeId::Pastel], light_choice(&s.light_theme), |s, id| s.light_theme = id),
             dropdown(&[ThemeId::Darkcloud], ThemeId::Darkcloud, |s, id| s.dark_theme = id),
         ];

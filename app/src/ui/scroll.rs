@@ -28,6 +28,73 @@ const MS_HOT: u64 = 120;
 /// 멈춘 뒤 사라지기까지 (main.js L1723).
 const HIDE_DELAY: Duration = Duration::from_millis(2000);
 
+/// 이보다 작은 넘침은 넘치지 않은 것으로 본다. 소수점 반올림 때문에 생기는 1~2px로 스크롤바가 나타나 흔들리는 것을 막는다.
+pub const SLACK: f32 = 4.0;
+
+/// 스크롤할 수 있는 최대 길이(px). `SLACK`보다 작게 넘치면 0이다.
+pub fn scroll_range(handle: &ScrollHandle) -> f32 {
+    let max = f32::from(handle.max_offset().y);
+    if max < SLACK { 0.0 } else { max }
+}
+
+/// 마우스 휠 한 칸이 위치를 한 번에 옮기지 않고 부드럽게 따라가게 하는 상태.
+/// 터치패드처럼 이미 촘촘한 입력은 그대로 따른다.
+#[derive(Default)]
+pub struct Smooth {
+    /// 가려는 위치(스크롤 오프셋 y, 0 이하). 없으면 움직이는 중이 아니다.
+    target: Option<f32>,
+    /// 마지막으로 우리가 정한 위치. 다른 곳이 위치를 바꿨는지 알아보는 데 쓴다.
+    last: f32,
+    at: Option<Instant>,
+}
+
+/// 목표까지 남은 거리가 1/e로 줄어드는 시간.
+const SMOOTH_TAU_MS: f32 = 70.0;
+
+impl Smooth {
+    /// 휠 입력 `dy`(px, 오프셋과 같은 부호)를 받는다.
+    pub fn wheel(&mut self, handle: &ScrollHandle, dy: f32, precise: bool, max: f32) {
+        let cur = f32::from(handle.offset().y);
+        if precise {
+            self.target = None;
+            handle.set_offset(point(px(0.0), px((cur + dy).clamp(-max, 0.0))));
+            return;
+        }
+        let base = self.target.unwrap_or(cur);
+        if self.target.is_none() {
+            self.at = Some(Instant::now());
+            self.last = cur;
+        }
+        self.target = Some((base + dy).clamp(-max, 0.0));
+    }
+
+    /// 한 걸음 나아간다. 아직 움직이는 중이면 true.
+    pub fn step(&mut self, handle: &ScrollHandle, now: Instant) -> bool {
+        let Some(target) = self.target else { return false };
+        let cur = f32::from(handle.offset().y);
+        // 그 사이 다른 곳(스크롤바, 코드)이 위치를 바꿨으면 따라가던 것을 멈춘다.
+        if (cur - self.last).abs() > 1.0 {
+            self.target = None;
+            return false;
+        }
+        let dt = self.at.map_or(16.0, |at| now.duration_since(at).as_secs_f32() * 1000.0).clamp(0.0, 50.0);
+        self.at = Some(now);
+        let mut next = cur + (target - cur) * (1.0 - (-dt / SMOOTH_TAU_MS).exp());
+        if (target - next).abs() < 0.5 {
+            next = target;
+            self.target = None;
+        }
+        self.last = next;
+        handle.set_offset(point(px(0.0), px(next)));
+        self.target.is_some()
+    }
+
+    /// 움직이는 중이면 멈춘다.
+    pub fn cancel(&mut self) {
+        self.target = None;
+    }
+}
+
 /// 손잡이 높이 (main.js L1715). 길이는 모두 px.
 pub fn thumb_height(bar_h: f32, view_h: f32, content_h: f32, min: f32) -> f32 {
     (bar_h * view_h / content_h.max(1.0)).max(min)
@@ -106,6 +173,7 @@ pub struct ScrollArea {
     hide_loop: bool,
     view: Rc<Cell<Bounds<Pixels>>>,
     overflowing: Rc<Cell<bool>>,
+    smooth: Smooth,
 }
 
 impl ScrollArea {
@@ -128,6 +196,7 @@ impl ScrollArea {
             hide_loop: false,
             view: Rc::new(Cell::new(Bounds::default())),
             overflowing: Rc::new(Cell::new(false)),
+            smooth: Smooth::default(),
         }
     }
 
@@ -179,11 +248,19 @@ impl ScrollArea {
 
     /// 스크롤할 수 있는 최대 길이(px). 한 프레임 늦다.
     pub fn max_scroll(&self) -> f32 {
-        f32::from(self.handle.max_offset().y).max(0.0)
+        scroll_range(&self.handle)
+    }
+
+    /// 휠 입력. 마우스 휠은 부드럽게 따라가고, 터치패드는 그대로 따른다.
+    fn on_wheel(&mut self, dy: f32, precise: bool, cx: &mut Context<Self>) {
+        let max = self.max_scroll();
+        self.smooth.wheel(&self.handle, dy, precise, max);
+        cx.notify();
     }
 
     /// 스크롤 위치를 정한다. 사용자가 굴린 것처럼 스크롤바가 나타난다.
     pub fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>) {
+        self.smooth.cancel();
         self.handle.set_offset(point(px(0.0), px(-top.clamp(0.0, self.max_scroll()))));
         cx.notify();
     }
@@ -196,6 +273,7 @@ impl ScrollArea {
 
     /// 맨 위로 되돌린다. 새 내용을 보여 줄 때 쓰며 스크롤바는 나타나지 않는다.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.smooth.cancel();
         self.handle.set_offset(point(px(0.0), px(0.0)));
         self.last_top = 0.0;
         self.hide_at = None;
@@ -319,6 +397,9 @@ impl Render for ScrollArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.spec.unit.k(window);
         let now = Instant::now();
+        if self.smooth.step(&self.handle, now) {
+            window.request_animation_frame();
+        }
         // 위치가 바뀌었으면 스크롤바를 보인다 (scroll 이벤트).
         let top = self.scroll_top();
         if (top - self.last_top).abs() > 0.01 {
@@ -344,18 +425,31 @@ impl Render for ScrollArea {
         let fade_bottom = self.fade_bottom;
         let entity = cx.entity();
         let for_prepaint = entity.clone();
+        let for_wheel = entity.clone();
         let overlay = canvas(
             move |b, window, _| {
                 view.set(b);
                 // 넘침 여부가 바뀌면 커서 모양을 맞추려고 한 번 더 그린다.
-                let over = handle.max_offset().y > px(0.0);
+                let over = scroll_range(&handle) > 0.0;
                 if overflowing.replace(over) != over {
                     window.on_next_frame(move |_, cx| for_prepaint.update(cx, |_, cx| cx.notify()));
                 }
-                handle
+                (handle, window.insert_hitbox(b, HitboxBehavior::Normal))
             },
-            move |b, handle, window, _| {
-                let max = f32::from(handle.max_offset().y).max(0.0);
+            move |b, (handle, hitbox), window, _| {
+                // 휠은 여기서 받아 부드럽게 옮기고, 기본 처리는 막는다. 이 칸이 눌려 있지 않으면 지나간다.
+                let wheel_target = for_wheel.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                        if dy != 0.0 {
+                            let precise = ev.delta.precise();
+                            wheel_target.update(cx, |this, cx| this.on_wheel(dy, precise, cx));
+                            cx.stop_propagation();
+                        }
+                    }
+                });
+                let max = scroll_range(&handle);
                 let top = (-f32::from(handle.offset().y)).clamp(0.0, max);
                 if let Some(c) = fade {
                     let clear = Rgba { a: 0.0, ..c };

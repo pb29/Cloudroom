@@ -74,6 +74,7 @@ pub struct Dropdown {
     bg: Transition,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    smooth: crate::ui::scroll::Smooth,
     button_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 열렸을 때의 버튼 위치. 달라지면 닫는다.
     opened_at: Option<Bounds<Pixels>>,
@@ -103,6 +104,7 @@ impl Dropdown {
             bg: Transition::new(1.0, MS_BG, Easing::EASE),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            smooth: Default::default(),
             button_bounds: Rc::new(Cell::new(Bounds::default())),
             opened_at: None,
             clip: None,
@@ -379,11 +381,17 @@ impl Render for Dropdown {
             .track_scroll(&self.scroll)
             .children(items);
 
+        if self.smooth.step(&self.scroll, std::time::Instant::now()) {
+            window.request_animation_frame();
+        }
         let (placed, pending, scroll, entity) = (self.placed, self.scroll_pending, self.scroll.clone(), cx.entity());
+        let for_wheel = entity.clone();
+        let wheel_handle = self.scroll.clone();
         let thumb_color = rgba(pal.hl_pale_2);
         // 목록 높이를 재고, 넘칠 때는 가는 손잡이를 그린다 (scrollbar-width: thin).
         let measure = canvas(
             move |b, window, _| {
+                let hitbox = window.insert_hitbox(b, HitboxBehavior::Normal);
                 if !placed {
                     let h = f32::from(b.size.height);
                     window.on_next_frame(move |window, cx| entity.update(cx, |this, cx| this.place(h, k, window, cx)));
@@ -396,8 +404,23 @@ impl Render for Dropdown {
                         })
                     });
                 }
+                hitbox
             },
-            move |b, _, window, _| {
+            move |b, hitbox, window, _| {
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                        if dy != 0.0 {
+                            let precise = ev.delta.precise();
+                            let max = crate::ui::scroll::scroll_range(&wheel_handle);
+                            for_wheel.update(cx, |this, cx| {
+                                this.smooth.wheel(&wheel_handle, dy, precise, max);
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }
+                    }
+                });
                 let max = f32::from(scroll.max_offset().y);
                 if max <= 0.0 {
                     return;
