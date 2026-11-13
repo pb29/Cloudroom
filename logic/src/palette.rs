@@ -315,6 +315,8 @@ fn darkcloud() -> Palette {
         dark: true,
         scrim_modal: Rgba::new(0, 0, 0, 0.45),
         scrim_emoji: Rgba::new(0, 0, 0, 0.38),
+        // 볼륨 노브에 올렸을 때 뜨는 % 팝업
+        volume_tooltip_bg: Rgba::hex(0x4d7fab),
         sky: Rgba::hex(0x101925),
         surface,
         on_accent,
