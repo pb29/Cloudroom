@@ -220,6 +220,15 @@ fn win(options: &Options) -> Result<()> {
     fs::create_dir_all(&stage).map_err(io)?;
     fs::copy(&app_path, stage.join("cloudroom.exe")).map_err(|e| format!("{}: {e}", app_path.display()))?;
     let velopack = options.out.join("velopack");
+    // 변경분(delta)은 이전 버전의 full.nupkg가 있어야 만들어진다. 서버의 피드 주소(CLOUDROOM_VELOPACK_FEED, 예: https://서버/downloads/velopack/)를
+    // 주면 묶기 전에 서버에 올라가 있는 릴리스를 먼저 내려받는다. 처음 올리는 경우처럼 받을 것이 없으면 건너뛴다.
+    if let Some(feed) = std::env::var("CLOUDROOM_VELOPACK_FEED").ok().filter(|feed| !feed.trim().is_empty()) {
+        let downloaded = Command::new("vpk").current_dir(root()).args(["download", "http", "--url", feed.trim(), "-o"]).arg(&velopack).status();
+        match downloaded {
+            Ok(status) if status.success() => {}
+            _ => println!("이전 릴리스를 내려받지 못했습니다. 변경분(delta) 없이 전체 패키지만 만듭니다: {feed}"),
+        }
+    }
     // vpk는 같은 버전을 다시 묶지 않는다. 같은 버전을 다시 만드는 경우(시험 빌드)에는 이전 묶음을 지우고 새로 만든다.
     // 버전을 올려 만들 때는 이전 패키지가 남아 있어야 vpk가 변경분(delta)을 만들 수 있으므로 지우지 않는다.
     if velopack.join(format!("Cloudroom-{version}-full.nupkg")).exists() {
