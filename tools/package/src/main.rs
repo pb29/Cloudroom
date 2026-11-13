@@ -305,7 +305,7 @@ fn win(options: &Options) -> Result<()> {
         println!("same version again: replacing {}", velopack.display());
         fs::remove_dir_all(&velopack).map_err(io)?;
     }
-    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
+    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
     let _ = fs::remove_dir_all(&stage);
     let velopack_setup = velopack.join("Cloudroom-win-Setup.exe");
     let setup = setup_bytes(&read(&stub_path)?, &read(&velopack_setup)?, &version, "velopack")?;
