@@ -9,6 +9,8 @@ directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["json"] }
+# TLS 구현은 aws-lc-rs 하나로 정한다. velopack(ureq)이 ring도 켜서, 자동 선택이 안 되므로 시작할 때 직접 정한다. (install_crypto_provider)
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 rdev = "0.5.3"
 png = "0.18.1"
 futures-util = "0.3"

@@ -1213,8 +1213,15 @@ const UPDATE_CHECK_TICKS: u64 = 2160;
 
 static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// TLS 암호 구현을 aws-lc-rs로 정한다. 의존하는 크레이트가 aws-lc-rs와 ring을 함께 켜면 rustls가 자동으로 고르지 못해
+/// 서버에 연결하는 순간 패닉이 나므로, 연결하기 전에 한 번 직접 정해 둔다. 이미 정해져 있으면 그대로 둔다.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// 백엔드를 켠다. 화면 프레임워크와 무관하며, UI는 돌려받은 수신기로 이벤트(session-message, global-input 등)를 받는다.
 pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedReceiver<shim::CoreEvent>) {
+    install_crypto_provider();
     let _ = APP_STARTED.set(std::time::Instant::now());
     wait_for_relaunch();
     migrate_data_dir();
@@ -1289,6 +1296,16 @@ mod migrate_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    // velopack이 rustls의 ring 기능을 켜도, 시작할 때 구현을 정해 두면 HTTPS 클라이언트를 만들 때 패닉이 나지 않는다.
+    #[test]
+    fn an_https_client_can_be_built_once_the_crypto_provider_is_installed() {
+        install_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        reqwest::Client::builder().build().expect("https client");
+        // 두 번 불러도 괜찮다.
+        install_crypto_provider();
     }
 
     #[test]

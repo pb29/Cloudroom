@@ -1462,6 +1462,7 @@ dependencies = [
  "png 0.18.1",
  "rdev",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

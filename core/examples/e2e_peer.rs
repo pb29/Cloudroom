@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::header::SE
 
 #[tokio::main]
 async fn main() {
+    cloudroom_core::install_crypto_provider();
     let server = std::env::args().nth(1).expect("서버 주소");
     let dir: PathBuf = std::env::args().nth(2).expect("저장 폴더").into();
     assert!(server.starts_with("http://localhost") || server.starts_with("http://127.0.0.1"), "로컬 서버가 아니다: {server}");
