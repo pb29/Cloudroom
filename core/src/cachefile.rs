@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 
 const CHAT_LOG_MAX: usize = 1000;
-// 구름을 나간 뒤 채팅 기록을 남겨 두는 시간. 앱이 켜질 때, 구름에 들어올 때, 구름에서 나갈 때 이 시간이 지난 기록을 지운다.
+// 구름을 나간 뒤 채팅 기록을 남겨 두는 시간. 앱이 꺼져 있던 시간도 포함한 실제 시간이다.
+// 앱을 켤 때, 구름에 들어올 때, 구름에서 나갈 때는 지우지 않고, 앱이 켜져 있는 동안 30분마다(`expire_chat_logs`) 확인해서 지운다.
+// 구름에 들어가 있는 채로 앱이 꺼졌다면 그 구름은 앱이 꺼진 때 나간 것으로 본다. (켤 때 나간 상태로 바꾼다)
 const CHAT_TTL_MS: u64 = 36 * 60 * 60 * 1000;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -26,6 +28,9 @@ struct Store {
     // resumeCode, resumeKey, roomTicket, leftAt, seatReturns (lib.rs의 SESSION_KEYS)
     #[serde(default)]
     session: Value,
+    // 앱이 마지막으로 켜져 있던 것으로 아는 시각. 구름에 들어간 채 꺼진 구름이 언제 나간 것인지 정하는 데 쓴다. (30분마다와 들어오고 나갈 때 갱신)
+    #[serde(default, rename = "lastAlive")]
+    last_alive: u64,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -90,8 +95,24 @@ fn save_logged(store: &Store) {
     if let Err(error) = save(store) { crate::diagnostic_log(format!("cache: save failed: {error}")); }
 }
 
-fn prune(store: &mut Store, now: u64) {
+/// 나간 지 보관 시간이 지난 구름의 기록을 지운다. 들어와 있는 구름(나간 시각이 없는 구름)은 건드리지 않는다. 지운 구름이 있으면 true.
+fn expire(store: &mut Store, now: u64) -> bool {
+    let before = store.rooms.len();
     store.rooms.retain(|_, room| room.left_at.map(|left| now.saturating_sub(left) <= CHAT_TTL_MS).unwrap_or(true));
+    store.rooms.len() != before
+}
+
+/// 지난 기록을 확인하는 주기. 앱이 켜져 있는 동안 이만큼마다 `expire_chat_logs`를 부른다.
+pub const EXPIRE_INTERVAL_MS: u64 = 30 * 60 * 1000;
+
+/// 앱이 켜져 있는 동안 `EXPIRE_INTERVAL_MS`마다 부른다. 나간 지 36시간이 지난 구름의 기록을 지우고, 앱이 켜져 있다는 시각을 저장한다.
+pub fn expire_chat_logs() {
+    with(|store| {
+        let now = now_ms();
+        expire(store, now);
+        store.last_alive = now;
+        save_logged(store);
+    });
 }
 
 fn trim(log: &mut Vec<Value>) {
@@ -202,6 +223,16 @@ fn set_ticket(store: &mut Store, message: &Value) {
     if let Some(object) = store.session.as_object_mut() { object.insert("roomTicket".to_owned(), json!({ "code": code, "token": token })); }
 }
 
+/// 구름에 들어가 있는 채로 앱이 꺼진 구름(나간 시각이 없는 구름)은 앱이 꺼진 때(마지막으로 켜져 있던 시각) 나간 것으로 본다.
+/// 마지막 시각을 모르면(예전 파일) 지금으로 본다.
+fn mark_unfinished_rooms_as_left(store: &mut Store, now: u64) {
+    let closed_at = if store.last_alive > 0 { store.last_alive.min(now) } else { now };
+    for room in store.rooms.values_mut() {
+        if room.left_at.is_none() { room.left_at = Some(closed_at); }
+    }
+    store.last_alive = now;
+}
+
 fn load() -> Store {
     let mut store = path()
         .and_then(|path| fs::read(path).ok())
@@ -209,9 +240,7 @@ fn load() -> Store {
         .unwrap_or_default();
     let now = now_ms();
     let obsolete = migrate_legacy(&mut store);
-    // 앱이 꺼진 채로 남은 구름(나간 시각이 없는 구름)은 지금 나간 것으로 본다.
-    for room in store.rooms.values_mut() { room.left_at.get_or_insert(now); }
-    prune(&mut store, now);
+    mark_unfinished_rooms_as_left(&mut store, now);
     if !obsolete.is_empty() {
         // 새 파일에 저장된 것을 확인한 뒤에만 예전 파일을 지운다.
         if save(&store).is_ok() { for path in obsolete { let _ = fs::remove_file(path); } }
@@ -268,7 +297,6 @@ pub(crate) fn attach_history(text: &str) -> String {
     *ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = key.clone().map(|key| (code.clone(), key));
     let history = match key {
         Some(key) => with(|store| {
-            prune(store, now_ms());
             claim_legacy(store, &key, &code);
             let room = store.rooms.entry(key).or_default();
             room.left_at = None;
@@ -294,7 +322,6 @@ pub(crate) fn mark_left(room: &str) {
         if let Some(room) = store.rooms.get_mut(&key) {
             room.left_at = Some(now_ms());
         }
-        prune(store, now_ms());
         save_logged(store);
     });
 }
@@ -305,7 +332,6 @@ pub fn import_chat_cache(cache: String) {
     with(|store| {
         let now = now_ms();
         merge_rooms(store, legacy, now);
-        prune(store, now);
         save_logged(store);
     });
 }
@@ -349,14 +375,38 @@ mod tests {
         assert_eq!(store.rooms["WXYZ"].left_at, Some(7));
     }
 
+    fn room(left_at: Option<u64>) -> Room {
+        Room { log: vec![], left_at }
+    }
+
     #[test]
-    fn expired_rooms_are_pruned_but_joined_rooms_stay() {
+    fn a_left_room_is_deleted_only_once_36_hours_have_passed_since_leaving() {
         let mut store = Store::default();
-        store.rooms.insert("OLD".into(), Room { log: vec![], left_at: Some(1000) });
-        store.rooms.insert("NOW".into(), Room { log: vec![], left_at: None });
-        prune(&mut store, 1000 + CHAT_TTL_MS + 1);
-        assert!(!store.rooms.contains_key("OLD"));
-        assert!(store.rooms.contains_key("NOW"));
+        store.rooms.insert("LEFT".into(), room(Some(1000)));
+        store.rooms.insert("HERE".into(), room(None));
+        // 정확히 36시간까지는 남고, 그보다 지나면 지운다. 들어와 있는 구름은 아무리 시간이 흘러도 남는다.
+        assert!(!expire(&mut store, 1000 + CHAT_TTL_MS));
+        assert!(store.rooms.contains_key("LEFT"));
+        assert!(expire(&mut store, 1000 + CHAT_TTL_MS + 1));
+        assert!(!store.rooms.contains_key("LEFT"));
+        assert!(store.rooms.contains_key("HERE"));
+    }
+
+    #[test]
+    fn a_room_left_open_when_the_app_closed_counts_as_left_when_the_app_was_last_alive() {
+        let mut store = Store::default();
+        store.last_alive = 5000;
+        store.rooms.insert("LEFT".into(), room(Some(1000)));
+        store.rooms.insert("OPEN".into(), room(None));
+        mark_unfinished_rooms_as_left(&mut store, 9_000_000);
+        assert_eq!(store.rooms["LEFT"].left_at, Some(1000));
+        assert_eq!(store.rooms["OPEN"].left_at, Some(5000));
+        assert_eq!(store.last_alive, 9_000_000);
+        // 마지막으로 켜져 있던 시각을 모르는 예전 파일은 지금 나간 것으로 본다.
+        let mut old = Store::default();
+        old.rooms.insert("OPEN".into(), room(None));
+        mark_unfinished_rooms_as_left(&mut old, 7000);
+        assert_eq!(old.rooms["OPEN"].left_at, Some(7000));
     }
 
     #[test]

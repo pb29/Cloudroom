@@ -1164,6 +1164,8 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         ticks += 1;
+        // 나간 지 36시간이 지난 구름의 채팅 기록은 앱이 켜져 있는 동안 30분마다 확인해서 지운다. (10초마다 한 칸)
+        if ticks % (cachefile::EXPIRE_INTERVAL_MS / 10_000) == 0 { cachefile::expire_chat_logs(); }
         // 서버 주소는 화면(JS)이 시작할 때 알려 준다.
         let Some(server_url) = soundcore::server_url() else { continue };
         if ping(&server_url).await {
