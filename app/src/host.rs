@@ -133,10 +133,9 @@ pub struct Host {
 /// JSON에서 문자열 필드를 꺼낸다.
 /// 창이 숨겨진 뒤 메모리를 돌려주기까지 기다리는 시간. 환경변수 CLOUDROOM_TRIM_DELAY_MS로 바꿔 측정할 수 있다.
 /// 숨겨 둔 동안 메모리를 다시 돌려주는 간격.
-const TRIM_REPEAT: Duration = Duration::from_secs(120);
-/// 보이는 동안의 첫 정리까지와 그 뒤의 간격.
+const TRIM_REPEAT: Duration = Duration::from_secs(600);
+/// 보이는 동안 켠 뒤 첫 정리까지.
 const TRIM_VISIBLE_FIRST: Duration = Duration::from_secs(60);
-const TRIM_VISIBLE_REPEAT: Duration = Duration::from_secs(600);
 
 fn trim_delay() -> Duration {
     let ms = std::env::var("CLOUDROOM_TRIM_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
@@ -268,14 +267,14 @@ impl Host {
     }
 
     /// 쓰지 않는 메모리를 시스템에 돌려준다. 보이든 숨겨졌든 상태가 바뀌면 이 일정을 새로 짠다.
-    /// - 숨겨진 동안: TRIM_DELAY 뒤에 한 번, 그 뒤 2분마다. 채팅, 소리, 타이머가 메모리를 다시 쓰기 때문이다.
-    /// - 보이는 동안: 켜고 1분 뒤에 한 번, 그 뒤 10분마다. 시작할 때 한 번 쓰고 다시 쓰지 않는 쪽(글꼴 조회, 그림 해석 따위)이
-    ///   작업 관리자의 메모리를 부풀리는데, 되돌려 줘도 쓰는 쪽은 곧 필요한 만큼만 다시 가져온다.
+    /// - 숨겨진 동안: TRIM_DELAY 뒤에 한 번, 그 뒤 10분마다. 채팅, 소리, 타이머가 메모리를 다시 쓰기 때문이다.
+    /// - 보이는 동안: 켜고 1분 뒤에 한 번만. 시작할 때 한 번 쓰고 다시 쓰지 않는 쪽(글꼴 조회, 그림 해석 따위)이
+    ///   작업 관리자의 메모리를 부풀리는데, 되돌려 줘도 쓰는 쪽은 곧 필요한 만큼만 다시 가져온다. 반복하면 지연만 늘어난다.
     fn schedule_trim(&mut self, cx: &mut Context<Self>) {
         self.trim_gen += 1;
         let generation = self.trim_gen;
         let visible = self.window_visible;
-        let (first, repeat) = if visible { (TRIM_VISIBLE_FIRST, TRIM_VISIBLE_REPEAT) } else { (trim_delay(), TRIM_REPEAT) };
+        let (first, repeat) = if visible { (TRIM_VISIBLE_FIRST, None) } else { (trim_delay(), Some(TRIM_REPEAT)) };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(first).await;
             loop {
@@ -286,9 +285,7 @@ impl Host {
                     }
                     current
                 });
-                if !current.unwrap_or(false) {
-                    break;
-                }
+                let Some(repeat) = repeat.filter(|_| current.unwrap_or(false)) else { break };
                 cx.background_executor().timer(repeat).await;
             }
         })
