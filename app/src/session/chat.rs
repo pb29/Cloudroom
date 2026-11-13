@@ -657,7 +657,8 @@ impl Render for ChatPanel {
         if step.older {
             cx.emit(ChatEvent::Older);
         }
-        if step.to_bottom {
+        // 휠로 부드럽게 올라가는 동안에는 맨 아래로 되돌리지 않는다. (첫 걸음은 아직 맨 아래 근처라 붙어 있는 것으로 보이기 때문이다)
+        if step.to_bottom && !self.scroll.read(cx).smooth_active() {
             self.handle.scroll_to_bottom();
         }
         if step.measure_marker {

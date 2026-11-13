@@ -89,6 +89,11 @@ impl Smooth {
         self.target.is_some()
     }
 
+    /// 휠을 따라 움직이는 중인가.
+    pub fn active(&self) -> bool {
+        self.target.is_some()
+    }
+
     /// 움직이는 중이면 멈춘다.
     pub fn cancel(&mut self) {
         self.target = None;
@@ -249,6 +254,11 @@ impl ScrollArea {
     /// 스크롤할 수 있는 최대 길이(px). 한 프레임 늦다.
     pub fn max_scroll(&self) -> f32 {
         scroll_range(&self.handle)
+    }
+
+    /// 휠을 따라 부드럽게 움직이는 중인가. 채팅이 "맨 아래에 붙기"를 잠시 미루는 데 쓴다.
+    pub fn smooth_active(&self) -> bool {
+        self.smooth.active()
     }
 
     /// 휠 입력. 마우스 휠은 부드럽게 따라가고, 터치패드는 그대로 따른다.
