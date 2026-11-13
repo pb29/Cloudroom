@@ -584,7 +584,7 @@ impl Render for SettingsPanel {
             .child(version)
             // 고르는 창은 구름을 덮고, 닫기 물방울은 그 위에 남는다.
             .children(self.picker.clone())
-            .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.close.clone()))
+            .child(div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.close.clone()))
     }
 }
 

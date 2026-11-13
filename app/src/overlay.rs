@@ -119,7 +119,7 @@ impl Render for UpdatePopup {
         let t = &self.theme;
         div()
             .absolute()
-            .top(px(POPUP_AT))
+            .top(px(POPUP_AT + crate::chrome::height()))
             .left(px(POPUP_AT))
             .max_w(px(popup_max_width(f32::from(window.viewport_size().width))))
             .flex()
@@ -190,7 +190,7 @@ impl Render for DevBadge {
             .id("dev-badge")
             .absolute()
             .left(px(BADGE_AT.0))
-            .top(px(BADGE_AT.1))
+            .top(px(BADGE_AT.1 + crate::chrome::height()))
             .w(px(w))
             .h(px(h))
             .flex()
@@ -250,7 +250,7 @@ impl OfflineDroplet {
 
 impl Render for OfflineDroplet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().right(px(18.0)).top(px(16.0)).child(self.button.clone())
+        div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.button.clone())
     }
 }
 

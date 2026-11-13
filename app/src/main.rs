@@ -28,7 +28,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
             // 실제로 줄일 수 있는 가장 작은 크기.
             window_min_size: Some(size(px(714.0), px(519.0))),
-            titlebar: Some(TitlebarOptions { title: Some("Cloudroom".into()), ..Default::default() }),
+            titlebar: Some(cloudroom_app::chrome::titlebar_options("Cloudroom")),
             ..Default::default()
         };
         let for_window = host.clone();

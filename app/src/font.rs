@@ -7,7 +7,7 @@ use gpui_kit::*;
 use std::sync::{OnceLock, RwLock};
 
 /// 우선순위 순서. 앞의 글꼴에 없는 글자는 뒤의 글꼴에서 찾는다.
-pub const STACK: &[&str] = &["Apple SD Gothic Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "Malgun Gothic"];
+pub const STACK: &[&str] = &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "나눔바른고딕", "Malgun Gothic"];
 
 /// 설정에서 고를 수 있는 글꼴. 순서가 곧 기본 우선순위이다. 맑은 고딕은 대체 글꼴로만 쓰고 고르지는 않는다.
 pub struct Choice {
@@ -20,9 +20,9 @@ pub struct Choice {
 }
 
 pub const CHOICES: &[Choice] = &[
-    Choice { id: "apple", label: "Apple 산돌고딕 Neo", families: &["Apple SD Gothic Neo"] },
+    Choice { id: "apple", label: "Apple 산돌고딕 Neo", families: &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo"] },
     Choice { id: "pretendard", label: "프리텐다드", families: &["Pretendard", "Pretendard Variable"] },
-    Choice { id: "nanum", label: "나눔바른고딕", families: &["NanumBarunGothic"] },
+    Choice { id: "nanum", label: "나눔바른고딕", families: &["NanumBarunGothic", "나눔바른고딕"] },
 ];
 
 /// CSS의 마지막 `sans-serif`에 해당하는 시스템 UI 글꼴.

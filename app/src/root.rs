@@ -557,7 +557,7 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match self.host.read(cx).view() {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home => self.home.clone().into_any_element(),
@@ -577,5 +577,7 @@ impl Render for Root {
             .child(screen)
             // 그 위의 것은 모두 층이고, 순서는 `Layer`가 정한다.
             .child(self.layers.clone())
+            // 맨 위의 제목 표시줄 (Windows).
+            .child(crate::chrome::bar(&self.theme, window))
     }
 }

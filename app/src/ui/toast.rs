@@ -212,7 +212,7 @@ impl Toast {
             button,
             visible: true,
             vis,
-            y: Transition::new(TOP, FADE_MS, Easing::EASE),
+            y: Transition::new(TOP + crate::chrome::height(), FADE_MS, Easing::EASE),
             placed: false,
             timer: 0,
             height: Rc::new(Cell::new(0.0)),
@@ -316,7 +316,7 @@ impl Render for Toast {
         // 토스트는 #stage 밖의 fixed라서 창이 커져도 크기가 그대로다. 배율은 1.
         let est = LINE + PAD.0 * 2.0;
         let hs: Vec<f32> = self.items.iter().map(|i| if i.height.get() > 0.0 { i.height.get() } else { est }).collect();
-        let slots = stack_ys(&hs, TOP, STACK_GAP);
+        let slots = stack_ys(&hs, TOP + crate::chrome::height(), STACK_GAP);
         let mut running = false;
         for (it, slot) in self.items.iter_mut().zip(&slots) {
             if !it.placed {

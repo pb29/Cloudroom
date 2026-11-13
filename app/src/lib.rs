@@ -1,6 +1,7 @@
 //! Cloudroom GPUI 앱의 모듈 모음. 실행 파일과 예제가 함께 쓴다.
 pub mod assets;
 pub mod changelog;
+pub mod chrome;
 pub mod chat_icons;
 pub mod embedded;
 pub mod emoji;

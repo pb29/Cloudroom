@@ -645,7 +645,7 @@ impl SessionScreen {
         let t = self.model.theme;
         let rows = &self.model.rows;
         let v = window.viewport_size();
-        let vars = layout::SessionLayout::compute(f32::from(v.width), f32::from(v.height));
+        let vars = layout::SessionLayout::compute(f32::from(v.width), f32::from(v.height) - crate::chrome::height());
         // 줄이 적으면 가운데에 모인다. 줄 수가 바뀌면 위쪽 여백이 따라 움직인다.
         let pad_top = ((vars.m_ih - self.grid_rows.value(now) * layout::MEMBER_ROW_HEIGHT) / 2.0).max(0.0);
         let column = if rows.single_column { layout::MEMBERS_AREA_SINGLE_WIDTH } else { layout::MEMBER_COL_WIDTH };
@@ -851,8 +851,12 @@ impl Render for SessionScreen {
         }
 
         // 참가자 영역의 자리. 가장자리 페이드는 그 높이의 구름 색으로 덮는다.
-        let frame = layout::SessionFrame::new(f32::from(v.width), f32::from(v.height), self.model.rows.single_column, self.model.rows.rows.len() as u32);
-        let m = frame.members;
+        let frame = layout::SessionFrame::new(f32::from(v.width), f32::from(v.height) - crate::chrome::height(), self.model.rows.single_column, self.model.rows.rows.len() as u32);
+        // 배치는 표시줄 아래 영역 기준으로 계산되므로 창 좌표로는 표시줄 높이만큼 내린다.
+        let bar = crate::chrome::height();
+        let mut m = frame.members;
+        m.y += bar;
+        let chat_rect = frame.chat.map(|mut c| { c.y += bar; c });
         let design_y = |y: f32| (y - st.oy) / st.k;
         let fades = (cloud::color_at(&t, design_y(m.y)), cloud::color_at(&t, design_y(m.y + m.h)));
         self.scroll.update(cx, |s, _| s.set_fades(fades.0, fades.1));
@@ -876,10 +880,10 @@ impl Render for SessionScreen {
             .child(cloud_layer)
             .child(div().absolute().left(px(m.x)).top(px(m.y)).w(px(m.w)).h(px(m.h)).child(self.scroll.clone()))
             // 채팅은 따로 캐시해서, 말하는 중 표시 때문에 이 화면을 매 프레임 다시 그려도 채팅 줄은 다시 배치하지 않는다.
-            .children(frame.chat.filter(|_| self.model.chat.is_some()).map(|c| {
+            .children(chat_rect.filter(|_| self.model.chat.is_some()).map(|c| {
                 div().absolute().left(px(c.x)).top(px(c.y)).w(px(c.w)).h(px(c.h)).child(AnyView::from(self.chat.clone()).cached(StyleRefinement::default().size_full()))
             }))
-            .child(div().absolute().right(px(18.0)).top(px(16.0)).child(self.droplet.clone()));
+            .child(div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.droplet.clone()));
         if !self.controls {
             return root;
         }

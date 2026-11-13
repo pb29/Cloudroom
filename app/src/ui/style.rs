@@ -16,7 +16,7 @@ impl Unit {
         match self {
             Unit::Stage => {
                 let v = window.viewport_size();
-                cloudroom_logic::layout::Stage::fit(f32::from(v.width), f32::from(v.height)).k
+                crate::chrome::fit(f32::from(v.width), f32::from(v.height)).k
             }
             Unit::Fixed => 1.0,
         }

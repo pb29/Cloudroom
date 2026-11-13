@@ -18,7 +18,7 @@ pub struct Stage { pub k: f32, pub ox: f32, pub oy: f32 }
 
 impl Stage {
     pub fn fit(size: Size<Pixels>) -> Self {
-        let s = layout::Stage::fit(f32::from(size.width), f32::from(size.height));
+        let s = crate::chrome::fit(f32::from(size.width), f32::from(size.height));
         Self { k: s.k, ox: s.ox, oy: s.oy }
     }
     pub fn x(&self, v: f32) -> Pixels { px(self.ox + v * self.k) }
@@ -274,7 +274,7 @@ impl Render for Home {
                 .child(self.search.clone())
                 .children(search_tip)
                 .children(find_notice))
-            .child(div().id("droplet").absolute().right(px(18.0)).top(px(16.0))
+            .child(div().id("droplet").absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height()))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     this.droplet_tip.set_visible(*hovered, Instant::now());
                     cx.notify();
