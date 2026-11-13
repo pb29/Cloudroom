@@ -25,6 +25,21 @@ fn is_app_file(name: &str) -> bool {
 }
 
 /// `from`의 항목을 `to`로 옮긴다. `to`에 같은 이름이 있으면 폴더는 안쪽까지 합치고, 파일은 `to`에 있는 쪽을 둔다.
+/// 같은 이름의 파일 두 개 중 나중에 고친 쪽을 `dest` 자리에 두고, 오래된 쪽은 `dest`의 `.old`로 남긴다.
+fn keep_newer(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    let mut old_name = dest.as_os_str().to_owned();
+    old_name.push(".old");
+    let old_path = PathBuf::from(old_name);
+    let _ = fs::remove_file(&old_path);
+    if modified(source) > modified(dest) {
+        rename_retry(dest, &old_path)?;
+        rename_retry(source, dest)
+    } else {
+        rename_retry(source, &old_path)
+    }
+}
+
 /// 돌려주는 값은 `to`로 그대로 옮겨진(같은 이름이 없던) 항목의 이름이다. 실패했을 때 되돌릴 때 쓴다.
 fn move_entries(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> std::io::Result<Vec<std::ffi::OsString>> {
     let mut moved = Vec::new();
@@ -42,6 +57,9 @@ fn move_entries(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool) -> std::io:
         } else if source.is_dir() && dest.is_dir() {
             move_entries(&source, &dest, &|_| false)?;
             let _ = fs::remove_dir(&source);
+        } else if source.is_file() && dest.is_file() {
+            // 양쪽에 같은 이름의 파일이 있으면 더 나중에 고친 쪽을 쓰고, 오래된 쪽은 `.old`로 남긴다. (설치 폴더에 남은 파일은 Setup이 지운다)
+            keep_newer(&source, &dest)?;
         }
     }
     Ok(moved)
@@ -186,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn restoring_merges_folders_and_keeps_files_that_already_exist() {
+    fn restoring_merges_folders_and_keeps_the_newer_of_two_files() {
         let root = temp("merge");
         let (dir, backup) = (root.join("a"), root.join("b"));
         fs::create_dir_all(dir.join("logs")).unwrap();
@@ -195,9 +213,30 @@ mod tests {
         fs::write(backup.join("logs/old.log"), "old").unwrap();
         fs::write(dir.join("settings.json"), "fresh").unwrap();
         fs::write(backup.join("settings.json"), "stale").unwrap();
+        let hours_ago = |hours: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        fs::File::options().write(true).open(dir.join("settings.json")).unwrap().set_modified(hours_ago(1)).unwrap();
+        fs::File::options().write(true).open(backup.join("settings.json")).unwrap().set_modified(hours_ago(5)).unwrap();
         move_entries(&backup, &dir, &|_| false).unwrap();
         assert!(dir.join("logs/new.log").exists() && dir.join("logs/old.log").exists());
         assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), "fresh");
+        assert_eq!(fs::read_to_string(dir.join("settings.json.old")).unwrap(), "stale");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_newer_file_replaces_an_older_one_in_the_destination() {
+        let root = temp("newer");
+        let (source, dest) = (root.join("s"), root.join("d"));
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(source.join("settings.json"), "live").unwrap();
+        fs::write(dest.join("settings.json"), "stale").unwrap();
+        let hours_ago = |hours: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        fs::File::options().write(true).open(dest.join("settings.json")).unwrap().set_modified(hours_ago(5)).unwrap();
+        move_entries(&source, &dest, &|_| false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("settings.json")).unwrap(), "live");
+        assert_eq!(fs::read_to_string(dest.join("settings.json.old")).unwrap(), "stale");
+        assert!(!source.join("settings.json").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
