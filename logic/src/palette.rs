@@ -313,6 +313,8 @@ fn darkcloud() -> Palette {
     let dark_shadow = Rgba::hexa(0x00000055);
     Palette {
         dark: true,
+        scrim_modal: Rgba::new(0, 0, 0, 0.45),
+        scrim_emoji: Rgba::new(0, 0, 0, 0.38),
         sky: Rgba::hex(0x101925),
         surface,
         on_accent,
@@ -544,6 +546,9 @@ mod tests {
         chk("switch_on_overlay", p.switch_on_overlay.unwrap_or(TRANSPARENT), [77.0, 127.0, 171.0, 0.6]);
         // 테마와 무관한 하드코딩 색은 그대로
         chk("scrim_settings", p.scrim_settings, [0.0, 0.0, 0.0, 0.255]);
+        // 먹구름의 팝업 뒤는 푸른빛이 도는 색이 아니라 검정으로 어두워진다.
+        chk("scrim_modal", p.scrim_modal, [0.0, 0.0, 0.0, 0.45]);
+        chk("scrim_emoji", p.scrim_emoji, [0.0, 0.0, 0.0, 0.38]);
         chk("fab_mute_bg", p.fab_mute_bg, [250.0, 84.0, 98.0, 1.0]); // #fa5462
         assert_eq!(p.session_cloud_dy, 33.0);
     }
