@@ -314,7 +314,18 @@ impl Host {
 
     /// 지금 보여 줄 큰 화면. 구름 안이면 구름, 아니면 계정 흐름이 정한 화면.
     pub fn view(&self) -> account::View {
-        if self.session.view() == session::View::Session { account::View::Session } else { self.account.view() }
+        // 구름 안에서 설정의 별명·사용자명 변경을 누르면 계정 흐름의 입력 화면이 구름보다 앞서야 한다.
+        // (그렇지 않으면 입력 화면이 가려진 채 설정만 계속 닫힌다)
+        if self.account.view() == account::View::Prompt {
+            account::View::Prompt
+        } else if self.session.view() == session::View::Session {
+            account::View::Session
+        } else if self.startup.first_view().is_none() && account::seat_resumable(self.now_ms(), &self.settings) {
+            // 켜자마자: 나갔던 자리로 돌아갈 수 있으면 복귀가 끝나기 전에도 홈 대신 구름 화면을 보인다.
+            account::View::Session
+        } else {
+            self.account.view()
+        }
     }
 
     /// 입력 하나를 넣고, 이어지는 입력이 없을 때까지 처리한 뒤 화면에 알린다.

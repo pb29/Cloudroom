@@ -98,6 +98,8 @@ pub fn claim_single_instance() -> Option<Claim> {
     let wake = std::sync::Arc::new(std::sync::Mutex::new(None::<mpsc::UnboundedSender<Cmd>>));
     let for_callback = wake.clone();
     let id = if core::is_dev_build() { format!("{BUNDLE_ID}-dev") } else { BUNDLE_ID.to_owned() };
+    // 점검용: 이 값을 주면 설치된 앱과 따로 켤 수 있다. (같은 이름의 뮤텍스를 쓰는 앱끼리만 서로 막기 때문이다)
+    let id = std::env::var("CLOUDROOM_INSTANCE_ID").ok().filter(|value| !value.is_empty()).map_or(id, |extra| format!("{BUNDLE_ID}-{extra}"));
     let native = windows::claim(&id, move || {
         if let Ok(slot) = for_callback.lock() && let Some(tx) = slot.as_ref() {
             let _ = tx.unbounded_send(Cmd::Show);

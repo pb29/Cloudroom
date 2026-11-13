@@ -181,6 +181,7 @@ impl Root {
             let model = self.host.read(cx).settings_model(theme);
             settings.update(cx, |s, cx| s.set_model(model, cx));
         }
+        let prompt_visible = screen.view == account::View::Prompt;
         let Screen { nickname, prompt: view, guest_confirm: confirm, account_dialog: dialog, returning, .. } = screen;
         self.home.update(cx, |home, cx| {
             home.set_look(theme, nickname, cx);
@@ -188,8 +189,8 @@ impl Root {
         });
         if let Some(view) = view {
             self.prompt.update(cx, |p, cx| p.set_view(view, window, cx));
-            // 입력 단계로 넘어가면 설정은 닫힌다 (main.js L612).
-            self.close_settings(window, cx);
+            // 입력 화면이 실제로 보일 때만 설정이 닫힌다 (main.js L612). 입력 상태가 남아 있어도 다른 화면이면 닫지 않는다.
+            if prompt_visible { self.close_settings(window, cx); }
         }
         // 게스트 확인과 계정 확인은 계정 흐름이 들고 있는 동안만 떠 있다.
         self.layers.update(cx, |layers, cx| {
