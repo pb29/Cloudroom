@@ -7,6 +7,7 @@ use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::style::{lerp_rgba, Unit};
+use crate::ui::tip::{tip, TipState, TipStyle};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -75,6 +76,10 @@ pub struct Dropdown {
     focus: FocusHandle,
     scroll: ScrollHandle,
     smooth: crate::ui::scroll::Smooth,
+    /// 고를 수 없는 항목(어둡게 보이고, 올리면 안내가 뜬다). 항목 순서와 같은 칸 수의 안내 상태를 따로 가진다.
+    unavailable: Vec<SharedString>,
+    unavailable_tip: SharedString,
+    tips: Vec<TipState>,
     button_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 열렸을 때의 버튼 위치. 달라지면 닫는다.
     opened_at: Option<Bounds<Pixels>>,
@@ -105,10 +110,20 @@ impl Dropdown {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             smooth: Default::default(),
+            unavailable: Vec::new(),
+            unavailable_tip: SharedString::default(),
+            tips: Vec::new(),
             button_bounds: Rc::new(Cell::new(Bounds::default())),
             opened_at: None,
             clip: None,
         }
+    }
+
+    /// 고를 수 없는 항목과, 그 항목에 올렸을 때 뜨는 안내를 정한다.
+    pub fn with_unavailable(mut self, ids: Vec<SharedString>, tip: impl Into<SharedString>) -> Self {
+        self.unavailable = ids;
+        self.unavailable_tip = tip.into();
+        self
     }
 
     /// 폭을 바꾼다 (디자인 단위).
@@ -250,6 +265,9 @@ impl Dropdown {
 
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some((id, _)) = self.items.get(ix).cloned() else { return };
+        if self.unavailable.contains(&id) {
+            return;
+        }
         self.selected = Some(id.clone());
         self.close(cx);
         cx.emit(DropdownEvent::Selected(id));
@@ -351,25 +369,54 @@ impl Render for Dropdown {
         }
 
         let selected = self.selected_index();
-        let items = self.items.iter().enumerate().map(|(ix, (_, name))| {
+        self.tips.resize_with(self.items.len(), TipState::hover);
+        let item_w = self.width * k - LIST_PAD * 2.0 * k;
+        let tip_style = TipStyle::hl(&t);
+        let mut items = Vec::with_capacity(self.items.len());
+        for (ix, (id, name)) in self.items.iter().enumerate() {
+            let missing = self.unavailable.contains(id);
             let mut item = div()
                 .id(("dd-item", ix))
                 .px(px(12.0 * k))
                 .py(px(9.0 * k))
                 .rounded(px(9.0 * k))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)))
                 .child(name.clone());
-            if ix > 0 {
-                item = item.mt(px(ITEM_GAP * k));
-            }
-            if selected == Some(ix) {
-                item.bg(t.hl).text_color(on_accent).font_weight(FontWeight::BOLD)
+            if missing {
+                // 설치되어 있지 않은 항목: 어둡게 보이고, 눌러도 아무 일이 없다.
+                item = item.opacity(0.4);
             } else {
-                let hover_bg = rgba(pal.hl_soft);
-                item.hover(move |s| s.bg(hover_bg).text_color(on_accent))
+                item = item.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx)));
+                if selected == Some(ix) {
+                    item = item.bg(t.hl).text_color(on_accent).font_weight(FontWeight::BOLD);
+                } else {
+                    let hover_bg = rgba(pal.hl_soft);
+                    item = item.hover(move |s| s.bg(hover_bg).text_color(on_accent));
+                }
             }
-        });
+            let gap = if ix > 0 { px(ITEM_GAP * k) } else { px(0.0) };
+            let holder = if missing {
+                if self.tips[ix].running(now) {
+                    window.request_animation_frame();
+                }
+                div()
+                    .id(("dd-missing", ix))
+                    .relative()
+                    .w_full()
+                    .mt(gap)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if let Some(state) = this.tips.get_mut(ix) {
+                            if *hovered { state.show(Instant::now()) } else { state.hide(Instant::now()) }
+                        }
+                        cx.notify();
+                    }))
+                    .child(item)
+                    .child(tip(&self.tips[ix], &tip_style, self.unavailable_tip.clone(), (item_w, 38.0 * k), k, now))
+                    .into_any_element()
+            } else {
+                div().relative().w_full().mt(gap).child(item).into_any_element()
+            };
+            items.push(holder);
+        }
         // 둥근 모서리 밖으로 항목이 비치지 않게, 위아래 여백은 바깥 상자가 갖고 안쪽만 스크롤한다.
         let scroller = div()
             .id("dd-scroll")

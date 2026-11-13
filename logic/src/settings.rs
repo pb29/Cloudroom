@@ -136,6 +136,8 @@ pub struct Settings {
     pub start_with_system: bool,
     /// 채팅 메시지 크기(%).
     pub chat_scale: u32,
+    /// 고른 글꼴. 바꾼 적이 없으면 None이고, 그때는 설치된 첫 글꼴을 쓴다.
+    pub font: Option<String>,
     /// 다른 참가자 소리를 모두 끈다.
     pub mute_others: bool,
     /// 자리비움일 때 모든 소리를 끈다.
@@ -201,6 +203,7 @@ impl Default for Settings {
             chat_taskbar_flash: true,
             start_with_system: false,
             chat_scale: 100,
+            font: None,
             mute_others: false,
             mute_on_idle: false,
             mute_notifications_on_mute: false,
@@ -300,6 +303,7 @@ impl Settings {
             start_with_system: false,
             idle_minutes: 30,
             chat_scale: 100,
+            font: None,
             use_24h: false,
             random_alpha_rows: true,
             log_enabled: false,
@@ -410,7 +414,7 @@ mod tests {
             "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
-            "mutedUsers", "roomTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale",
+            "mutedUsers", "roomTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale", "font",
             "muteOthers", "muteOnIdle", "muteNotificationsOnMute",
         ];
         expected.sort_unstable();

@@ -158,6 +158,7 @@ impl Root {
 
     /// 호스트 상태를 화면들에 옮긴다.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::font::apply(self.host.read(cx).settings().font.as_deref());
         let theme = current_theme(self.host.read(cx), window);
         let screen = self.host.update(cx, |host, _| host.screen());
         if theme.id != self.theme.id {

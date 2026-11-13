@@ -1,5 +1,6 @@
 //! 설정의 디스플레이 탭: 테마 고르기와 채팅 글자 크기 (main.js L1603-1630, chatSampleMarkup).
-use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT};
+use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT, WIDE_W};
+use crate::ui::dropdown::BUTTON_H;
 use super::{Choices, Model, TabEvent};
 use crate::emoji;
 use crate::theme::ThemeId;
@@ -39,6 +40,7 @@ pub struct DisplayTab {
     /// 일반, 라이트, 다크 테마 순서.
     themes: [Entity<Dropdown>; 3],
     chat_scale: Entity<Slider>,
+    font: Entity<Dropdown>,
 }
 
 impl EventEmitter<TabEvent> for DisplayTab {}
@@ -78,7 +80,25 @@ impl DisplayTab {
             });
         })
         .detach();
-        Self { model, sync, themes, chat_scale }
+        let installed = crate::font::installed();
+        let items: Choices = crate::font::CHOICES.iter().map(|c| (c.id.into(), c.label.into())).collect();
+        let missing = crate::font::CHOICES.iter().filter(|c| !crate::font::is_installed(c, installed)).map(|c| c.id.into()).collect();
+        let selected = crate::font::effective_choice(s.font.as_deref(), installed);
+        let font = cx.new(|cx| {
+            let mut d = Dropdown::new(Unit::Stage, theme, items, cx).with_clip(clip.clone()).with_unavailable(missing, "설치되어 있지 않습니다");
+            if let Some(id) = selected {
+                d = d.with_selected(id);
+            }
+            d
+        });
+        cx.subscribe(&font, |_, _, ev: &DropdownEvent, cx| {
+            if let DropdownEvent::Selected(id) = ev {
+                let id = id.to_string();
+                cx.emit(TabEvent::edit(move |s| s.font = Some(id.clone())));
+            }
+        })
+        .detach();
+        Self { model, sync, themes, chat_scale, font }
     }
 
     /// 새 설정과 테마를 받아 컨트롤을 맞춘다.
@@ -90,6 +110,9 @@ impl DisplayTab {
         let selected = [ThemeId::from_setting(&s.theme), light_choice(&s.light_theme), ThemeId::Darkcloud];
         for (d, id) in self.themes.iter().zip(selected) {
             sync_dropdown(d, id.setting(), theme, cx);
+        }
+        if let Some(id) = crate::font::effective_choice(s.font.as_deref(), crate::font::installed()) {
+            sync_dropdown(&self.font, id, theme, cx);
         }
         let percent = chat_percent(s.chat_scale);
         self.chat_scale.update(cx, |slider, cx| {
@@ -137,6 +160,15 @@ impl Render for DisplayTab {
             .child(div().flex_none().mt(ui.u(19.0)).ml(ui.u(8.0)).child(self.chat_sample(&ui)))
             .child(div().flex_none().mt(ui.u(14.0)).ml(ui.u(ROW_LEFT)).child("채팅 메시지 크기"))
             .child(div().flex_none().mt(ui.u(8.0)).ml(ui.u(ROW_LEFT)).child(self.chat_scale.clone()))
+            .child(
+                ui.row(25.0, WIDE_W, BUTTON_H).items_start()
+                    .child(
+                        div().flex().flex_col()
+                            .child(div().line_height(ui.u(BUTTON_H)).child("글꼴"))
+                            .child(div().mt(ui.u(-8.0)).text_color(ui.t.hl_text_soft).text_size(ui.u(14.0)).line_height(ui.u(20.0)).child("Cloudroom에서 사용할 글꼴을 선택합니다.")),
+                    )
+                    .child(self.font.clone()),
+            )
     }
 }
 
