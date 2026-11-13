@@ -1,10 +1,11 @@
-//! Windows: Velopack으로 설치된 앱의 업데이트와 설치·제거 훅.
+//! Windows와 macOS: Velopack으로 설치된 앱의 업데이트와 설치·제거 훅.
 //!
 //! - 업데이트는 서버의 `downloads/velopack/`(releases.win.json, *.nupkg)를 확인해 변경분(delta)만 받고, 받은 뒤 재시작하면서 적용한다.
 //! - Velopack으로 설치된 앱이 아니면(개발 빌드, 포터블, 옛 설치) 쓰지 않는다. 그 경우는 옛 방식(updater.rs)이 맡는다.
-//! - 제거할 때는 Velopack이 앱을 `--veloapp-uninstall`로 한 번 실행해 준다. 이때 설정 삭제 여부를 묻는다.
+//! - 제거할 때는 Velopack이 앱을 `--veloapp-uninstall`로 한 번 실행해 준다. 이때 설정 삭제 여부를 묻는다. (Windows만. macOS는 앱을 휴지통에 버리는
+//!   방식이라 제거 훅이 없고, 사용자 데이터는 남는다.)
 use crate::updater::UpdateInfo;
-use std::{path::Path, sync::Mutex};
+use std::sync::Mutex;
 use velopack::{sources::HttpSource, UpdateCheck, UpdateInfo as VelopackInfo, UpdateManager};
 
 /// `UpdateInfo.url`이 이 값으로 시작하면 Velopack 업데이트이다. (뒤는 버전)
@@ -92,6 +93,7 @@ pub async fn download_and_restart(server_url: &str, info: &UpdateInfo, progress:
 // ---- 설치·제거 훅 ---------------------------------------------------------------------------------------------------
 
 /// 앱을 켠 직후 가장 먼저 부른다. Velopack이 설치, 업데이트, 제거 때 앱을 특별한 인자로 실행하는데, 그 경우 일을 하고 여기서 끝난다.
+#[cfg(windows)]
 pub fn run_startup_hooks() {
     velopack::VelopackApp::build()
         .on_before_uninstall_fast_callback(|_| {
@@ -102,7 +104,14 @@ pub fn run_startup_hooks() {
         .run();
 }
 
+/// macOS: 설치와 업데이트 훅(`--veloapp-*` 인자)을 처리한다. 제거 훅은 macOS에서 쓸 수 없다.
+#[cfg(target_os = "macos")]
+pub fn run_startup_hooks() {
+    velopack::VelopackApp::build().run();
+}
+
 /// 사용자 데이터(설정, 캐시, 로그)를 지우고, 보안 저장소의 로그인 토큰도 지운다.
+#[cfg(windows)]
 pub fn purge_user_data() {
     if let Some(dir) = crate::app_data_dir() {
         remove_dir_retry(&dir);
@@ -110,7 +119,8 @@ pub fn purge_user_data() {
     crate::secrets::purge();
 }
 
-fn remove_dir_retry(dir: &Path) {
+#[cfg(windows)]
+fn remove_dir_retry(dir: &std::path::Path) {
     for _ in 0..10 {
         match std::fs::remove_dir_all(dir) {
             Ok(()) => return,
@@ -120,14 +130,18 @@ fn remove_dir_retry(dir: &Path) {
     }
 }
 
+#[cfg(windows)]
 const BUTTON_DELETE: i32 = 101;
+#[cfg(windows)]
 const BUTTON_KEEP: i32 = 102;
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// "사용자 설정도 삭제할까요?"를 묻는다. 창을 닫거나 취소하면 유지한다. 대화 상자를 띄우지 못하면 지우지 않는다.
+#[cfg(windows)]
 fn ask_delete_user_data() -> bool {
     use windows_sys::Win32::{
         Foundation::HWND,
@@ -170,6 +184,7 @@ fn ask_delete_user_data() -> bool {
 }
 
 /// TaskDialog를 쓸 수 없을 때의 대체. "예"가 삭제, "아니요"가 유지이다.
+#[cfg(windows)]
 fn fallback_message_box() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO};
     let text = wide("사용자 설정도 삭제할까요?\n\n[예] 삭제   [아니요] 유지");
@@ -197,6 +212,7 @@ mod tests {
         assert!(!is_velopack_update(&UpdateInfo { version: "1".into(), sha256: String::new(), url: "downloads/Cloudroom64Setup.exe".into() }));
     }
 
+    #[cfg(windows)]
     #[test]
     fn removing_a_folder_that_is_gone_is_fine() {
         let dir = std::env::temp_dir().join(format!("cloudroom-purge-{}", std::process::id()));

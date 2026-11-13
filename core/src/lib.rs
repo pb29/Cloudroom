@@ -11,7 +11,7 @@ mod macos_input;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod updater;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod velopack_update;
 pub mod mixer;
 pub mod audio;
@@ -861,9 +861,9 @@ pub async fn check_update(server_url: String) -> Result<Option<updater::UpdateIn
     find_update(&server_url).await
 }
 
-// 새 버전이 있는지 확인한다. Velopack으로 설치된 Windows 앱은 Velopack 피드를, 그 밖에는 서버의 version 파일을 본다.
+// 새 버전이 있는지 확인한다. Velopack으로 설치된 앱(Windows, macOS)은 Velopack 피드를, 그 밖에는 서버의 version 파일을 본다.
 async fn find_update(server_url: &str) -> Result<Option<updater::UpdateInfo>, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(result) = velopack_update::check(server_url).await { return result; }
     updater::check(server_url, env!("CARGO_PKG_VERSION")).await
 }
@@ -911,7 +911,7 @@ pub async fn apply_update(app: crate::shim::AppHandle, info: updater::UpdateInfo
 
 pub async fn download_and_install(app: &crate::shim::AppHandle, info: &updater::UpdateInfo) -> Result<(), String> {
     // Velopack 업데이트: 변경분을 받고 재시작하면서 적용한다. 성공하면 이 프로세스는 여기서 끝난다.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if velopack_update::is_velopack_update(info) {
         let emitter = app.clone();
         let result = velopack_update::download_and_restart(&load_settings().server_url, info, move |received, total| {

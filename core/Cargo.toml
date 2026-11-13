@@ -35,3 +35,4 @@ velopack = "1.2.161"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 notify-rust = "4"
+velopack = "1.2.161"

@@ -11,7 +11,7 @@ impl Global for HostHandle {}
 
 fn main() {
     // Velopack이 설치, 업데이트, 제거 때 앱을 특별한 인자로 실행하는 경우 여기서 일을 하고 끝낸다. 가장 먼저 부른다.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     cloudroom_core::velopack_update::run_startup_hooks();
     // 이미 켜져 있으면 그 창을 앞으로 부르고 끝낸다.
     let Some(claim) = shell::claim_single_instance() else { return };
