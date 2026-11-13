@@ -163,12 +163,20 @@ pub fn parse_error(raw: &str) -> (&str, Value) {
     }
 }
 
-/// leftSeatValid (L2357): 방금 나간 자리가 아직 유효한가. 만료됐으면 기록을 지우고 저장 효과를 `fx`에 더한다.
-pub fn left_seat_valid(now_ms: i64, prefs: &mut Settings, fx: &mut Vec<Effect>) -> bool {
+/// 방금 나간 자리로 다시 들어갈 수 있는가. 기록을 바꾸지 않는다. 앱을 켜자마자 홈을 거치지 않고 구름 화면을 보여 줄지 정하는 데 쓴다.
+pub fn seat_resumable(now_ms: i64, prefs: &Settings) -> bool {
     let Some(left_at) = prefs.left_at.filter(|&t| t != 0) else {
         return false;
     };
-    if !has_text(&prefs.resume_code) || !has_text(&prefs.resume_key) || now_ms - left_at >= LEFT_GRACE_MS {
+    has_text(&prefs.resume_code) && has_text(&prefs.resume_key) && now_ms - left_at < LEFT_GRACE_MS
+}
+
+/// leftSeatValid (L2357): 방금 나간 자리가 아직 유효한가. 만료됐으면 기록을 지우고 저장 효과를 `fx`에 더한다.
+pub fn left_seat_valid(now_ms: i64, prefs: &mut Settings, fx: &mut Vec<Effect>) -> bool {
+    if prefs.left_at.filter(|&t| t != 0).is_none() {
+        return false;
+    }
+    if !seat_resumable(now_ms, prefs) {
         if prefs.clear_resume() {
             fx.push(Effect::Persist { request: None });
         }
@@ -1197,6 +1205,22 @@ mod tests {
     use super::*;
 
     const T0: i64 = 1_000_000;
+
+    #[test]
+    fn a_recently_left_seat_is_resumable_without_touching_the_record() {
+        let mut prefs = Settings::default();
+        prefs.resume_code = Some("ABCDEF".into());
+        prefs.resume_key = Some("k".into());
+        prefs.left_at = Some(1_000);
+        assert!(seat_resumable(1_000 + LEFT_GRACE_MS - 1, &prefs));
+        assert!(!seat_resumable(1_000 + LEFT_GRACE_MS, &prefs));
+        assert_eq!(prefs.resume_code.as_deref(), Some("ABCDEF"), "만료여도 기록은 그대로");
+        prefs.resume_key = None;
+        assert!(!seat_resumable(1_001, &prefs));
+        prefs.resume_key = Some("k".into());
+        prefs.left_at = Some(0);
+        assert!(!seat_resumable(5, &prefs));
+    }
 
     type PendingApi = (u64, Method, String, Option<String>, Option<Value>);
 
