@@ -132,6 +132,9 @@ pub struct Host {
 
 /// JSON에서 문자열 필드를 꺼낸다.
 /// 창이 숨겨진 뒤 메모리를 돌려주기까지 기다리는 시간. 환경변수 CLOUDROOM_TRIM_DELAY_MS로 바꿔 측정할 수 있다.
+/// 숨겨 둔 동안 메모리를 다시 돌려주는 간격.
+const TRIM_REPEAT: Duration = Duration::from_secs(120);
+
 fn trim_delay() -> Duration {
     let ms = std::env::var("CLOUDROOM_TRIM_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
     Duration::from_millis(ms)
@@ -271,11 +274,20 @@ impl Host {
         let generation = self.trim_gen;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(trim_delay()).await;
-            let _ = this.update(cx, |host, _| {
-                if host.trim_gen == generation && !host.window_visible {
-                    host.backend.trim_memory();
+            // 숨겨 둔 동안에도 채팅, 소리, 타이머가 메모리를 다시 쓰므로 숨겨져 있는 한 주기적으로 되돌려 준다.
+            loop {
+                let hidden = this.update(cx, |host, _| {
+                    let hidden = host.trim_gen == generation && !host.window_visible;
+                    if hidden {
+                        host.backend.trim_memory();
+                    }
+                    hidden
+                });
+                if !hidden.unwrap_or(false) {
+                    break;
                 }
-            });
+                cx.background_executor().timer(TRIM_REPEAT).await;
+            }
         })
         .detach();
     }

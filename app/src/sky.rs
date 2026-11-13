@@ -24,10 +24,11 @@ fn build(builder: &mut PathBuilder, ox: f32, oy: f32, s: f32) {
     }
 }
 
-/// 구름 로컬 단위 sigma를 양자화하는 간격(창 크기 변화의 부동소수 잡음이 캐시 키를 늘리지 않게).
-const SIGMA_QUANT: f32 = 64.0;
+/// sigma를 비율로 양자화하는 간격(5%). 창 크기를 끌어 바꿀 때마다 새 그림자를 굽고(CPU) 이미지(메모리 약 1MB씩)를 쌓지 않게 한다.
+/// 5% 차이의 흐림 반경은 눈으로 구별되지 않는다.
+const SIGMA_STEP: f32 = 1.05;
 /// 캐시 항목 상한. 넘으면 비운다.
-const CACHE_LIMIT: usize = 32;
+const CACHE_LIMIT: usize = 16;
 
 /// 구워 둔 그림자 이미지와 로컬 단위 위치·크기.
 struct Baked { img: Arc<RenderImage>, origin: (f32, f32), size: (f32, f32) }
@@ -50,10 +51,16 @@ fn bake(color: Rgba, alpha: f32, sigma_units: f32) -> Option<Baked> {
     Some(Baked { img: Arc::new(RenderImage::new(vec![image::Frame::new(buf)])), origin: mask.origin, size: mask.size })
 }
 
+/// sigma를 5% 간격의 값으로 맞춘다. 0 이하는 0이다.
+fn quantize_sigma(sigma: f32) -> f32 {
+    if sigma <= 0.01 { return 0.0; }
+    SIGMA_STEP.powf((sigma.ln() / SIGMA_STEP.ln()).round())
+}
+
 /// 캐시에서 이미지를 가져온다. 색이 바뀌면 이전 색 항목은 아틀라스에서도 내린다.
 fn cached(window: &mut Window, color: Rgba, alpha: f32, sigma_units: f32) -> Option<(Arc<RenderImage>, (f32, f32), (f32, f32))> {
     let color_key = [color.r.to_bits(), color.g.to_bits(), color.b.to_bits()];
-    let key = (((sigma_units * SIGMA_QUANT).round() / SIGMA_QUANT).to_bits(), alpha.to_bits());
+    let key = (quantize_sigma(sigma_units).to_bits(), alpha.to_bits());
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.color != color_key || c.entries.len() >= CACHE_LIMIT {
@@ -88,5 +95,18 @@ pub fn paint_cloud(window: &mut Window, theme: &Theme, ox: f32, oy: f32, k: f32,
     build(&mut body, ox, oy, s);
     if let Ok(path) = body.build() {
         window.paint_path(path, linear_gradient(180.0, linear_color_stop(theme.cloud_top, 0.0), linear_color_stop(theme.cloud_bottom, 1.0)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quantize_sigma;
+
+    #[core::prelude::v1::test]
+    fn nearby_sigmas_share_a_cache_key() {
+        assert_eq!(quantize_sigma(30.0).to_bits(), quantize_sigma(30.2).to_bits());
+        assert_ne!(quantize_sigma(30.0).to_bits(), quantize_sigma(36.0).to_bits());
+        assert_eq!(quantize_sigma(0.0), 0.0);
+        assert!((quantize_sigma(30.0) / 30.0 - 1.0).abs() < 0.03);
     }
 }
