@@ -20,7 +20,8 @@ const WEBVIEW_DATA_DIR: &str = "com.cloudroom.desktop";
 /// 앱 실행 파일과 제거 프로그램은 사용자 데이터가 아니다. (Velopack이 새로 만든다)
 fn is_app_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "cloudroom.exe" || lower == "uninstall.exe" || lower.ends_with(".new") || lower.ends_with(".bak")
+    // Velopack이 이미 설치한 폴더(Update.exe, current, packages) 위에 다시 실행해도 그 파일들을 옮기지 않는다.
+    matches!(lower.as_str(), "cloudroom.exe" | "uninstall.exe" | "update.exe" | "current" | "packages") || lower.ends_with(".new") || lower.ends_with(".bak")
 }
 
 /// `from`의 항목을 `to`로 옮긴다. `to`에 같은 이름이 있으면 폴더는 안쪽까지 합치고, 파일은 `to`에 있는 쪽을 둔다.
@@ -57,7 +58,10 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
     fs::create_dir_all(dir).map_err(|e| format!("폴더를 만들지 못했습니다: {e}"))?;
     let data = data_dir(dir);
 
-    sys::stop_app(&dir.join(APP_EXE), if settings.update { Duration::from_secs(15) } else { Duration::ZERO });
+    let wait = if settings.update { Duration::from_secs(15) } else { Duration::ZERO };
+    sys::stop_app(&dir.join(APP_EXE), wait);
+    // 이미 Velopack으로 설치되어 있다면 실행 중인 앱은 current 안에 있다.
+    sys::stop_app(&dir.join("current").join(APP_EXE), wait);
     progress(5.0);
 
     let setup = std::env::temp_dir().join(format!("Cloudroom-velopack-setup-{}.exe", std::process::id()));
@@ -147,6 +151,16 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("cache/emoji/a.png")).unwrap(), "png");
         assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), "{}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_velopack_install_is_not_treated_as_user_data() {
+        for name in ["Update.exe", "current", "packages", "Cloudroom.exe", "cloudroom.exe", "uninstall.exe"] {
+            assert!(is_app_file(name), "{name}");
+        }
+        for name in ["settings.json", "cache", "logs"] {
+            assert!(!is_app_file(name), "{name}");
+        }
     }
 
     #[test]
