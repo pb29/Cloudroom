@@ -109,8 +109,10 @@ fn quoted(text: &str) -> String {
 fn setup_bytes(stub: &[u8], app: &[u8], version: &str, kind: &str) -> Result<Vec<u8>> {
     let mut packed = Vec::new();
     {
-        // 옛 스크립트와 같은 설정: 품질 11, 창 크기 24.
-        let mut writer = brotli::CompressorWriter::new(&mut packed, 1 << 16, 11, 24);
+        // 품질 9, 창 크기 24. 품질 11은 24MB를 누르는 데 40초 이상(디버그 프로필에서는 수 분) 걸리는데 결과는 1.7%밖에 작지 않다.
+        // (Velopack Setup.exe 안의 패키지는 이미 압축되어 있어 더 줄일 것이 거의 없다)
+        println!("설치 파일 본체를 압축하는 중입니다...");
+        let mut writer = brotli::CompressorWriter::new(&mut packed, 1 << 16, 9, 24);
         writer.write_all(app).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }

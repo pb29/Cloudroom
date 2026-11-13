@@ -17,3 +17,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# 릴리스 도구(`cargo run -p cloudroom-package`)는 디버그 프로필로 돌아서, 설치 파일에 넣는 24MB를 brotli 품질 11로 누르는 데 수 분이 걸렸다.
+# 압축과 해시 계산만 최적화한다. (결과 파일은 같다)
+[profile.dev.package.brotli]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
