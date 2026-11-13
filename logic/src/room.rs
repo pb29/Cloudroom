@@ -801,8 +801,8 @@ pub fn format_date(dt: &LocalDateTime) -> String {
     format!("{}.{:02}.{:02}", dt.year, dt.month, dt.day)
 }
 
-/// 머문 시간 문구: 년/개월/시간/분, 1분 미만이면 "1분 미만".
-// formatStay, main.js L1454. (1년 = 525600분, 1개월 = 43200분 고정)
+/// 머문 시간 문구: 년/개월/일/시간/분, 1분 미만이면 "1분 미만". 24시간마다 일로 센다.
+// formatStay, main.js L1454. (1년 = 525600분, 1개월 = 43200분 고정. 일은 옛 앱에 없던 단위이다)
 pub fn format_stay(seconds: f64) -> String {
     let secs = if seconds.is_nan() { f64::NAN } else { seconds };
     let mut minutes = (secs / 60.0).floor().max(0.0);
@@ -811,11 +811,14 @@ pub fn format_stay(seconds: f64) -> String {
     minutes %= 525_600.0;
     let months = (minutes / 43_200.0).floor();
     minutes %= 43_200.0;
+    let days = (minutes / 1_440.0).floor();
+    minutes %= 1_440.0;
     let hours = (minutes / 60.0).floor();
     minutes %= 60.0;
     let mut parts = Vec::new();
     if years > 0.0 { parts.push(format!("{years}년")); }
     if months > 0.0 { parts.push(format!("{months}개월")); }
+    if days > 0.0 { parts.push(format!("{days}일")); }
     if hours > 0.0 { parts.push(format!("{hours}시간")); }
     if minutes > 0.0 { parts.push(format!("{minutes}분")); }
     if parts.is_empty() { "1분 미만".to_string() } else { parts.join(" ") }
@@ -1744,7 +1747,11 @@ mod tests {
         assert_eq!(format_stay(f64::NAN), "1분 미만");
         assert_eq!(format_stay(43_200.0 * 60.0), "1개월");
         assert_eq!(format_stay((525_600.0 + 43_200.0 + 60.0 + 1.0) * 60.0), "1년 1개월 1시간 1분");
-        assert_eq!(format_stay(86_400.0 * 2.0 + 5.0 * 60.0), "48시간 5분", "일 단위는 없다");
+        assert_eq!(format_stay(86_400.0 * 2.0 + 5.0 * 60.0), "2일 5분");
+        assert_eq!(format_stay(23.0 * 3600.0 + 59.0 * 60.0), "23시간 59분");
+        assert_eq!(format_stay(86_400.0), "1일");
+        assert_eq!(format_stay(86_400.0 + 3.0 * 3600.0), "1일 3시간");
+        assert_eq!(format_stay((43_200.0 + 1_440.0 + 60.0) * 60.0), "1개월 1일 1시간");
     }
 
     #[test]

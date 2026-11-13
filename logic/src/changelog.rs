@@ -824,7 +824,9 @@ mod tests {
     fn real_changelog_loads_in_order_with_sections() {
         let entries = load_changelog(YAML);
         let versions: Vec<_> = entries.iter().filter_map(|e| e.version.as_deref()).collect();
-        assert_eq!(versions, ["0.1.10", "0.1.9", "0.1.8", "0.1.7", "0.1.6", "0.1.5", "0.1.4"]);
+        assert_eq!(versions, ["0.2.0", "0.1.10", "0.1.9", "0.1.8", "0.1.7", "0.1.6", "0.1.5", "0.1.4"]);
+        // 아래 확인은 옛 앱에서 옮겨 온 0.1.10 이하의 항목에 대한 것이다. (맨 위에 새 버전이 쌓이므로 그것은 건너뛴다)
+        let entries = &entries[1..];
         assert_eq!(entries[1].sections.len(), 2);
         assert_eq!(entries[1].sections[0].number.as_deref(), Some("변경 사항"));
         assert_eq!(entries[1].sections[0].items.len(), 3);
