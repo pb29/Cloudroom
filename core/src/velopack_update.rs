@@ -96,10 +96,10 @@ pub async fn download_and_restart(server_url: &str, info: &UpdateInfo, progress:
 #[cfg(windows)]
 pub fn run_startup_hooks() {
     velopack::VelopackApp::build()
-        .on_before_uninstall_fast_callback(|_| {
-            if ask_delete_user_data() {
-                purge_user_data();
-            }
+        .on_before_uninstall_fast_callback(|_| match ask_delete_user_data() {
+            Answer::Delete => purge_user_data(),
+            Answer::Keep => {}
+            Answer::Cancel => cancel_uninstall(),
         })
         .run();
 }
@@ -134,15 +134,26 @@ fn remove_dir_retry(dir: &std::path::Path) {
 const BUTTON_DELETE: i32 = 101;
 #[cfg(windows)]
 const BUTTON_KEEP: i32 = 102;
+#[cfg(windows)]
+const BUTTON_CANCEL: i32 = 103;
+
+/// 제거 대화 상자의 답.
+#[cfg(windows)]
+enum Answer {
+    Delete,
+    Keep,
+    /// 제거 자체를 그만둔다.
+    Cancel,
+}
 
 #[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// "사용자 설정도 삭제할까요?"를 묻는다. 창을 닫거나 취소하면 유지한다. 대화 상자를 띄우지 못하면 지우지 않는다.
+/// "사용자 설정도 삭제할까요?"를 묻는다. [삭제] [유지] [취소]이고, 창을 닫는 것도 취소로 본다. 대화 상자를 띄우지 못하면 지우지 않는다.
 #[cfg(windows)]
-fn ask_delete_user_data() -> bool {
+fn ask_delete_user_data() -> Answer {
     use windows_sys::Win32::{
         Foundation::HWND,
         System::LibraryLoader::{GetProcAddress, LoadLibraryW},
@@ -150,19 +161,21 @@ fn ask_delete_user_data() -> bool {
     };
     type TaskDialogIndirect = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut i32) -> i32;
     const TDF_ALLOW_DIALOG_CANCELLATION: i32 = 0x8;
+    const IDCANCEL: i32 = 2;
 
     let title = wide("Cloudroom");
-    let main = wide("사용자 설정도 삭제할까요?");
-    let content = wide("삭제를 고르면 설정, 캐시, 채팅 기록, 로그인 정보가 모두 지워집니다.");
+    let main = wide("사용자 설정을 삭제할까요?");
     let delete = wide("삭제");
     let keep = wide("유지");
+    let cancel = wide("취소");
     let buttons = [
         TASKDIALOG_BUTTON { nButtonID: BUTTON_DELETE, pszButtonText: delete.as_ptr() },
         TASKDIALOG_BUTTON { nButtonID: BUTTON_KEEP, pszButtonText: keep.as_ptr() },
+        TASKDIALOG_BUTTON { nButtonID: BUTTON_CANCEL, pszButtonText: cancel.as_ptr() },
     ];
     unsafe {
         let library = LoadLibraryW(wide("comctl32.dll").as_ptr());
-        if library.is_null() { return false; }
+        if library.is_null() { return Answer::Keep; }
         // comctl32 v6에만 있는 함수라 직접 찾는다. (매니페스트가 없는 환경에서도 앱이 켜지지 않는 일이 없게)
         let Some(function) = GetProcAddress(library, c"TaskDialogIndirect".as_ptr().cast()) else { return fallback_message_box() };
         let function: TaskDialogIndirect = std::mem::transmute(function);
@@ -172,24 +185,69 @@ fn ask_delete_user_data() -> bool {
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
         config.pszWindowTitle = title.as_ptr();
         config.pszMainInstruction = main.as_ptr();
-        config.pszContent = content.as_ptr();
         config.cButtons = buttons.len() as u32;
         config.pButtons = buttons.as_ptr();
         config.nDefaultButton = BUTTON_KEEP;
         let mut pressed = 0i32;
         let result = function(&config, &mut pressed, std::ptr::null_mut(), std::ptr::null_mut());
         if result < 0 { return fallback_message_box(); }
-        pressed == BUTTON_DELETE
+        match pressed {
+            BUTTON_DELETE => Answer::Delete,
+            // 창을 닫거나(X, Esc) [취소]를 누르면 제거를 그만둔다.
+            BUTTON_CANCEL | IDCANCEL => Answer::Cancel,
+            _ => Answer::Keep,
+        }
     }
 }
 
-/// TaskDialog를 쓸 수 없을 때의 대체. "예"가 삭제, "아니요"가 유지이다.
+/// 제거를 그만둔다. 이 훅은 Velopack의 `Update.exe`가 제거를 진행하면서 실행해 준 것이라, 그 부모를 끝내면 파일 삭제와 등록 해제까지 가지 않는다.
+/// 부모가 `Update.exe`가 아니면 아무것도 끝내지 않는다. (그 경우 취소는 효과가 없고 제거는 설정을 남긴 채 이어진다)
 #[cfg(windows)]
-fn fallback_message_box() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO};
-    let text = wide("사용자 설정도 삭제할까요?\n\n[예] 삭제   [아니요] 유지");
+fn cancel_uninstall() {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+            Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE},
+        },
+    };
+    unsafe {
+        let me = std::process::id();
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot as isize == -1 { return; }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut processes = Vec::new();
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        let parent = processes.iter().find(|(pid, _, _)| *pid == me).and_then(|(_, ppid, _)| processes.iter().find(|(pid, _, name)| pid == ppid && name.eq_ignore_ascii_case("Update.exe")));
+        if let Some((pid, _, _)) = parent {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, *pid);
+            if !handle.is_null() {
+                TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+/// TaskDialog를 쓸 수 없을 때의 대체. "예"가 삭제, "아니요"가 유지, "취소"가 제거 취소이다.
+#[cfg(windows)]
+fn fallback_message_box() -> Answer {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDCANCEL, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNOCANCEL};
+    let text = wide("사용자 설정도 삭제할까요?\n\n[예] 삭제   [아니요] 유지   [취소] 제거 취소");
     let title = wide("Cloudroom");
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+    let pressed = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) };
+    match pressed {
+        IDYES => Answer::Delete,
+        IDCANCEL => Answer::Cancel,
+        _ => Answer::Keep,
+    }
 }
 
 #[cfg(test)]
