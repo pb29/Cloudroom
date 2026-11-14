@@ -25,7 +25,6 @@ Rust(edition 2024)가 필요합니다. Windows는 MSVC 빌드 도구와 Windows 
 cargo run -p cloudroom-app                    # 디버그 빌드로 실행
 cargo run -p cloudroom-package -- dev         # 개발 빌드: git 해시를 넣어 빌드하고 실행
 cargo run -p cloudroom-package -- win --out release  # Velopack 배포용 빌드 -> release
-CLOUDROOM_VELOPACK_FEED=https://서버주소/downloads/velopack/ cargo run -p cloudroom-package -- win --out release # Velopack 배포용 빌드 (부분 업데이트 Delta 포함) -> release
 ```
 
 - 실행 파일은 **실제 설정**(`%LOCALAPPDATA%\Cloudroom\settings.json`, macOS는 `~/Library/Application Support/Cloudroom/`)을 읽고 거기 적힌 **실제 서버**에 붙습니다. 따로 떼어 놓고 실행하려면 환경 변수 `CLOUDROOM_HOME`에 빈 폴더를 주고 그 안에 `settings.json`을 둡니다.

@@ -97,8 +97,7 @@ cargo run -p cloudroom-package -- mac --out release   # macOS
 
 - 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트가 만들어집니다(같은 버전은 이전 묶음을 지우고 다시 만듭니다).
 - 결과물(Windows): `Cloudroom64Setup.exe`, `client-version.json`(버전, sha256, 파일 이름), `velopack/`(`releases.win.json`, `*.nupkg`).
-- 변경분(delta) 업데이트를 만들려면 이전 릴리스가 필요합니다. 서버 피드 주소를 `CLOUDROOM_VELOPACK_FEED=https://서버/downloads/velopack/`로 주면 묶기 전에 내려받습니다.
-- 실행 파일 이름이 바뀌는 버전을 올릴 때는 `--no-delta`를 붙여 변경분 없이 전체 패키지만 만듭니다. 0.2.1에서 `cloudroom.exe`가 `Cloudroom.exe`로 바뀌며 변경분 업데이트가 옛 파일만 지우고 새 파일을 만들지 못한 적이 있습니다. 서버의 `velopack/`에서 이전 `*-delta.nupkg`도 지워야 합니다.
+- Windows는 변경분(delta) 패키지를 만들지 않고 전체 패키지(`*-full.nupkg`)만 만듭니다. 앱이 실행 파일 하나라 변경분이 전체의 대부분이라 얻는 것이 적고(0.2.1은 13.6MB 대 15.6MB), 실행 파일 이름이 바뀐 업데이트에서 새 파일이 만들어지지 않은 일이 있었기 때문입니다. 서버에 이전 `*-delta.nupkg`가 남아 있으면 지웁니다. macOS는 `CLOUDROOM_VELOPACK_FEED=https://서버/downloads/velopack/`를 주면 이전 릴리스를 내려받아 변경분을 만듭니다.
 - 설치 파일 안의 24MB 남짓한 Setup은 brotli 품질 9로 압축합니다(품질 11보다 1.7% 크지만 빌드가 몇 분에서 약 9초로 줄었습니다). 서명 인증서를 주지 않으면 `No signing parameters provided`가 나오며 서명 없이 만듭니다.
 - macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`, `CLOUDROOM_SIGN_INSTALL_IDENTITY`, `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
 
