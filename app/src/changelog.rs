@@ -269,10 +269,12 @@ impl Render for ChangelogDialog {
         });
 
         // 휠은 창 어디에서 굴려도 센다 (원본은 뒤 배경 전체에서 듣는다).
+        // 본문 스크롤 영역이 휠을 받아 전파를 막으므로(ui/scroll.rs), 그보다 먼저 받도록 캡처 단계에서 듣는다.
+        // 끝인지는 이번 휠이 본문을 옮기기 전의 위치로 따진다.
         let me = cx.entity();
         let wheel = canvas(|_, _, _| (), move |_, _, window, _| {
             window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble {
+                if phase == DispatchPhase::Capture {
                     me.update(cx, |this, cx| this.on_wheel(ev.delta, cx));
                 }
             });
