@@ -105,7 +105,7 @@ impl Model {
     pub fn same(&self, other: &Self) -> bool {
         (self.rev, self.zoom, self.has_older, self.has_unread, self.calm_on, self.cooldown) == (other.rev, other.zoom, other.has_older, other.has_unread, other.calm_on, other.cooldown)
             && self.calm_text == other.calm_text
-            && self.lines.len() == other.lines.len()
+            && Rc::ptr_eq(&self.lines, &other.lines)
     }
 }
 
