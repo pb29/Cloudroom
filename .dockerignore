@@ -3,11 +3,8 @@
 **/node_modules
 **/dist
 **/target
-client
-apps
-src
-words
+assets
+client-apk
 tools
-tests
 *.png
 .git

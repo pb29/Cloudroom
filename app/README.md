@@ -1,23 +1,21 @@
 # Cloudroom GPUI 클라이언트 (`app/`)
 
-Tauri + WebView로 만든 데스크톱 클라이언트(`client/`)를 [GPUI](https://www.gpui.rs/)로 다시 만든 것입니다. 화면과 동작은 옛 클라이언트를 그대로 따르고, 더 빠르고 가볍게(CPU, 메모리) 만드는 것이 목표입니다. 대상은 Windows와 macOS입니다.
+[GPUI](https://www.gpui.rs/)로 만든 Cloudroom 데스크톱 클라이언트입니다. 옛 Tauri + WebView 클라이언트를 다시 만든 것으로, 더 빠르고 가볍게(CPU, 메모리) 만드는 것이 목표입니다. 대상은 Windows와 macOS입니다. 옛 클라이언트(`client/`)는 지웠고 `Tauri` 브랜치에서만 볼 수 있습니다. 진행 상황은 [PLAN.md](../PLAN.md), 구조 개선 작업은 [PLAN-architecture.md](../PLAN-architecture.md)에 있습니다.
 
-아직 옮기는 중입니다. 모든 화면과 플랫폼 기능이 들어와 있지만 실제 앱에서 손으로 확인할 것과 전환(cutover)이 남아 있어서, 배포되는 클라이언트는 여전히 `client/`입니다. 진행 상황은 [PLAN.md](../PLAN.md), 구조 개선 작업은 [PLAN-architecture.md](../PLAN-architecture.md)에 있습니다.
+## 구성
 
-## 옛 클라이언트와의 관계
+| | 위치 |
+| --- | --- |
+| 화면 | Rust로 직접 그림 (`app/`, `gpui-kit` 0.9) |
+| 화면 로직 | `logic/` (`cloudroom-logic`): 시계, I/O, 플랫폼 의존이 없는 리듀서와 규칙 |
+| 백엔드 | `core/` (`cloudroom-core`): 네트워크, 소리, 입력 감지, 업데이트, 설정 파일 |
+| 패키지 | `cloudroom-app` (실행 파일 `cloudroom-app`, 설치하면 `Cloudroom.exe`) |
+| 빌드 도구 | cargo만 |
+| 배포 도구 | `tools/package` (`cloudroom-package`) |
 
-| | `client/` (Tauri) | `app/` (GPUI) |
-| --- | --- | --- |
-| 화면 | WebView 안의 `main.js` + `style.css` | Rust로 직접 그림 (`gpui-kit` 0.9) |
-| 화면 로직 | `main.js` | `logic/` (`cloudroom-logic`): 시계, I/O, 플랫폼 의존이 없는 리듀서와 규칙 |
-| 백엔드 | `client/src-tauri` | `core/` (`cloudroom-core`): 네트워크, 소리, 입력 감지, 업데이트, 설정 파일. Tauri 없이 같은 코드를 옮긴 것 |
-| 패키지 | `cloudroom` | `cloudroom-app` (실행 파일 `cloudroom-app`, 설치하면 `Cloudroom.exe`) |
-| 빌드 도구 | Node, Vite, Tauri CLI | cargo만 |
-| 배포 도구 | `client/scripts/*.mjs` | `tools/package` (`cloudroom-package`) |
-
-- 옛 클라이언트에서 바로 넘어올 수 있게 번들 ID(`com.cloudroom.desktop`), `settings.json`의 키 이름, 업데이트 파일 이름과 버전 JSON 모양, 중복 실행 잠금, 시스템 시작 항목을 그대로 씁니다. 그래서 두 클라이언트는 같은 설정을 읽고, 동시에 켜지지 않습니다.
-- 리소스는 복사하지 않고 `client/`의 것을 씁니다. 소리(`client/resources/sounds`), 이모지(`client/assets/emoji_*`), 아이콘, 단어 목록, `client/changelog.yaml`이 빌드할 때 실행 파일 안에 들어갑니다(`build.rs`, `include_str!`). 전환 전에는 `client/` 폴더를 지우면 빌드되지 않습니다.
-- 소스 주석의 `main.js L1124`, `css L418` 같은 표시는 옮겨 온 원래 코드의 위치입니다.
+- 옛 클라이언트(0.1.x)에서 바로 넘어올 수 있게 번들 ID(`com.cloudroom.desktop`), `settings.json`의 키 이름, 업데이트 파일 이름과 버전 JSON 모양, 중복 실행 잠금, 시스템 시작 항목을 그대로 씁니다.
+- 리소스는 루트의 `assets/`에 있습니다. 소리(`assets/sounds`), 이모지(`assets/emoji_*`), 아이콘, 단어 목록, `assets/changelog.yaml`이 빌드할 때 실행 파일 안에 들어갑니다(`build.rs`, `include_str!`). 안드로이드도 같은 파일을 씁니다.
+- 소스 주석의 `main.js L1124`, `css L418` 같은 표시는 옮겨 온 옛 코드의 위치입니다. 그 파일은 `git show Tauri:client/src/main.js`로 볼 수 있습니다.
 
 ## 빌드와 실행
 
@@ -26,8 +24,8 @@ Rust(edition 2024)가 필요합니다. Windows는 MSVC 빌드 도구와 Windows 
 ```sh
 cargo run -p cloudroom-app                    # 디버그 빌드로 실행
 cargo run -p cloudroom-package -- dev         # 개발 빌드: git 해시를 넣어 빌드하고 실행
-cargo run -p cloudroom-package -- win --out release-gpui  # Velopack 배포용 빌드 -> release-gpui
-CLOUDROOM_VELOPACK_FEED=https://서버주소/downloads/velopack/ cargo run -p cloudroom-package -- win --out release-gpui # Velopack 배포용 빌드 (부분 업데이트 Delta 포함) -> release-gpui
+cargo run -p cloudroom-package -- win --out release  # Velopack 배포용 빌드 -> release
+CLOUDROOM_VELOPACK_FEED=https://서버주소/downloads/velopack/ cargo run -p cloudroom-package -- win --out release # Velopack 배포용 빌드 (부분 업데이트 Delta 포함) -> release
 ```
 
 - 실행 파일은 **실제 설정**(`%LOCALAPPDATA%\Cloudroom\settings.json`, macOS는 `~/Library/Application Support/Cloudroom/`)을 읽고 거기 적힌 **실제 서버**에 붙습니다. 따로 떼어 놓고 실행하려면 환경 변수 `CLOUDROOM_HOME`에 빈 폴더를 주고 그 안에 `settings.json`을 둡니다.
@@ -42,7 +40,7 @@ cargo run -p cloudroom-package -- win   # Cloudroom64Setup.exe, client-version.j
 cargo run -p cloudroom-package -- mac   # Cloudroom.app, Cloudroom.dmg, Cloudroom.app.tar.gz, client-version-mac.json
 ```
 
-결과는 `release-gpui/`에 생깁니다(`--out <폴더>` 또는 `CLOUDROOM_RELEASE_DIR`로 변경). 파일 이름과 형식이 옛 것과 같아서 서버의 데이터 폴더에 그대로 올리면 됩니다. Windows 설치 프로그램은 `installer/`의 것을 그대로 쓰고, macOS는 ad-hoc 서명만 하며 빌드한 Mac의 아키텍처용만 만듭니다.
+결과는 `release/`에 생깁니다(`--out <폴더>` 또는 `CLOUDROOM_RELEASE_DIR`로 변경). 파일 이름과 형식이 옛 것과 같아서 서버의 데이터 폴더에 그대로 올리면 됩니다. Windows 설치 프로그램은 `installer/`의 것을 그대로 쓰고, macOS는 ad-hoc 서명만 하며 빌드한 Mac의 아키텍처용만 만듭니다.
 
 버전은 `app/Cargo.toml`의 `version`입니다.
 

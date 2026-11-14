@@ -1,6 +1,6 @@
 # Windows 기능의 Android 이식 상태 · 0.1.10-android.1
 
-원본 UI와 기능 기준은 `client/src/main.js`, `client/src/style.css`, 서버 API는 `server/src/main.rs`다. 기준 커밋은 `dev` 0.1.10 (`ffce8dc`)이다. 실제 서버 주소는 앱에 고정되어 있다.
+원본 UI와 기능 기준은 `Tauri` 브랜치의 `client/src/main.js`, `Tauri` 브랜치의 `client/src/style.css`, 서버 API는 `server/src/main.rs`다. 기준 커밋은 `dev` 0.1.10 (`ffce8dc`)이다. 실제 서버 주소는 앱에 고정되어 있다.
 
 통신은 `cloudroom-v2`를 우선 제안하고 `cloudroom-v1` 서버에도 폴백한다. 공간 효과의 거리 로우패스는 원본 Rust의 13kHz→8kHz 계수를 네 좌석 깊이에 맞춰 WAV에 미리 적용한다. 머리 방향 필터·미세 지연·전체 잔향은 데스크톱 믹서와 다르다.
 

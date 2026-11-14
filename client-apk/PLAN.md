@@ -56,11 +56,11 @@
 
 - UI: Compose + ViewModel + StateFlow. 서비스가 세션 상태의 단일 소유자이며 UI에서 중복 연결하지 않는다.
 - 통신: OkHttp HTTP/WebSocket + Kotlin serialization. `/api/*`, `/ws`, `cloudroom-v1` 및 기존 인증 규칙을 따른다.
-- 프로토콜: `client/src-tauri/src/protocol.rs`와 `server/src/main.rs`를 기준으로 클라이언트 이벤트 `[kind, velocity]` 2바이트, 수신 이벤트 `[slot, kind, velocity]` 3바이트를 구현한다. 기존 SoundKind 숫자를 변경하지 않는다.
+- 프로토콜: `Tauri` 브랜치의 `client/src-tauri/src/protocol.rs`와 `server/src/main.rs`를 기준으로 클라이언트 이벤트 `[kind, velocity]` 2바이트, 수신 이벤트 `[slot, kind, velocity]` 3바이트를 구현한다. 기존 SoundKind 숫자를 변경하지 않는다.
 - JSON 제어 메시지: create/join/join_random/resume, members, sounds, chat, profile, visibility, leave와 오류 상태를 실제 서버 스키마에 맞춘다.
 - 서버의 초당 10개 입력 제한과 프레임 크기 제한을 준수한다. 누름/뗌이 누락되어 지속음이 남지 않도록 전송 제한·취소·연결 종료 처리를 함께 설계한다.
 - 오디오: 첫 검증은 SoundPool 기반 짧은 샘플 재생과 플랫폼 MediaSession/오디오 포커스 연동으로 한다. 지속음·동시 재생·샘플 길이 제약 때문에 기존 팩 재현이 부족하면 AudioTrack 믹서로 확장한다. Media3 채택 여부는 샘플 믹싱과 재생 상태 연동의 복잡도를 비교해 확정한다.
-- 소리 파일: 기존 `client/resources/sounds`를 Gradle 작업으로 앱 assets에 동기화한다. 원본 리소스를 수정하거나 두 벌로 수동 관리하지 않는다. 없는 팩·샘플은 기본 소리로 대체한다.
+- 소리 파일: 기존 `assets/sounds`를 Gradle 작업으로 앱 assets에 동기화한다. 원본 리소스를 수정하거나 두 벌로 수동 관리하지 않는다. 없는 팩·샘플은 기본 소리로 대체한다.
 - 저장: 일반 설정은 DataStore, 인증 토큰 및 복귀 자격 정보는 Android Keystore로 보호한 앱 전용 저장소. 민감한 값은 로그·백업에서 제외한다.
 - 전송은 HTTPS/WSS 기본. 로컬 HTTP 테스트 예외는 debug 빌드에만 제한한다.
 - 1차에서는 기본 팩·음량·스테레오 위치를 우선한다. PC의 가상 공간 잔향과 세밀한 믹서 효과는 후속으로 구현한다.

@@ -97,7 +97,7 @@ API 근거: [AccessibilityWindowInfo](https://developer.android.com/reference/an
 
 ## 0.3.2 키 구분과 터치 누름·뗌
 
-- 원본 `client/src-tauri/src/input.rs`의 `HOLD_AFTER_MS = 150`과 같이 짧은 클릭 / 누름·뗌을 구분한다. 즉시 원래 앱으로 위임하고, 150ms 동안 손가락이 유지되면 kind 11, 위임 상태가 CLEAR가 되면 kind 8을 보낸다. 짧은 탭은 kind 0 하나만 보낸다.
+- 원본 `Tauri` 브랜치의 `client/src-tauri/src/input.rs`의 `HOLD_AFTER_MS = 150`과 같이 짧은 클릭 / 누름·뗌을 구분한다. 즉시 원래 앱으로 위임하고, 150ms 동안 손가락이 유지되면 kind 11, 위임 상태가 CLEAR가 되면 kind 8을 보낸다. 짧은 탭은 kind 0 하나만 보낸다.
 - 일반 앱의 입력란은 조회하지 않고, IME 창 내부의 접근성 버튼 이름만 고정 소리 종류로 매핑한다. 버튼 이름·좌표·입력 글자는 저장하거나 전송하지 않는다.
 - Samsung SM-G781N / Android 13 / 삼성 키보드: 키 노드에는 표준 clickable/textEntry 플래그가 없었지만 스페이스·백스페이스·엔터 이름은 있었다. 이를 인식하도록 보완했다.
 - 로컬 서버의 상대 WebSocket에서 짧은 탭 kind 0, 오래 누르고 있는 동안 kind 11, 손을 뗀 뒤 kind 8, 불필요한 추가 클릭 없음 확인.

@@ -4,7 +4,7 @@
 서버와 데스크톱 클라이언트 모두 Rust로 만들었고, 데스크톱 화면은 GPUI를 사용합니다. Android 클라이언트는 Kotlin + Jetpack Compose를 사용합니다.
 키보드의 입력은 열 단위만 인식하고 어떤 글자를 눌렀는지는 서버나 다른 사용자에게 전달되지 않습니다.
 
-> 개발 대상은 GPUI 버전입니다. 옛 Tauri 버전(`client/`)은 동작을 확인하는 참고용이며 고치지 않습니다. 자세한 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
+> 개발 대상은 GPUI 버전입니다. 옛 Tauri 버전(`client/`)은 지웠고 `Tauri` 브랜치에서만 볼 수 있습니다. 자세한 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
 
 ## 구성
 
@@ -14,7 +14,7 @@
 - `server` Rust HTTP/WebSocket 서버, 계정 관리 및 세션 중계
 - `installer` Windows 설치·제거 프로그램(작업공간과 따로 빌드)
 - `tools/package` 배포 파일 생성 도구, `tools/clean` 빌드 폴더 정리 도구
-- `client` 옛 Tauri 클라이언트. 소리 팩(`client/resources/sounds`), 이모지(`client/assets/emoji_*`), 패치노트(`client/changelog.yaml`)는 GPUI 앱이 빌드할 때 여기서 가져옵니다
+- `assets` 소리 팩(`assets/sounds`), 단어 목록, 이모지(`assets/emoji_*`), 아이콘, 패치노트(`assets/changelog.yaml`). GPUI 앱은 빌드할 때 실행 파일 안에 넣고, 안드로이드는 Gradle로 가져갑니다
 - `client-apk` Android 클라이언트. [사용법](client-apk/README.md) · [Windows 기능 이식 상태](client-apk/FEATURES.md)
 - `tools/make_sounds.py`, `tools/make_icon.py` 리소스 생성 도구
 
@@ -91,8 +91,8 @@ cargo run -q -p cloudroom-clean                         # 빌드 폴더에서 �
 도구는 `tools/package`이며, 앱을 `dist` 프로필(release + LTO)로 빌드한 뒤 [Velopack](https://velopack.io)(`vpk`)으로 묶습니다. `vpk`가 PATH에 있어야 합니다.
 
 ```sh
-cargo run -p cloudroom-package -- win --out release-gpui   # Windows
-cargo run -p cloudroom-package -- mac --out release-gpui   # macOS
+cargo run -p cloudroom-package -- win --out release   # Windows
+cargo run -p cloudroom-package -- mac --out release   # macOS
 ```
 
 - 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트가 만들어집니다(같은 버전은 이전 묶음을 지우고 다시 만듭니다).
@@ -133,7 +133,7 @@ cargo run -p cloudroom-package -- mac --out release-gpui   # macOS
 
 ## 소리 팩
 
-`client/resources/sounds` 아래에 장치별 폴더(`Device_Keyboard`, `Device_Mouse`, `Device_Pen`)를 두고, 그 안에 팩 폴더를 만듭니다. 팩 폴더에는 표시 이름을 담은 `pack.json`이 있어야 목록에 나타납니다.
+`assets/sounds` 아래에 장치별 폴더(`Device_Keyboard`, `Device_Mouse`, `Device_Pen`)를 두고, 그 안에 팩 폴더를 만듭니다. 팩 폴더에는 표시 이름을 담은 `pack.json`이 있어야 목록에 나타납니다.
 
 ```
 sounds/Device_Keyboard/01_Plastic/pack.json        {"name": {"ko": "플라스틱", "en": "Plastic"}}
@@ -158,7 +158,7 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 
 ### 패치노트
 
-`client/changelog.yaml`의 `changelog` 목록은 최신 버전부터 작성합니다. 제목 필드는 `tagline`, `date`, `version` 순으로 쓰며 각 필드는 생략할 수 있습니다. 화면에서도 이 순서로 표시하고, 생략한 필드의 공간은 남기지 않습니다.
+`assets/changelog.yaml`의 `changelog` 목록은 최신 버전부터 작성합니다. 제목 필드는 `tagline`, `date`, `version` 순으로 쓰며 각 필드는 생략할 수 있습니다. 화면에서도 이 순서로 표시하고, 생략한 필드의 공간은 남기지 않습니다.
 
 ```yaml
 changelog:
@@ -174,7 +174,7 @@ changelog:
 
 업데이트 후 실행 시에는 실행 중인 앱 버전과 일치하고 `showAfterLaunch: true`인 항목만 표시합니다. 자동 표시할 항목에는 `version`을 작성해야 합니다. 설정의 버전 버튼은 전체 기록을 탐색하며, 현재 읽는 버전과 앞뒤 최대 3개씩만 화면 요소로 렌더링합니다.
 
-패치노트 파싱은 `logic/src/changelog.rs`의 시험(`cargo test -p cloudroom-logic`)이 `client/changelog.yaml`을 읽어 검사합니다.
+패치노트 파싱은 `logic/src/changelog.rs`의 시험(`cargo test -p cloudroom-logic`)이 `assets/changelog.yaml`을 읽어 검사합니다.
 
 ## TODO
 - 키보드(플라스틱) 사운드 파일 잡음 제거 재작업
@@ -189,4 +189,4 @@ changelog:
 
 ## LICENSE
 - 이모지: [Twemoji](https://github.com/jdecked/twemoji) © Twitter, Inc. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 라이선스, [Noto Emoji](https://github.com/googlefonts/noto-emoji) © Google Inc. [SIL OFL 1.1](https://openfontlicense.org/open-font-license-official-text/) 라이선스
-  `client/assets/emoji_profile`, `client/assets/emoji_system`에 포함되어 있으며 사용자의 프로필 아이콘으로 사용됨.
+  `assets/emoji_profile`, `assets/emoji_system`에 포함되어 있으며 사용자의 프로필 아이콘으로 사용됨.
