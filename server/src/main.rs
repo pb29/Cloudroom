@@ -313,6 +313,7 @@ async fn main() {
         .route("/api/version-mac", get(client_version_mac))
         .route("/download", get(download_latest))
         .route("/download-mac", get(download_latest_mac))
+        .route("/download-win", get(download_velopack_setup))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
         .layer(DefaultBodyLimit::max(4096))
@@ -664,6 +665,11 @@ async fn version_file(state: &AppState, name: &str) -> Response {
 
 async fn download_latest(State(state): State<AppState>) -> Response {
     download_redirect(&state, "client-version.json", "url").await
+}
+
+// Velopack 순정 설치 파일(설치 폴더 선택이나 제거 확인 상자 없이 바로 설치). 처음 설치는 /download의 Cloudroom64Setup.exe가 기본이다.
+async fn download_velopack_setup() -> Response {
+    axum::response::Redirect::temporary("/downloads/velopack/Cloudroom-win-Setup.exe").into_response()
 }
 
 // macOS 처음 설치용 dmg. client-version-mac.json의 dmg 항목(url은 자동 업데이트용 tar.gz)으로 보낸다.
