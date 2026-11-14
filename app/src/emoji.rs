@@ -10,12 +10,18 @@ use std::sync::Arc;
 pub const DEFAULT: &str = "1f4a7";
 /// 찾는 순서 (emojiSrc, main.js L24).
 const FOLDERS: [&str; 3] = ["emoji_system", "emoji_profile", "emoji_profile_custom"];
-/// SVG를 그릴 크기(px). viewBox만 있으면 36px로 그려져 크게 보일 때 흐리다.
-const RASTER: u32 = 144;
-/// 작게 보이는 이모지를 그릴 크기(px). 고르는 창처럼 많이 늘어놓는 곳에서 메모리를 아낀다.
-const RASTER_SMALL: u32 = 96;
-/// 이 크기(px)까지는 작게 그린다.
-const SMALL_UP_TO: f32 = 48.0;
+/// 그림을 화면 크기의 몇 배로 그릴지. 2배면 화면에서 줄어드는 폭이 2배 이하(배율이 1이면 정확히 2배)라 가장자리가 계단지지 않고 부드럽다.
+/// 144px 한 장을 25px로 줄이던 때처럼 3배 넘게 줄이면 거칠어진다.
+const OVERSAMPLE: f32 = 2.0;
+/// 그리는 크기를 이 값의 배수로 맞춘다. 채팅 확대 비율이 연속으로 바뀌어도 캐시가 늘지 않게 한다.
+const RASTER_STEP: u32 = 8;
+const RASTER_MIN: u32 = 16;
+
+/// 한 변이 size(px)로 보일 이모지를 그릴 크기.
+fn raster_for(size: f32) -> u32 {
+    let wanted = (size * OVERSAMPLE).ceil().max(1.0) as u32;
+    (wanted.div_ceil(RASTER_STEP) * RASTER_STEP).max(RASTER_MIN)
+}
 
 thread_local! {
     static CACHE: RefCell<HashMap<(String, u32), Option<Arc<Image>>>> = RefCell::default();
@@ -73,13 +79,29 @@ fn load(id: &str, raster: u32) -> Option<Arc<Image>> {
     for folder in FOLDERS {
         let table = embedded::emoji_folder(folder);
         if let Some(text) = embedded::find(table, &format!("{id}.svg")).and_then(|bytes| std::str::from_utf8(bytes).ok()) {
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Svg, sized_svg(text, raster).into_bytes())));
+            // SVG는 필요한 크기로 바로 그린다. 확대·축소 없이 벡터에서 곱게 그려진다.
+            let png = crate::chat_icons::svg_to_png(text, raster)?;
+            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
         }
         if let Some(bytes) = embedded::find(table, &format!("{id}.png")) {
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())));
+            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, shrunk_png(bytes, raster))));
         }
     }
     None
+}
+
+/// 그림이 필요한 크기보다 크면 부드러운 필터로 줄인다. 이미 작거나 읽지 못하면 그대로 쓴다.
+fn shrunk_png(bytes: &[u8], raster: u32) -> Vec<u8> {
+    let Ok(decoded) = image::load_from_memory(bytes) else { return bytes.to_vec() };
+    if decoded.width() <= raster && decoded.height() <= raster {
+        return bytes.to_vec();
+    }
+    let small = decoded.resize(raster, raster, image::imageops::FilterType::Lanczos3);
+    let mut out = Vec::new();
+    match small.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png) {
+        Ok(()) => out,
+        Err(_) => bytes.to_vec(),
+    }
 }
 
 /// 이모지 그림. 없는 id는 기본 이모지로 대신한다.
@@ -119,7 +141,7 @@ pub fn emoji(id: &str, size: f32) -> AnyElement {
 
 /// 흑백이나 반투명으로 그리는 이모지 (음소거한 구름의 멤버, 오프라인 멤버).
 pub fn emoji_styled(id: &str, size: f32, grayscale: bool, opacity: f32) -> AnyElement {
-    match image(id, if size <= SMALL_UP_TO { RASTER_SMALL } else { RASTER }) {
+    match image(id, raster_for(size)) {
         Some(image) => img(image).flex_none().size(px(size)).grayscale(grayscale).opacity(opacity).into_any_element(),
         None => div().flex_none().size(px(size)).into_any_element(),
     }
@@ -127,7 +149,17 @@ pub fn emoji_styled(id: &str, size: f32, grayscale: bool, opacity: f32) -> AnyEl
 
 #[cfg(test)]
 mod tests {
-    use super::{picker_order, sized_svg, valid_id};
+    use super::{picker_order, raster_for, sized_svg, valid_id};
+
+    #[core::prelude::v1::test]
+    fn emoji_are_drawn_at_about_twice_their_size_in_steps() {
+        assert_eq!(raster_for(25.0), 56);
+        assert_eq!(raster_for(24.0), 48);
+        assert_eq!(raster_for(1.0), 16);
+        // 크기가 조금씩 달라도 그림 종류는 많이 늘지 않는다.
+        let kinds: std::collections::HashSet<u32> = (0..100).map(|i| raster_for(24.0 + i as f32 * 0.1)).collect();
+        assert!(kinds.len() <= 3, "{kinds:?}");
+    }
 
     #[core::prelude::v1::test]
     fn svg_root_gets_a_size_once() {
