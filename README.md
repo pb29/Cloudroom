@@ -1,15 +1,22 @@
 # Cloudroom
 
 여러 사람이 한 세션에 들어와 서로의 키보드·마우스 입력 소리를 공유하는 프로그램입니다.
-서버와 데스크톱 클라이언트는 Rust 기반이며, 데스크톱 UI는 Tauri를 사용합니다. Android 클라이언트는 Kotlin + Jetpack Compose로 구현합니다.
+서버와 데스크톱 클라이언트 모두 Rust로 만들었고, 데스크톱 화면은 GPUI를 사용합니다. Android 클라이언트는 Kotlin + Jetpack Compose를 사용합니다.
 키보드의 입력은 열 단위만 인식하고 어떤 글자를 눌렀는지는 서버나 다른 사용자에게 전달되지 않습니다.
+
+> 개발 대상은 GPUI 버전입니다. 옛 Tauri 버전(`client/`)은 동작을 확인하는 참고용이며 고치지 않습니다. 자세한 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
 
 ## 구성
 
+- `app` GPUI 데스크톱 앱(화면, 트레이, 창 제목 줄, 설정). 실행 파일 이름은 `cloudroom-app`
+- `core` 소리 엔진, 전역 입력 감지, 서버 연결, 업데이트, 설정·캐시·로그 파일 저장
+- `logic` 화면과 무관한 상태와 규칙(세션, 채팅, 설정, 계정, 테마 팔레트)
 - `server` Rust HTTP/WebSocket 서버, 계정 관리 및 세션 중계
-- `client` Rust + Tauri 데스크톱 클라이언트와 소리·단어 리소스
-- `client-apk` Android 클라이언트, APK 빌드와 실기기 테스트. [사용법](client-apk/README.md) · [Windows 기능 이식 상태](client-apk/FEATURES.md)
-- `tools/make_sounds.py`, `tools/make_icon.py` 클라이언트 리소스 생성 도구
+- `installer` Windows 설치·제거 프로그램(작업공간과 따로 빌드)
+- `tools/package` 배포 파일 생성 도구, `tools/clean` 빌드 폴더 정리 도구
+- `client` 옛 Tauri 클라이언트. 소리 팩(`client/resources/sounds`), 이모지(`client/assets/emoji_*`), 패치노트(`client/changelog.yaml`)는 GPUI 앱이 빌드할 때 여기서 가져옵니다
+- `client-apk` Android 클라이언트. [사용법](client-apk/README.md) · [Windows 기능 이식 상태](client-apk/FEATURES.md)
+- `tools/make_sounds.py`, `tools/make_icon.py` 리소스 생성 도구
 
 ## 서버 실행
 
@@ -37,70 +44,90 @@ location / {
 
 `http` 블록에 `map $http_upgrade $connection_upgrade { default upgrade; '' close; }`가 필요합니다. Compose는 8008 포트를 모든 인터페이스에 공개하며 `CLOUDROOM_TRUST_PROXY=1`로 설정되어 있습니다. 이 설정에서는 신뢰할 수 있는 리버스 프록시만 서버에 접근할 수 있도록 방화벽을 구성하세요. 프록시 없이 포트를 직접 공개할 경우 `CLOUDROOM_TRUST_PROXY=0`으로 바꾸세요. 프록시 뒤에서 `0`이면 모든 사용자가 같은 IP로 보여 가입이 시간당 10회로 묶입니다.
 
+### 서버가 기억하는 것
+
+- 세션(구름)과 사용자별 통계(머문 시간, 입력 횟수)는 서버 메모리에만 있고 파일로 저장하지 않습니다. 계정과 토큰만 `/data`의 `accounts.json`, `tokens.json`에 저장됩니다.
+- 서버를 다시 켜면 접속자가 가진 **입장권(JWT)** 으로 방과 자리를 되살립니다. 입장권은 서버가 5분마다, 그리고 나갈 때 한 번 더 발급하며 클라이언트의 `cache`에 보관됩니다. 서명 키는 `/data/ticket.key`(또는 `CLOUDROOM_TICKET_SECRET`)입니다.
+- 입장권은 **36시간** 유효합니다. 같은 구름에 다시 들어올 때 보내면, 서버를 다시 켜서 기록이 비었더라도 계정의 머문 시간과 입력 횟수를 이어 받습니다(그 방에 이 계정의 기록이 없을 때만). 자리와 방 설정을 되살리는 것은 발급 후 **30분 이내**의 입장권만 받습니다.
+- 모든 인원이 나가 방이 닫히면 그 방의 통계는 사라집니다. 게스트의 통계는 접속마다 새로 시작합니다.
+- 연결이 끊기면 자리를 15분, 직접 나가면 5분 동안 맡아 둡니다.
+
 ### 환경 변수
 
 - `CLOUDROOM_MAX_ROOM_SIZE` 세션당 최대 인원
 - `CLOUDROOM_MAX_ROOMS` 동시 세션 수
 - `CLOUDROOM_MAX_CONNECTIONS` 동시 접속 수
 - `CLOUDROOM_TRUST_PROXY` 0 또는 1
-- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`client-version.json`, `client-version-mac.json`, `downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
+- `CLOUDROOM_TICKET_SECRET` 입장권 서명 키(32자 이상). 없으면 `ticket.key` 파일을 만들어 씁니다
+- `CLOUDROOM_DATA` 계정(`accounts.json`)과 업데이트 파일(`downloads/`)을 저장하는 폴더. 기본값은 서버 실행 파일 옆 `data/`이며 Docker 이미지에서는 `/data`
 
-- 개발 빌드를 구분하려면 `client`에서 `npm run build:dev`를 실행하세요. 실행 중인 Cloudroom을 닫고 빌드한 뒤 바로 실행합니다.
-- 현재 git 해시가 설정 화면의 버전 위에 `jq2dc1k`처럼 표시됩니다. 커밋하지 않은 변경이 있으면 `-dirty` 포함. 해시에 커서를 올리면 빌드한 지 얼마나 지났는지와 빌드한 시각이 보입니다.
-- 배포 파일은 만들지 않으며, `tauri build` 옵션은 `npm run build:dev -- --bundles app,dmg`처럼 `--` 뒤에 적습니다.
+## 개발
 
-## Windows 클라이언트 빌드
-
-Rust 및 MSVC 설치가 필요합니다. Command Prompt에서 실행합니다.
-
-```bat
-cd Cloudroom\client
-call "<Visual Studio 설치 경로>\VC\Auxiliary\Build\vcvarsall.bat" amd64
-npm install
-npm run tauri build
-```
-- 특정 MSVC 툴셋이 필요하면 `vcvarsall.bat`에 `-vcvars_ver=<버전>`을 붙이고, `echo %INCLUDE%`로 환경이 잡혔는지 확인합니다.
-- node module 오류 발생 시 `node_modules` 폴더 삭제 후 `npm install`. (다른 OS에서 받은 `node_modules`는 쓸 수 없습니다.)
-
-### 빌드 문제 해결
-
-- `windows.h: no include path set` 또는 `Cannot open include file: 'excpt.h'`: MSVC 환경이 잡히지 않은 것입니다. Start 메뉴의 **Developer Command Prompt**(또는 Developer PowerShell)에서 빌드하거나 위의 `vcvarsall.bat`을 먼저 호출하세요. 폴더만 Visual Studio 설치 위치로 옮긴다고 환경이 잡히지는 않습니다. 로그에 `VCINSTALLDIR = None`, `VCToolsVersion = None`이 보이면 이 경우입니다.
-- `echo %INCLUDE%`에 `VC\Tools\MSVC\<버전>\include`가 없으면 Visual Studio Installer에서 **C++를 사용한 데스크톱 개발**, MSVC x64/x86 빌드 도구, Windows SDK가 설치되어 있는지 확인하고 복구하세요.
-- `'tauri'은(는) 내부 또는 외부 명령...`: `client`에서 `npm install`을 하지 않았거나 다른 폴더에서 실행한 것입니다.
-- Tauri는 Microsoft Edge WebView2가 필요합니다. 대부분의 Windows 10/11에는 이미 있습니다. 설치 프로그램도 같은 WebView2로 화면을 그립니다. (앱 단독 실행 파일은 `target
-elease\cloudroom.exe`에 생성됩니다.)
-- 개발 실행은 `client`에서 `npm install` 후 `npm run tauri dev`입니다. 감시 빌드의 첫 출력이 완료된 뒤 Vite가 빌드 파일 서버를 열고, Tauri가 서버 준비를 확인한 다음 앱을 실행합니다. 서버 주소는 `http://127.0.0.1:1420/`입니다. 파일을 저장하면 빌드 완료 후 화면이 자동 새로고침되므로 앱 재실행이나 수동 빌드는 필요 없습니다. 감시 빌드는 기존 파일을 유지합니다. 기존 Vite HMR 방식은 `npm run dev:live`로 실행할 수 있습니다.
-
-## macOS 클라이언트 빌드
-
-Rust와 Xcode Command Line Tools(`xcode-select --install`)가 필요합니다.
+Rust와 Windows에서는 MSVC(**C++를 사용한 데스크톱 개발**, Windows SDK)가 필요합니다.
 
 ```sh
-cd Cloudroom/client
-npm install
-npm run release:mac
+cargo run -p cloudroom-app                              # 앱 실행
+cargo test -p cloudroom-logic -p cloudroom-server       # 화면 없이 도는 시험
+cargo test -p cloudroom-app --lib                       # 화면 부품 시험
+cargo run -p cloudroom-app --example gallery_session    # 화면 부품을 따로 띄워 보는 예제(gallery_*)
+cargo run -q -p cloudroom-clean                         # 빌드 폴더에서 더 쓰이지 않는 파일만 정리 (--dry-run으로 미리 보기)
 ```
 
-- macOS 설정은 `client/src-tauri/tauri.macos.conf.json`이 `tauri.conf.json` 위에 덮어씁니다(번들 대상 `app`, `dmg`, macOS 아이콘). 앱 번들에는 `assets/icon/cloudroom-icon-macos.icns`, 창 아이콘에는 PNG가 쓰이므로 둘 다 있어야 합니다. 아이콘을 바꾸면 `npx tauri icon assets/icon/cloudroom-icon-macos.png -o <임시 폴더>`로 만든 `icon.icns`를 `assets/icon/cloudroom-icon-macos.icns`로 복사하세요. 메뉴 막대 아이콘은 `assets/cloud_menubar.png`(투명 배경의 구름 모양, 템플릿 이미지)를 씁니다. 메뉴 막대에서는 높이 18pt로 줄여 보이므로 모양에 여백 없이 **높이 36px**(@2x)로 만드는 것이 알맞습니다.
-- Apple 개발자 서명·공증 없이 ad-hoc 서명(`signingIdentity: "-"`)만 합니다. 다른 Mac에서 받은 앱은 처음 실행 시 Gatekeeper에 막히므로 **시스템 설정 > 개인정보 보호 및 보안**에서 실행을 허용하거나 `xattr -dr com.apple.quarantine /Applications/Cloudroom.app`을 실행하세요.
-- 전역 키보드·마우스 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**)에서 Cloudroom을 허용해야 합니다. ad-hoc 서명이라 다시 빌드하면 권한이 풀릴 수 있으니, 그때는 목록에서 지우고 다시 추가하세요.
-- 기본은 빌드하는 Mac의 아키텍처용입니다. Intel + Apple Silicon 유니버설 빌드는 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 후 `npx tauri build --bundles app,dmg --target universal-apple-darwin && node scripts/make-mac-release.mjs`로 만듭니다.
+- 설정, 로그, 캐시 위치를 바꿔 돌리려면 `CLOUDROOM_HOME=<폴더>`를 줍니다. 실제 사용자의 데이터를 건드리지 않고 시험할 때 씁니다.
+- 디버그 빌드는 디버그 정보를 줄여(줄 번호만 유지) 빌드 폴더가 커지는 것을 막습니다. 디스크가 부족하면 `cargo run -q -p cloudroom-clean`을 먼저 실행하세요.
+- 현재 git 해시가 설정 화면의 버전 위에 표시되고, 해시에 커서를 올리면 빌드 시각이 보이는 개발 빌드는 `cargo run -p cloudroom-package -- dev`로 만들어 바로 실행합니다. 배포 파일은 만들지 않습니다.
+
+## 앱이 쓰는 폴더 (Windows)
+
+| 위치 | 내용 |
+|---|---|
+| `%LOCALAPPDATA%\Cloudroom` | Velopack이 관리하는 설치 폴더(`current`, `Update.exe`, `packages`). 업데이트가 교체하는 곳 |
+| `%LOCALAPPDATA%\CloudroomData` | 사용자 데이터. `settings.json`(설정), `cache\cache`(채팅 기록, 입장권, 재입장 정보), `logs\` |
+
+설치와 업데이트, 제거가 사용자 데이터를 건드리지 않도록 두 폴더를 나눴습니다. 예전 버전이 설치 폴더 아래에 두던 데이터는 처음 실행할 때 `CloudroomData`로 옮깁니다. 로그인 토큰은 설정 파일이 아니라 운영체제 보안 저장소에 둡니다.
 
 ## 배포용 빌드
-`client`에서 `npm run release`를 실행하면 `client/release`(`--out` 옵션 또는 `CLOUDROOM_RELEASE_DIR`로 변경 가능)에 `Cloudroom64Setup.exe`와 `client-version.json`(버전, sha256, 다운로드 경로)이 생성됩니다. Windows 전용입니다.
 
-- 설치 프로그램은 `installer/` 폴더의 Rust 프로그램(`cloudroom-installer`)에 압축한 앱을 붙여서 만듭니다. 실행하면 [설치] 버튼이 있는 작은 창이 나오고, 설치 중에는 버튼이 진행 막대로 바뀌며, 끝나면 [실행]이 나옵니다. [실행]을 누르면 앱을 켜고 설치 프로그램 파일은 자동으로 삭제됩니다.
-- 설치 위치는 `%LOCALAPPDATA%\Cloudroom`(이미 설치되어 있으면 그 위치)이고, 관리자 권한은 필요 없습니다. 시작 메뉴 바로 가기와 제어판(설치된 앱) 항목도 만듭니다.
-- 설치 폴더의 `uninstall.exe`는 같은 프로그램을 제거 모드로 쓰는 것입니다. 제어판에서 제거하면 같은 스타일의 창이 나오고, **설정 파일 삭제**를 체크하면 설정과 로그까지 지웁니다. 체크하지 않아도 `%LOCALAPPDATA%\com.cloudroom.desktop`(웹뷰 저장소, 채팅 기록)과 업데이트 임시 파일은 항상 지웁니다. 화면 없이 제거하려면 `uninstall.exe /silent`(설정 파일까지 지우려면 `/deletesettings` 추가)를 씁니다.
-- 앱의 자동 업데이트는 내려받은 설치 프로그램을 `/P /UPDATE /R`로 실행합니다. 이 모드에서는 질문 없이 진행 막대만 보여 주고, 실행 중인 앱이 끝나기를 기다린 뒤(최대 15초, 그래도 남으면 설치 폴더의 앱만 종료) 파일을 교체하고 앱을 다시 실행합니다. 교체 중 실패하면 이전 파일로 되돌리고 오류를 표시합니다. 진행 기록은 `%LOCALAPPDATA%\Cloudroom\logs\installer.log`에 남습니다.
-- 시험용 옵션: `/D=<절대 경로>`(설치 위치 지정), `/NOSYSTEM`(제어판 항목과 바로 가기를 만들거나 지우지 않음), `/keep`(끝난 뒤 설치 프로그램 파일을 지우지 않음).
-- 예전 NSIS 설치 프로그램으로 설치한 PC에도 덮어서 설치됩니다. 제어판 항목과 `uninstall.exe`는 새 것으로 바뀝니다.
+도구는 `tools/package`이며, 앱을 `dist` 프로필(release + LTO)로 빌드한 뒤 [Velopack](https://velopack.io)(`vpk`)으로 묶습니다. `vpk`가 PATH에 있어야 합니다.
+
+```sh
+cargo run -p cloudroom-package -- win --out release-gpui   # Windows
+cargo run -p cloudroom-package -- mac --out release-gpui   # macOS
+```
+
+- 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트가 만들어집니다(같은 버전은 이전 묶음을 지우고 다시 만듭니다).
+- 결과물(Windows): `Cloudroom64Setup.exe`, `client-version.json`(버전, sha256, 파일 이름), `velopack/`(`releases.win.json`, `*.nupkg`).
+- 변경분(delta) 업데이트를 만들려면 이전 릴리스가 필요합니다. 서버 피드 주소를 `CLOUDROOM_VELOPACK_FEED=https://서버/downloads/velopack/`로 주면 묶기 전에 내려받습니다.
+- 설치 파일 안의 24MB 남짓한 Setup은 brotli 품질 9로 압축합니다(품질 11보다 1.7% 크지만 빌드가 몇 분에서 약 9초로 줄었습니다). 서명 인증서를 주지 않으면 `No signing parameters provided`가 나오며 서명 없이 만듭니다.
+- macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`, `CLOUDROOM_SIGN_INSTALL_IDENTITY`, `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
+
+### 설치와 제거 (Windows)
+
+- `Cloudroom64Setup.exe`는 `installer/`의 설치 프로그램 뒤에 Velopack Setup을 붙인 파일입니다. 실행하면 [설치] 버튼이 있는 작은 창이 나오고, 끝나면 [실행]이 나옵니다. 관리자 권한은 필요 없고 `%LOCALAPPDATA%\Cloudroom`에 설치하며 시작 메뉴와 바탕 화면에 바로 가기를 만듭니다.
+- 옛 설치(NSIS)가 있는 PC에도 덮어 설치되며, 사용자 데이터는 새 폴더로 옮겨 보존합니다.
+- 제거할 때 Velopack이 앱을 `--veloapp-uninstall`로 한 번 실행해 주고, 이때 **설정을 지울지** 묻는 상자가 뜹니다. [삭제] 설정까지 지움, [유지] 설정을 남기고 제거, [취소] 제거 자체를 그만둡니다. 상자를 닫거나 Esc를 눌러도 [취소]와 같습니다. 취소는 부모 프로세스인 `Update.exe`를 종료하는 방식이며, Velopack이 이 단계에 주는 약 30초 안에 답하지 않으면 제거가 그대로 진행됩니다.
+
+## 업데이트
+- 서버의 데이터 폴더(`CLOUDROOM_DATA`)의 `downloads/`로 빌드 결과를 올립니다.
+  - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`, `downloads/velopack/*`
+  - macOS: `client-version-mac.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/download-mac`으로 받을 수 있음)
+- 앱은 `downloads/velopack/`를 확인해 변경분만 받고, 받은 뒤 재시작하면서 적용합니다. Velopack으로 설치되지 않은 앱(개발 빌드, 포터블)은 옛 방식(`client-version.json`의 설치 파일)으로 업데이트합니다.
+- ad-hoc 서명이라 macOS는 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 시스템 설정에서 Cloudroom을 켜면 됩니다.
+
+## 화면과 설정
+
+- 창 제목 줄은 앱이 직접 그립니다(Windows). 테마 색을 따르고 최소화·닫기가 있으며, 최대화는 지원하지 않아 비활성으로 표시합니다.
+- 테마: 구름, 파스텔, 먹구름 등. 시스템 설정에 따르거나 밝은/어두운 테마를 따로 정할 수 있습니다.
+- 글꼴(표시 탭 아래): Apple 산돌고딕 Neo, 프리텐다드, 나눔바른고딕. 설치되어 있지 않은 글꼴은 흐리게 표시되고 고를 수 없으며, 한 번도 바꾸지 않았다면 설치된 글꼴 중 가장 왼쪽 것을 씁니다.
+- 이모지는 화면 크기의 2배로 직접 그려 줄여 보이므로 가장자리가 부드럽습니다.
+- 24시간제를 켜고 끄면 이미 받은 채팅의 시각도 바로 바뀝니다.
+- 창이 숨겨지면(트레이 등) 10분마다, 창이 보이는 동안은 켠 지 1분 뒤 한 번 쓰지 않는 메모리를 시스템에 돌려줍니다.
 
 ## 소리 설정
 
 - 소리 > 장치: 키보드, 마우스, 타블렛마다 음량과 소리 팩을 고릅니다. 내가 고른 팩은 서버를 통해 같은 세션 사람들에게 전해지고, 상대의 소리는 그 사람이 고른 팩으로 들립니다. "타인의 소리를 내가 선택한 소리로 듣기"를 켜면 상대의 선택을 무시하고 내 팩으로 들립니다.
 - 소리 > 효과: 가상 서라운드가 켜져 있으면 세션 사람들이 가상 사무실의 4x4 자리에 무작위로 앉고(청취자는 가운데), 소리가 좌우 위치와 거리에 따라 달라지며 약한 잔향이 붙습니다. 채널 밸런스는 좌우로 얼마나 쏠리게 할지를 정하고 맨 왼쪽은 쏠림 없음(사용 안 함), 맨 오른쪽은 90:10입니다.
-- 출력 장치 선택은 앱 내장 오디오 엔진을 사용하며, 내장 엔진을 쓸 수 없을 때만 WebView 오디오로 재생합니다.
+- 출력 장치 선택은 앱 내장 오디오 엔진을 사용합니다.
 - 서버는 한 사람이 보내는 입력 이벤트를 초당 10개로 제한합니다. 세션 최대 인원 기본값은 16명입니다.
 - 전역 키보드·마우스 감지는 클라이언트에서 처리합니다.
 
@@ -126,15 +153,8 @@ sounds/Device_Pen/01_Paper/paper_pen_tap_1.wav
 - 새 파일 이름은 `tools/make_sounds.py`로 Prototype 소리를 만들 때도 같은 규칙을 따릅니다. 이미 있는 파일은 덮어쓰지 않습니다.
 
 ## 버저닝
-- 서버: /server/Cargo.toml 에서 version 수정
-- 클라이언트: /client/src-tauri/Cargo.toml 에서 version 수정
-
-## 업데이트
-- 서버의 데이터 폴더(`CLOUDROOM_DATA`)에서 파일 교체
-  - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
-  - macOS: `client-version-mac.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/download-mac`으로 받을 수 있음. `client-version-mac.json`의 `dmg` 항목이 가리킴)
-- macOS 자동 업데이트는 실행 중인 `Cloudroom.app`을 새 앱으로 바꾸고 다시 실행합니다. 앱 폴더에 쓸 권한이 없으면 관리자 암호를 묻고, dmg 안에서 실행 중이면 응용 프로그램 폴더로 옮기라고 안내합니다. 0.1.4 이하 macOS 클라이언트는 이 기능이 없어 한 번은 dmg로 직접 설치해야 합니다.
-- ad-hoc 서명이라 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 앱을 켜거나 구름에 참가할 때 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 macOS 프롬프트 또는 시스템 설정에서 Cloudroom을 켜면 됩니다.
+- 서버: `server/Cargo.toml`의 `version`
+- 앱: `app/Cargo.toml`의 `version` (배포 도구가 이 값을 읽습니다)
 
 ### 패치노트
 
@@ -154,21 +174,18 @@ changelog:
 
 업데이트 후 실행 시에는 실행 중인 앱 버전과 일치하고 `showAfterLaunch: true`인 항목만 표시합니다. 자동 표시할 항목에는 `version`을 작성해야 합니다. 설정의 버전 버튼은 전체 기록을 탐색하며, 현재 읽는 버전과 앞뒤 최대 3개씩만 화면 요소로 렌더링합니다.
 
-프런트엔드 회귀 검사는 레포 루트에서 `node --test client/tests/changelog.test.js`로 실행합니다. `client`에서 개발 서버를 실행한 뒤 `/tests/changelog-ui.html`의 **자동 검증** 버튼으로 24개 버전 왕복 스크롤, 제목 고정·밀림, 그라데이션, 줄바꿈을 확인할 수 있습니다. 이 검증 페이지는 배포 빌드에 포함되지 않습니다.
-
-게스트 자리 복귀의 구현 동작과 검증 방법은 [문서](docs/guest-seat-recovery.md)에 정리했습니다.
+패치노트 파싱은 `logic/src/changelog.rs`의 시험(`cargo test -p cloudroom-logic`)이 `client/changelog.yaml`을 읽어 검사합니다.
 
 ## TODO
 - 키보드(플라스틱) 사운드 파일 잡음 제거 재작업
 - 타블렛 인식 고치기
 - alt+tab 조합 입력 시 tab 소리가 나지않는 현상 고치기(저수준 키보드 훅 추가하지 않으면 어려운 것으로 보임)
-- macOS 채팅 알림을 Discord처럼 표시하기: 보낸 사람의 아바타를 크게, 앱 아이콘을 우측 하단에 표시. 커뮤니케이션 알림(`INSendMessageIntent` + `UNUserNotificationCenter`)이 필요하며, Apple Developer 서명과 Communication Notifications entitlement, macOS 12 이상이 필요함. 현재는 `notify-rust`로 왼쪽에 앱 아이콘, 오른쪽에 아바타를 표시함
+- macOS 채팅 알림을 Discord처럼 표시하기: 보낸 사람의 아바타를 크게, 앱 아이콘을 우측 하단에 표시. 커뮤니케이션 알림(`INSendMessageIntent` + `UNUserNotificationCenter`)이 필요하며, Apple Developer 서명과 Communication Notifications entitlement, macOS 12 이상이 필요함
 
-## TODO???
+## TODO??
 - 서버??
 - 친구 목록??
-- WebView 사용하지 않고 그래픽 요소를 최대한 줄인 클라이언트??
-- macOS/Linux 클라이언트??
+- Linux 클라이언트??
 
 ## LICENSE
 - 이모지: [Twemoji](https://github.com/jdecked/twemoji) © Twitter, Inc. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 라이선스, [Noto Emoji](https://github.com/googlefonts/noto-emoji) © Google Inc. [SIL OFL 1.1](https://openfontlicense.org/open-font-license-official-text/) 라이선스
