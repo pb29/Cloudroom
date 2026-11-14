@@ -1,6 +1,6 @@
 //! Windows: 바탕 화면과 시작 메뉴의 바로가기가 설치된 앱(`current\Cloudroom.exe`)을 가리키게 맞춘다.
 //! 실행 파일 이름이 `cloudroom.exe`에서 `Cloudroom.exe`로 바뀐 업데이트(0.2.1)에서 바로가기가 깨진 적이 있어서,
-//! 업데이트가 끝난 직후와 앱을 켤 때 다시 확인한다. 바로가기의 다른 속성(AppUserModelID 등)은 그대로 둔다.
+//! 업데이트가 끝난 직후와 앱을 켤 때 다시 확인한다. 바로가기를 새로 만들지는 않는다(처음 설치 때만 만든다). 바로가기의 다른 속성(AppUserModelID 등)은 그대로 둔다.
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -91,10 +91,10 @@ fn repair_in(folders: &[PathBuf], exe: &Path, create: bool) -> usize {
 }
 
 /// 지금 실행 중인 설치된 앱을 가리키도록 바탕 화면과 시작 메뉴의 바로가기를 고친다.
-/// create이면(업데이트 직후) 없는 바로가기도 만든다. 앱을 켤 때는 있는 것만 고친다. (사용자가 일부러 지운 바로가기를 되살리지 않는다)
-pub fn repair(create: bool) {
+/// 이미 있는 것만 고친다. 바로가기는 처음 설치할 때만 만들고, 업데이트 뒤나 앱을 켤 때는 새로 만들지 않는다. (사용자가 지운 바로가기를 되살리지 않는다)
+pub fn repair() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let fixed = repair_in(&folders(), &exe, create);
+    let fixed = repair_in(&folders(), &exe, false);
     if fixed > 0 {
         crate::diagnostic_log(format!("shortcuts now point to {}: {fixed}", exe.display()));
     }
@@ -133,7 +133,7 @@ mod tests {
         // 켤 때(create 없음)는 없는 바로가기를 만들지 않는다.
         assert_eq!(repair_in(&folders, &old, false), 0);
         assert!(!folders[0].join(LINK_NAME).exists());
-        // 업데이트 직후에는 만든다.
+        // create를 주면 만든다. (앱은 이 경로를 쓰지 않고, 시험에서 바로가기를 하나 만들어 두는 데만 쓴다)
         assert_eq!(repair_in(&folders, &old, true), 2);
         assert!(same_path(Path::new(&target(&folders[0].join(LINK_NAME))), &old));
         // 다른 파일을 가리키면 고친다. 이미 맞으면 건드리지 않는다.
