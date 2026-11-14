@@ -211,6 +211,83 @@ struct Hover {
     link: usize,
 }
 
+/// 본문 안의 자리: (줄 번호, 그 줄 글의 바이트 위치).
+type Spot = (usize, usize);
+
+/// 끌어서 고른 본문. anchor에서 누르고 head까지 끌었다. 머리글(이모지, 별명, 시각)은 고를 수 없다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Selection {
+    anchor: Spot,
+    head: Spot,
+}
+
+impl Selection {
+    /// 앞과 뒤 (글에서의 순서).
+    fn ordered(&self) -> (Spot, Spot) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// 아무것도 고르지 않았는지 (눌렀다가 그대로 뗐다).
+    fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+
+    /// line번째 줄(글 길이 len)에서 고른 바이트 범위.
+    fn range_in(&self, line: usize, len: usize) -> Option<Range<usize>> {
+        let (a, b) = self.ordered();
+        if line < a.0 || line > b.0 {
+            return None;
+        }
+        let start = if line == a.0 { a.1 } else { 0 };
+        let end = if line == b.0 { b.1.min(len) } else { len };
+        (start < end).then_some(start..end)
+    }
+
+    /// 새 줄 목록에서도 두 끝의 글이 그대로인지. 새 메시지가 아래에 붙은 것이면 고른 것이 유지된다.
+    fn survives(&self, old: &[Line], new: &[Line]) -> bool {
+        [self.anchor, self.head].iter().all(|&(line, _)| matches!((old.get(line), new.get(line)), (Some(a), Some(b)) if a.text == b.text))
+    }
+
+    /// 복사할 글. 줄마다 줄바꿈으로 잇는다.
+    fn text(&self, lines: &[Line]) -> String {
+        let (a, b) = self.ordered();
+        let mut out = Vec::new();
+        for line in a.0..=b.0 {
+            if let Some(l) = lines.get(line)
+                && let Some(range) = self.range_in(line, l.text.len())
+                && let Some(part) = l.text.get(range)
+            {
+                out.push(part);
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// 한 줄의 글에 입힐 꾸밈: 고른 범위는 바탕색, 가리킨 링크는 밑줄. 겹치는 곳은 둘 다 입힌다.
+fn highlights(len: usize, selected: Option<Range<usize>>, link: Option<Range<usize>>, selection_bg: Rgba) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts = vec![0, len];
+    for r in selected.iter().chain(link.iter()) {
+        cuts.extend([r.start.min(len), r.end.min(len)]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let inside = |r: &Option<Range<usize>>, at: usize| r.as_ref().is_some_and(|r| r.start <= at && at < r.end);
+    cuts.windows(2)
+        .filter_map(|w| {
+            let (sel, lnk) = (inside(&selected, w[0]), inside(&link, w[0]));
+            (sel || lnk).then(|| {
+                let style = HighlightStyle {
+                    background_color: sel.then(|| selection_bg.into()),
+                    underline: lnk.then(|| UnderlineStyle { thickness: px(1.0), color: None, wavy: false }),
+                    ..Default::default()
+                };
+                (w[0]..w[1], style)
+            })
+        })
+        .collect()
+}
+
 /// 채팅 화면.
 pub struct ChatPanel {
     theme: Theme,
@@ -243,8 +320,13 @@ pub struct ChatPanel {
     /// 링크 안내의 투명도와, 안내가 붙은 링크의 사각형(패널 안 좌표).
     link_tip: Transition,
     tip_link: (f32, f32, f32, f32),
-    /// 지난번에 그린 링크 줄의 글 배치. 갤러리가 링크 안내를 띄울 때 쓴다.
-    link_layouts: Vec<(usize, TextLayout)>,
+    /// 지난번에 그린 줄마다의 글 배치. 끌어서 고를 때 자리를 찾고, 갤러리가 링크 안내를 띄울 때 쓴다.
+    text_layouts: Vec<(usize, TextLayout)>,
+    /// 끌어서 고른 본문과, 지금 끌고 있는지.
+    selection: Option<Selection>,
+    dragging: bool,
+    /// 본문 칸이 키보드를 받는 곳. 고른 글을 복사하는 키를 듣는다.
+    body_focus: FocusHandle,
     forced_hover: Option<Hover>,
     forced_scrolled: bool,
 }
@@ -320,7 +402,10 @@ impl ChatPanel {
             hover: None,
             link_tip: Transition::new(0.0, 150, Easing::EASE),
             tip_link: (0.0, 0.0, 0.0, 0.0),
-            link_layouts: Vec::new(),
+            text_layouts: Vec::new(),
+            selection: None,
+            dragging: false,
+            body_focus: cx.focus_handle(),
             forced_hover: None,
             forced_scrolled: false,
         }
@@ -379,6 +464,7 @@ impl ChatPanel {
         if model.rev != self.model.rev {
             // 줄 번호가 달라지므로 링크 안내는 거둔다.
             self.set_hover(None, cx);
+            self.selection = self.selection.filter(|s| s.survives(&self.model.lines, &model.lines));
             self.follow.lines_changed(model.lines.len() > self.model.lines.len(), self.measured());
         }
         self.model = model;
@@ -485,6 +571,75 @@ impl ChatPanel {
         cx.notify();
     }
 
+    /// 창 좌표 point에 가장 가까운 본문 자리. 글 위나 아래로 벗어나면 그 줄의 처음이나 끝이다.
+    fn spot_at(&self, point: Point<Pixels>) -> Option<Spot> {
+        let mut best: Option<(Pixels, usize, &TextLayout)> = None;
+        for (line, layout) in &self.text_layouts {
+            let b = layout.bounds();
+            let gap = if point.y < b.top() { b.top() - point.y } else if point.y > b.bottom() { point.y - b.bottom() } else { px(0.0) };
+            if best.is_none_or(|(d, ..)| gap < d) {
+                best = Some((gap, *line, layout));
+            }
+        }
+        let (_, line, layout) = best?;
+        let len = self.model.lines.get(line)?.text.len();
+        let b = layout.bounds();
+        let index = if point.y < b.top() {
+            0
+        } else if point.y > b.bottom() {
+            len
+        } else {
+            layout.index_for_position(point).unwrap_or_else(|nearest| nearest)
+        };
+        Some((line, index.min(len)))
+    }
+
+    /// 본문에서 눌렀다. 여기서부터 끌어서 고른다.
+    fn press(&mut self, point: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.body_focus, cx);
+        let spot = self.spot_at(point);
+        self.selection = spot.map(|s| Selection { anchor: s, head: s });
+        self.dragging = spot.is_some();
+        cx.notify();
+    }
+
+    /// 누른 채로 움직였다. 목록 밖으로 나가면 그쪽으로 조금 굴린다.
+    fn drag(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        let view = self.view.get();
+        let overshoot = if point.y < view.top() { f32::from(point.y - view.top()) } else if point.y > view.bottom() { f32::from(point.y - view.bottom()) } else { 0.0 };
+        if overshoot != 0.0 {
+            let top = f64::from((self.scroll_top() + overshoot.clamp(-24.0, 24.0)).clamp(0.0, self.max_scroll()));
+            self.scroll_to(top);
+            self.follow.jumped(top);
+        }
+        if let (Some(head), Some(selection)) = (self.spot_at(point), self.selection.as_mut())
+            && selection.head != head
+        {
+            selection.head = head;
+        }
+        cx.notify();
+    }
+
+    /// 뗐다. 끌지 않고 눌렀다 뗀 것이면 고른 것을 지운다.
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        self.dragging = false;
+        if self.selection.is_some_and(|s| s.is_empty()) {
+            self.selection = None;
+        }
+        cx.notify();
+    }
+
+    /// 고른 본문의 글. 고른 것이 없으면 None.
+    fn selected_text(&self) -> Option<String> {
+        self.selection.filter(|s| !s.is_empty()).map(|s| s.text(&self.model.lines)).filter(|t| !t.is_empty())
+    }
+
     /// 읽지 않은 구분선의 자리를 재서 넘기고, 정해진 데까지 내린다 (main.js L1193-1197).
     fn apply_marker(&mut self, cx: &mut Context<Self>) {
         let (view, at) = (self.view.get(), self.measured());
@@ -523,7 +678,7 @@ impl ChatPanel {
         let me = cx.weak_entity();
         if !probe {
             self.marker_y.set(None);
-            self.link_layouts.clear();
+            self.text_layouts.clear();
         }
         let mut items: Vec<AnyElement> = Vec::with_capacity(lines.len() + 1);
         for (i, line) in lines.iter().enumerate() {
@@ -551,16 +706,21 @@ impl ChatPanel {
                 );
             }
             let body = div().text_size(zp(17.0)).line_height(zp(19.0));
-            if probe || line.links.is_empty() {
+            if probe {
                 items.push(message.child(body.child(line.text.clone())).into_any_element());
                 continue;
             }
-            // 링크는 가리키면 밑줄이 생기고 누르면 열린다 (css L358-359).
+            // 고른 범위는 바탕색, 가리킨 링크는 밑줄이 생기고 누르면 열린다 (css L358-359).
+            let selected = self.selection.and_then(|s| s.range_in(i, line.text.len()));
             let hovered = self.hover.filter(|h| h.line == i).and_then(|h| line.links.get(h.link).cloned());
-            let underline = HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }), ..Default::default() };
-            let styled = StyledText::new(line.text.clone()).with_highlights(hovered.map(|range| (range, underline)));
+            let styled = StyledText::new(line.text.clone()).with_highlights(highlights(line.text.len(), selected, hovered, Rgba { a: 0.3, ..t.hl }));
             let text_layout = styled.layout().clone();
-            self.link_layouts.push((i, text_layout.clone()));
+            self.text_layouts.push((i, text_layout.clone()));
+            let body = body.cursor_text();
+            if line.links.is_empty() {
+                items.push(message.child(body.child(styled)).into_any_element());
+                continue;
+            }
             let urls: Vec<String> = line.links.iter().map(|r| line.text[r.clone()].to_owned()).collect();
             let (ranges, opener, pointer) = (line.links.clone(), me.clone(), me.clone());
             let text = InteractiveText::new(("chat-text", i), styled)
@@ -628,7 +788,7 @@ impl Render for ChatPanel {
 
         // 갤러리가 청한 링크 안내는 지난번에 그린 글 배치로 자리를 잡는다.
         if let Some(hover) = self.forced_hover
-            && let Some((_, text_layout)) = self.link_layouts.iter().find(|(line, _)| *line == hover.line)
+            && let Some((_, text_layout)) = self.text_layouts.iter().find(|(line, _)| *line == hover.line)
             && let Some(range) = self.model.lines.get(hover.line).and_then(|l| l.links.get(hover.link))
             && let Some(rect) = link_rect(text_layout, range)
         {
@@ -692,6 +852,24 @@ impl Render for ChatPanel {
         let fades = (cloud::color_at(&t, design_y(p.y)), cloud::color_at(&t, design_y(list_bottom)));
         self.scroll.update(cx, |s, _| s.set_fades(fades.0, fades.1));
 
+        // 누른 채 목록 밖으로 나가도 끌기가 이어지도록 창 전체에서 움직임과 뗌을 듣는다.
+        let me = cx.entity();
+        let drag_listener = canvas(|_, _, _| (), move |_, _, window, _| {
+            let moved = me.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) {
+                    moved.update(cx, |this, cx| this.drag(ev.position, cx));
+                }
+            });
+            let released = me.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                    released.update(cx, |this, cx| this.release(cx));
+                }
+            });
+        })
+        .absolute()
+        .size_0();
         let list = div()
             .id("chat-area")
             .flex_1()
@@ -703,7 +881,19 @@ impl Render for ChatPanel {
                     this.set_hover(None, cx);
                 }
             }))
-            .child(self.scroll.clone());
+            .track_focus(&self.body_focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.press(ev.position, window, cx)))
+            // 고른 글은 Ctrl+C(macOS는 Cmd+C)로 복사한다.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.secondary(cx) && ev.keystroke.key == "c"
+                    && let Some(text) = this.selected_text()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.scroll.clone())
+            .child(drag_listener);
 
         // 입력 중에는 바탕만 아주 조금 커진다. 글자는 그대로 둔다.
         let grow = self.focus.value(now) - 1.0;
@@ -785,6 +975,41 @@ mod tests {
         near(shake_dx(378.0), 3.0);
         near(shake_dx(420.0), 0.0);
         near(shake_dx(-1.0), 0.0);
+    }
+
+    fn line(text: &str) -> super::Line {
+        super::Line { divider: false, head: None, text: text.to_owned().into(), links: Vec::new() }
+    }
+
+    #[core::prelude::v1::test]
+    fn a_selection_covers_the_tail_of_the_first_line_whole_middle_lines_and_the_head_of_the_last() {
+        let lines = [line("첫째 줄"), line("둘째 줄"), line("셋째 줄")];
+        let s = super::Selection { anchor: (0, 7), head: (2, 3) };
+        assert_eq!(s.range_in(0, lines[0].text.len()), Some(7..lines[0].text.len()));
+        assert_eq!(s.range_in(1, lines[1].text.len()), Some(0..lines[1].text.len()));
+        assert_eq!(s.range_in(2, lines[2].text.len()), Some(0..3));
+        assert_eq!(s.text(&lines), "줄\n둘째 줄\n셋");
+        // 거꾸로 끌어도 같다.
+        assert_eq!(super::Selection { anchor: s.head, head: s.anchor }.text(&lines), s.text(&lines));
+        // 눌렀다 그대로 떼면 빈 선택이다.
+        assert!(super::Selection { anchor: (1, 2), head: (1, 2) }.is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn a_selection_survives_new_messages_but_not_changed_lines() {
+        let old = [line("가"), line("나")];
+        let s = super::Selection { anchor: (0, 0), head: (1, 3) };
+        assert!(s.survives(&old, &[line("가"), line("나"), line("다")]));
+        assert!(!s.survives(&old, &[line("새로"), line("가"), line("나")]));
+    }
+
+    #[core::prelude::v1::test]
+    fn selection_and_link_highlights_split_where_they_overlap() {
+        let bg = gpui_kit::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.3 };
+        let h = super::highlights(10, Some(2..6), Some(4..8), bg);
+        let kinds: Vec<_> = h.iter().map(|(r, s)| (r.clone(), s.background_color.is_some(), s.underline.is_some())).collect();
+        assert_eq!(kinds, vec![(2..4, true, false), (4..6, true, true), (6..8, false, true)]);
+        assert!(super::highlights(5, None, None, bg).is_empty());
     }
 
     #[core::prelude::v1::test]
