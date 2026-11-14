@@ -1,4 +1,11 @@
 changelog:
+  - tagline: ""
+    date: "2026년 11월 14일"
+    version: "0.2.1"
+    versions:
+      - number: "버그 수정"
+        items:
+          - "프레임워크 교체 후 작동하지 않던 일부 기능과 버그를 고쳤습니다."
   - tagline: "프레임워크 교체!"
     date: "2026년 11월 13일"
     version: "0.2.0"

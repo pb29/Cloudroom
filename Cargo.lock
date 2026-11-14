@@ -1261,7 +1261,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cloudroom-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -1270,7 +1270,6 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
- "gpui-pre-platform",
  "image",
  "objc2 0.6.5",
  "raw-window-handle",
@@ -1337,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom-server"
-version = "0.1.10"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3382,7 +3381,6 @@ dependencies = [
  "gpui-pre-linux",
  "gpui-pre-macos",
  "gpui-pre-web",
- "gpui-pre-wgpu",
  "gpui-pre-windows",
 ]
 
@@ -3539,7 +3537,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
- "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
