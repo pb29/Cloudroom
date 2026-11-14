@@ -11,7 +11,7 @@ Tauri + WebView로 만든 데스크톱 클라이언트(`client/`)를 [GPUI](http
 | 화면 | WebView 안의 `main.js` + `style.css` | Rust로 직접 그림 (`gpui-kit` 0.9) |
 | 화면 로직 | `main.js` | `logic/` (`cloudroom-logic`): 시계, I/O, 플랫폼 의존이 없는 리듀서와 규칙 |
 | 백엔드 | `client/src-tauri` | `core/` (`cloudroom-core`): 네트워크, 소리, 입력 감지, 업데이트, 설정 파일. Tauri 없이 같은 코드를 옮긴 것 |
-| 패키지 | `cloudroom` | `cloudroom-app` (실행 파일 `cloudroom-app`, 설치하면 `cloudroom.exe`) |
+| 패키지 | `cloudroom` | `cloudroom-app` (실행 파일 `cloudroom-app`, 설치하면 `Cloudroom.exe`) |
 | 빌드 도구 | Node, Vite, Tauri CLI | cargo만 |
 | 배포 도구 | `client/scripts/*.mjs` | `tools/package` (`cloudroom-package`) |
 

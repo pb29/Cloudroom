@@ -12,7 +12,7 @@ use winreg::{enums::*, RegKey};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-pub const APP_EXE: &str = "cloudroom.exe";
+pub const APP_EXE: &str = "Cloudroom.exe";
 pub const UNINSTALLER: &str = "uninstall.exe";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Cloudroom";
 const APP_KEY: &str = r"Software\cloudroom";
@@ -69,7 +69,7 @@ pub fn fail(dir: &Path, message: &str) {
     }
 }
 
-/// 실행 파일 경로가 `app`과 같은 cloudroom.exe 프로세스의 번호들. (같은 이름의 다른 폴더 앱, 예를 들어 개발 중인 앱은 건드리지 않는다)
+/// 실행 파일 경로가 `app`과 같은 Cloudroom.exe 프로세스의 번호들. (같은 이름의 다른 폴더 앱, 예를 들어 개발 중인 앱은 건드리지 않는다)
 fn app_pids(app: &Path) -> Vec<u32> {
     use windows::Win32::{
         Foundation::CloseHandle,

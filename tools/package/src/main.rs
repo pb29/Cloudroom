@@ -290,7 +290,7 @@ fn win(options: &Options) -> Result<()> {
     let stage = options.out.join("velopack-stage");
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir_all(&stage).map_err(io)?;
-    fs::copy(&app_path, stage.join("cloudroom.exe")).map_err(|e| format!("{}: {e}", app_path.display()))?;
+    fs::copy(&app_path, stage.join("Cloudroom.exe")).map_err(|e| format!("{}: {e}", app_path.display()))?;
     let velopack = options.out.join("velopack");
     // 변경분(delta)은 이전 버전의 full.nupkg가 있어야 만들어진다. 서버의 피드 주소(CLOUDROOM_VELOPACK_FEED, 예: https://서버/downloads/velopack/)를
     // 주면 묶기 전에 서버에 올라가 있는 릴리스를 먼저 내려받는다. 처음 올리는 경우처럼 받을 것이 없으면 건너뛴다.
@@ -307,7 +307,7 @@ fn win(options: &Options) -> Result<()> {
         println!("same version again: replacing {}", velopack.display());
         fs::remove_dir_all(&velopack).map_err(io)?;
     }
-    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
+    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "Cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
     let _ = fs::remove_dir_all(&stage);
     let velopack_setup = velopack.join("Cloudroom-win-Setup.exe");
     let setup = setup_bytes(&read(&stub_path)?, &read(&velopack_setup)?, &version, "velopack")?;
