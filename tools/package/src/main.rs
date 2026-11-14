@@ -1,4 +1,4 @@
-//! GPUI 클라이언트의 배포 파일을 만든다. 옛 client/scripts의 make-mac-release.mjs, make-version.mjs, dev-build.mjs를 대신한다.
+//! GPUI 클라이언트의 배포 파일을 만든다. 옛 Tauri 클라이언트의 Node 스크립트(make-mac-release, make-version, dev-build)를 대신한다.
 //!
 //!   cargo run -p cloudroom-package -- mac [--out 폴더] [--skip-build]
 //!   cargo run -p cloudroom-package -- win [--out 폴더] [--skip-build] [--app exe] [--stub exe]
@@ -135,8 +135,8 @@ struct Options {
 }
 
 fn options(args: &[String]) -> Result<Options> {
-    // 따로 정하지 않으면 release-gpui 폴더에 둔다. 옛 클라이언트의 client/release와 섞이지 않는다.
-    let out = std::env::var_os("CLOUDROOM_RELEASE_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("release-gpui"));
+    // 따로 정하지 않으면 release 폴더에 둔다.
+    let out = std::env::var_os("CLOUDROOM_RELEASE_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("release"));
     let mut options = Options { out, skip_build: false, app: None, stub: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {

@@ -10,7 +10,7 @@ target/
 .DS_Store
 Thumbs.db
 client/release/
-/release-gpui/
+/release/
 /cloudroom*.lnk
 /release.lnk
 /package-lock.json
