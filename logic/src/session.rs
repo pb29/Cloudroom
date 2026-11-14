@@ -1278,6 +1278,8 @@ impl Session {
         let resume = self.intent.is_resume();
         let ticket = match (&p.room_ticket, self.intent) {
             (Some(t), Intent::Resume) if Some(&t.code) == p.resume_code.as_ref() => Some(t.token.clone()),
+            // 오래 지나 자리가 없어진 구름에 다시 들어갈 때도 입장권을 보내 누적 기록을 잇는다.
+            (_, Intent::Join) => p.stats_ticket.as_ref().filter(|t| t.code == self.room_code).map(|t| t.token.clone()),
             _ => None,
         };
         let params = ConnectParams {
@@ -1490,6 +1492,7 @@ impl Session {
                     && code == self.room_code
                     && let Some(Value::String(token)) = m.ticket
                 {
+                    cx.prefs.stats_ticket = Some(RoomTicket { code: code.clone(), token: token.clone() });
                     cx.prefs.room_ticket = Some(RoomTicket { code, token });
                     self.schedule_persist(cx);
                 }
@@ -2296,6 +2299,29 @@ mod tests {
     }
 
     // ----- 되찾기 -----
+
+    #[test]
+    fn joining_a_room_again_after_a_long_time_sends_the_kept_ticket() {
+        let mut d = Driver::new();
+        d.p.stats_ticket = Some(RoomTicket { code: "ABCDEF".into(), token: "old".into() });
+        let fx = d.enter(Intent::Join, Some("ABCDEF"));
+        assert_eq!(Driver::connect_of(&fx).expect("connect").ticket.as_deref(), Some("old"));
+        let mut other = Driver::new();
+        other.p.stats_ticket = Some(RoomTicket { code: "ABCDEF".into(), token: "old".into() });
+        let fx = other.enter(Intent::Join, Some("ZZZZZZ"));
+        assert_eq!(Driver::connect_of(&fx).expect("connect").ticket, None, "다른 구름에는 보내지 않는다");
+    }
+
+    #[test]
+    fn a_ticket_message_is_kept_for_the_stats_even_after_the_seat_record_is_cleared() {
+        let mut d = Driver::new();
+        d.create_room("ABCDEF", "k");
+        d.msg(json!({"t": "ticket", "code": "ABCDEF", "ticket": "tk9"}).to_string());
+        assert_eq!(d.p.stats_ticket, Some(RoomTicket { code: "ABCDEF".into(), token: "tk9".into() }));
+        d.feed(Input::Leave { keep_seat: false });
+        assert_eq!(d.p.room_ticket, None);
+        assert_eq!(d.p.stats_ticket.as_ref().map(|t| t.token.as_str()), Some("tk9"));
+    }
 
     #[test]
     fn join_with_return_seat_becomes_rejoin() {

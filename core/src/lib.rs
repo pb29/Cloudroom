@@ -467,7 +467,7 @@ pub fn get_diagnostic_log_path() -> Result<String, String> {
 
 // 구름에 있는 동안 저절로 바뀌는 값(재입장 키, 입장권, 복귀 정보)은 settings.json이 아니라 session.json에 둔다.
 // 사용자가 바꾸는 설정 파일이 자주 다시 쓰이지 않게 하려는 것이다. 화면(JS)에서는 하나의 설정으로 보인다.
-const SESSION_KEYS: [&str; 5] = ["resumeCode", "resumeKey", "roomTicket", "leftAt", "seatReturns"];
+const SESSION_KEYS: [&str; 6] = ["resumeCode", "resumeKey", "roomTicket", "statsTicket", "leftAt", "seatReturns"];
 
 pub fn session_path() -> Result<PathBuf, String> {
     settings_path().map(|path| path.with_file_name("session.json"))
@@ -681,7 +681,7 @@ pub async fn connect_session(
     // 이모지(자리비움 여부)와 소리 팩은 Rust의 상태로 정한다. 화면이 넘긴 값은 아직 Rust에 상태가 없을 때만 쓴다.
     let sounds = soundcore::current_sounds_message().unwrap_or_else(|| serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string());
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket, "gid":gid}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random", "gid":gid}) } else if create { serde_json::json!({"t":"create", "public":public.unwrap_or(false), "chat":chat.unwrap_or(false), "gid":gid}) } else { serde_json::json!({"t":"join", "code":code, "gid":gid}) };
+    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket, "gid":gid}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random", "gid":gid}) } else if create { serde_json::json!({"t":"create", "public":public.unwrap_or(false), "chat":chat.unwrap_or(false), "gid":gid}) } else { serde_json::json!({"t":"join", "code":code, "gid":gid, "ticket":ticket}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     // Return the joined response and its new return key together. The UI must not
     // allow leaving before the key that owns the newly occupied seat is known.

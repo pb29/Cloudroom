@@ -113,6 +113,8 @@ pub struct Settings {
     pub muted_users: Vec<String>,
     /// 입장권.
     pub room_ticket: Option<RoomTicket>,
+    /// 마지막으로 있던 구름의 입장권. 나간 뒤에도 남겨 두었다가 같은 구름에 다시 들어갈 때 보내 누적 기록(머문 시간, 입력 횟수)을 잇는다.
+    pub stats_ticket: Option<RoomTicket>,
     /// 서버가 서명해 발급한 게스트 식별 값.
     pub gid: Option<String>,
     /// 예전 공개 구름 안내 기록. 시작할 때 옮기고 지운다.
@@ -193,6 +195,7 @@ impl Default for Settings {
             input_log_enabled: false,
             muted_users: Vec::new(),
             room_ticket: None,
+            stats_ticket: None,
             gid: None,
             public_notice_seen: false,
             chat_notice_seen: false,
@@ -414,7 +417,7 @@ mod tests {
             "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
-            "mutedUsers", "roomTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale", "font",
+            "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale", "font",
             "muteOthers", "muteOnIdle", "muteNotificationsOnMute",
         ];
         expected.sort_unstable();

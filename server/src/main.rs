@@ -43,7 +43,9 @@ const OFFLINE_GRACE: Duration = Duration::from_secs(15 * 60);
 // 방 정보는 서버에 저장하지 않는다. 대신 접속 중인 멤버에게 서명한 입장권(JWT)을 주기적으로 보내고,
 // 서버가 다시 켜진 뒤 클라이언트가 그 입장권을 보내면 검증해서 방과 자리를 다시 만든다.
 // 입장권은 발급한 때부터 이 시간 안에만 유효하다. 서버가 켜진 뒤부터 세지 않는다.
-const TICKET_LIFETIME: i64 = 30 * 60;
+// 입장권이 통계를 되살릴 수 있는 시간. 자리와 방을 되살리는 것은 SEAT_TICKET_AGE 안에서만 허용한다.
+const TICKET_LIFETIME: i64 = 36 * 60 * 60;
+const SEAT_TICKET_AGE: i64 = 30 * 60;
 const TICKET_REFRESH: Duration = Duration::from_secs(5 * 60);
 const CHAT_UNLOCK: i64 = 300; // 채팅을 켠 뒤 이 시간(초) 안에는 다시 끌 수 있다.
 const LEAVE_GRACE: Duration = Duration::from_secs(5 * 60);
@@ -429,14 +431,28 @@ fn refresh_tickets(state: &AppState) {
     }
 }
 
+// 같은 방에 다시 들어올 때 입장권에 든 누적 기록으로 이 계정의 기록을 채운다. 서버를 다시 켜서 기록이 비었을 때를 위한 것이다.
+// 이 방에 이 계정의 기록이 이미 있으면 건드리지 않는다. 자리와 방 설정은 되살리지 않는다.
+fn seed_stats(room: &Room, member: &Member, token: &str) {
+    let Some(uid) = member.uid.as_deref() else { return; };
+    let Some(ticket) = verify_jwt(token) else { return; };
+    if ticket.r != room.rid || ticket.u.as_deref() != Some(uid) { return; }
+    let mut stats = room.stats.lock().unwrap();
+    let key = stat_key(member);
+    if stats.contains_key(&key) { return; }
+    // 입장권에는 지난 기록(ps, pe)과 그 뒤로 센 값(발급 때까지 머문 시간, e)이 따로 들어 있다.
+    stats.insert(key, Stat { stayed: ticket.ps + (ticket.iat - ticket.j).max(0), events: ticket.pe + ticket.e });
+}
+
 // 서버가 다시 켜진 뒤 입장권으로 방과 자리를 다시 만든다. 같은 실행 중에 발급한 입장권은 일반 resume만 허용한다.
 fn restore_seat(state: &AppState, member: &Arc<Member>, token: &str) -> Option<Arc<Room>> {
     let ticket = verify_jwt(token)?;
     if ticket.b == ticket_keys().boot || !valid_room_code(&ticket.c) || ticket.s >= state.0.room_size { return None; }
+    if unix_now() - ticket.iat > SEAT_TICKET_AGE { return None; }
     if ticket.u.is_some() && ticket.u != member.uid { return None; }
     {
         let mut closed = state.0.closed_rooms.lock().unwrap();
-        closed.retain(|_, at| at.elapsed() < Duration::from_secs(TICKET_LIFETIME as u64));
+        closed.retain(|_, at| at.elapsed() < Duration::from_secs(SEAT_TICKET_AGE as u64));
         if closed.contains_key(&ticket.r) { return None; }
     }
     let room = {
@@ -782,6 +798,7 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
                 handle_text(state, member, &serde_json::json!({ "t": "resume", "code": room.code, "key": key }).to_string());
                 return;
             }
+            if let Some(token) = message.ticket.as_deref() { seed_stats(&room, member, token); }
             if !add_member(&room, member.clone()) { send_error(member, "room_full"); return; }
             send_members(&room, Some(member));
         }
@@ -912,6 +929,10 @@ fn handle_text(state: &AppState, member: &Arc<Member>, text: &str) {
             eprintln!("Room: {} left on request (seat kept offline for {}s)", member.nick.lock().unwrap(), LEAVE_GRACE.as_secs());
             let room = member.room.lock().unwrap().as_ref().and_then(Weak::upgrade);
             if let Some(room) = room {
+                if !member.left.load(Ordering::Relaxed) {
+                    // 나가기 전에 마지막 기록이 든 입장권을 보낸다. 오래 지난 뒤 돌아와도 기록을 이어 가는 데 쓴다.
+                    send_ticket(&room, member);
+                }
                 if !member.left.swap(true, Ordering::Relaxed) {
                     member.offline.store(true, Ordering::Relaxed);
                     {
@@ -1271,6 +1292,53 @@ mod tests {
         assert_eq!(verify_gid(&id), None);
         assert_eq!(verify_gid(""), None);
         assert_eq!(verify_gid(&format!(".{signature}")), None);
+    }
+
+    fn test_member(uid: Option<&str>) -> Arc<Member> {
+        let (tx, _rx) = mpsc::channel(8);
+        Arc::new(Member { nick: Mutex::new("n".into()), user: None, uid: uid.map(str::to_owned), cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new((None, None, None, None)), slot: Mutex::new(Some(0)), tx, compact: false, limiter: Mutex::new((10.0, Instant::now())), guard: Mutex::new(InputGuard::new(Instant::now())), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(unix_now() - 100), events: AtomicU64::new(7), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() })
+    }
+
+    #[test]
+    fn an_old_ticket_refills_the_stats_of_the_same_account_only_when_the_room_has_none() {
+        init_keys();
+        let room = Room::new("ABCDEF".into(), "rid".into(), 16, None);
+        let before = test_member(Some("u1"));
+        room.stats.lock().unwrap().insert("u1".into(), Stat { stayed: 1000, events: 50 });
+        let token = issue_ticket(&room, &before).expect("ticket");
+        // 서버를 다시 켠 것처럼 기록이 비어 있는 방. 36시간 안의 입장권이라 기록을 이어 받는다.
+        let fresh = Room::new("ABCDEF".into(), "rid".into(), 16, None);
+        let after = test_member(Some("u1"));
+        seed_stats(&fresh, &after, &token);
+        let stats = fresh.stats.lock().unwrap();
+        let stat = stats.get("u1").expect("seeded");
+        assert!(stat.stayed >= 1100 && stat.stayed < 1110, "지난 기록 1000초 + 이번 입장 100초: {}", stat.stayed);
+        assert_eq!(stat.events, 57);
+        drop(stats);
+        // 이미 기록이 있으면 건드리지 않고, 다른 계정이나 다른 방의 입장권은 쓰지 않는다.
+        fresh.stats.lock().unwrap().insert("u1".into(), Stat { stayed: 5, events: 5 });
+        seed_stats(&fresh, &after, &token);
+        assert_eq!(fresh.stats.lock().unwrap().get("u1").map(|s| s.events), Some(5));
+        let other_room = Room::new("ABCDEF".into(), "other".into(), 16, None);
+        seed_stats(&other_room, &after, &token);
+        assert!(other_room.stats.lock().unwrap().is_empty());
+        let stranger = test_member(Some("u2"));
+        seed_stats(&fresh, &stranger, &token);
+        assert!(fresh.stats.lock().unwrap().get("u2").is_none());
+        let guest = test_member(None);
+        seed_stats(&other_room, &guest, &token);
+        assert!(other_room.stats.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_ticket_lives_36_hours_but_restores_a_seat_only_for_30_minutes() {
+        init_keys();
+        let room = Room::new("ABCDEF".into(), "rid".into(), 16, None);
+        let member = test_member(Some("u1"));
+        let token = issue_ticket(&room, &member).expect("ticket");
+        let claims = verify_jwt(&token).expect("valid");
+        assert_eq!(claims.exp - claims.iat, 36 * 60 * 60);
+        assert_eq!(SEAT_TICKET_AGE, 30 * 60);
     }
 
     #[test]
