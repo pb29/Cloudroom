@@ -52,17 +52,17 @@ android {
 }
 
 val syncSounds by tasks.registering(Sync::class) {
-    from(rootProject.file("../client/resources/sounds"))
+    from(rootProject.file("../assets/sounds"))
     into(layout.buildDirectory.dir("generated/soundAssets/sounds"))
     include("**/*.wav", "**/pack.json")
 }
 val syncEmoji by tasks.registering(Sync::class) {
-    from(rootProject.file("../client/assets"))
+    from(rootProject.file("../assets"))
     into(layout.buildDirectory.dir("generated/emojiAssets"))
     include("emoji_profile/**/*.svg", "emoji_system/**/*.svg", "emoji_profile_custom/**/*.svg")
 }
 val syncAppIcon by tasks.registering(Sync::class) {
-    from(rootProject.file("../client/assets/icon")) { include("cloudroom-icon.png"); rename("cloudroom-icon.png", "cloudroom_icon.png") }
+    from(rootProject.file("../assets/icon")) { include("cloudroom-icon.png"); rename("cloudroom-icon.png", "cloudroom_icon.png") }
     into(layout.buildDirectory.dir("generated/iconRes/drawable-nodpi"))
 }
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/emojiAssets"))
@@ -98,7 +98,7 @@ dependencies {
 // Precompute the desktop distance low-pass for the four seat rows.
 val spatialAssets = layout.buildDirectory.dir("generated/spatialAssets")
 val prepareSpatialSounds by tasks.registering {
-    val source = rootProject.file("../client/resources/sounds")
+    val source = rootProject.file("../assets/sounds")
     inputs.dir(source)
     outputs.dir(spatialAssets)
     doLast {

@@ -35,27 +35,27 @@ fn table(out: &mut String, name: &str, entries: &[(String, PathBuf)]) {
 }
 
 fn main() {
-    let client = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../client").canonicalize().expect("client 폴더");
-    let sounds = client.join("resources/sounds");
+    let assets = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../assets").canonicalize().expect("assets 폴더");
+    let sounds = assets.join("sounds");
     let mut out = String::new();
     table(&mut out, "SOUNDS", &files(&sounds, &["wav", "json"]));
     println!("cargo:rerun-if-changed={}", sounds.display());
     for (name, folder) in [("EMOJI_SYSTEM", "emoji_system"), ("EMOJI_PROFILE", "emoji_profile"), ("EMOJI_PROFILE_CUSTOM", "emoji_profile_custom")] {
-        let dir = client.join("assets").join(folder);
+        let dir = assets.join(folder);
         table(&mut out, name, &files(&dir, &["svg", "png"]));
         println!("cargo:rerun-if-changed={}", dir.display());
     }
     fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("embedded.rs"), out).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
-    windows_resources(&client);
+    windows_resources(&assets);
 }
 
 /// Windows 실행 파일에 아이콘을 넣는다. 옛 클라이언트에서는 tauri-build가 하던 일이다.
 /// 매니페스트는 GPUI가 이미 넣으므로(공용 컨트롤 v6, 화면별 DPI) 여기서 또 넣으면 링크가 실패한다.
 /// Windows SDK의 rc.exe가 필요하다 (설치 프로그램도 같다). 다른 플랫폼에서는 아무 일도 하지 않는다.
 #[cfg(windows)]
-fn windows_resources(client: &Path) {
-    let icon = client.join("assets/icon/cloudroom-icon.ico");
+fn windows_resources(assets: &Path) {
+    let icon = assets.join("icon/cloudroom-icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon(&icon.display().to_string());

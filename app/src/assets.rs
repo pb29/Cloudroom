@@ -87,7 +87,7 @@ pub fn startup_catalog(catalog: &sounds::SoundCatalog) -> startup::SoundCatalog 
 
 /// 내장 패치노트.
 pub fn changelog() -> Vec<ChangelogEntry> {
-    load_changelog(include_str!("../../client/changelog.yaml"))
+    load_changelog(include_str!("../../assets/changelog.yaml"))
 }
 
 /// 설정에서 소리에 쓰는 값만 뽑는다. 변환에 실패하면 기본값.
@@ -115,7 +115,7 @@ mod tests {
     use super::*;
 
     fn real() -> sounds::SoundCatalog {
-        load_sound_catalog(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../client/resources"))
+        load_sound_catalog(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"))
     }
 
     #[test]

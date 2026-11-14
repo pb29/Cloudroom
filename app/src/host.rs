@@ -31,9 +31,9 @@ pub use event::HostEvent;
 pub use view::Screen;
 
 /// 무작위 별명에 쓰는 형용사 목록.
-const ADJECTIVES: &str = include_str!("../../client/resources/words/adjectives.txt");
+const ADJECTIVES: &str = include_str!("../../assets/words/adjectives.txt");
 /// 무작위 별명에 쓰는 동물 목록.
-const ANIMALS: &str = include_str!("../../client/resources/words/animals.txt");
+const ANIMALS: &str = include_str!("../../assets/words/animals.txt");
 
 /// 리듀서 하나에 넣을 입력.
 pub enum Msg {

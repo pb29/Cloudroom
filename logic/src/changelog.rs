@@ -691,7 +691,7 @@ impl ChangelogPager {
 mod tests {
     use super::*;
 
-    const YAML: &str = include_str!("../../client/changelog.yaml");
+    const YAML: &str = include_str!("../../assets/changelog.yaml");
 
     fn entry(version: Option<&str>, show: bool) -> ChangelogEntry {
         ChangelogEntry { version: version.map(str::to_string), show_after_launch: show, ..ChangelogEntry::default() }

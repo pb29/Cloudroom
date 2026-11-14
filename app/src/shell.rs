@@ -18,9 +18,9 @@ const EXIT_ID: &str = "exit";
 
 /// 트레이 아이콘. macOS 메뉴 막대에는 흰 구름을 템플릿 이미지로 쓴다.
 #[cfg(target_os = "macos")]
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../../client/assets/cloud_menubar.png");
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/cloud_menubar.png");
 #[cfg(not(target_os = "macos"))]
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../../client/assets/icon/cloudroom-icon.png");
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icon/cloudroom-icon.png");
 
 actions!(cloudroom, [Quit]);
 

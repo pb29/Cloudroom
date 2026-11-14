@@ -1,4 +1,4 @@
-//! 실행 파일에 넣은 소리와 이모지 파일. 표는 build.rs가 client/resources/sounds와 client/assets/emoji_*에서 만든다.
+//! 실행 파일에 넣은 소리와 이모지 파일. 표는 build.rs가 assets/sounds와 assets/emoji_*에서 만든다.
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 /// 이모지 폴더 이름으로 그 표를 찾는다.

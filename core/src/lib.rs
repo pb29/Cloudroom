@@ -1203,7 +1203,7 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
 
 
 #[cfg(windows)]
-const TRAY_ICON_PNG: &[u8] = include_bytes!("../../client/assets/icon/cloudroom-icon.png");
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../assets/icon/cloudroom-icon.png");
 
 // 작업표시줄 점멸은 창을 가진 UI가 처리한다.
 pub fn flash_taskbar(app: AppHandle, on: bool) {

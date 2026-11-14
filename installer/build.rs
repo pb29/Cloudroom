@@ -2,7 +2,7 @@
 // 파일 크기를 줄이려고 64px, 128px 크기(압축되지 않은 큰 이미지)는 빼고 넣는다. 이 크기는 거의 쓰이지 않는다.
 use std::{fs, path::PathBuf};
 
-const SOURCE: &str = "../client/assets/icon/cloudroom-icon.ico";
+const SOURCE: &str = "../assets/icon/cloudroom-icon.ico";
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn trimmed_icon(source: &[u8]) -> Option<Vec<u8>> {

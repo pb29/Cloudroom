@@ -1076,14 +1076,14 @@ mod tests {
     use crate::room::{Member, RoomUpdate, XorShift64};
 
     const LISTING: &str = include_str!("../testdata/asset-listing.txt");
-    const KEY_PLASTIC: &str = include_str!("../../client/resources/sounds/Device_Keyboard/01_Plastic/pack.json");
-    const KEY_THOCKY: &str = include_str!("../../client/resources/sounds/Device_Keyboard/02_Thocky/pack.json");
-    const KEY_WALNUT: &str = include_str!("../../client/resources/sounds/Device_Keyboard/03_Walnut/pack.json");
-    const MOUSE_PLASTIC: &str = include_str!("../../client/resources/sounds/Device_Mouse/01_Plastic/pack.json");
-    const MOUSE_RUBBER: &str = include_str!("../../client/resources/sounds/Device_Mouse/02_Rubber/pack.json");
-    const MOUSE_WALNUT: &str = include_str!("../../client/resources/sounds/Device_Mouse/03_Walnut/pack.json");
-    const PEN_PAPER: &str = include_str!("../../client/resources/sounds/Device_Pen/01_Paper/pack.json");
-    const NOTIFICATIONS: &str = include_str!("../../client/resources/sounds/Notifications/pack.json");
+    const KEY_PLASTIC: &str = include_str!("../../assets/sounds/Device_Keyboard/01_Plastic/pack.json");
+    const KEY_THOCKY: &str = include_str!("../../assets/sounds/Device_Keyboard/02_Thocky/pack.json");
+    const KEY_WALNUT: &str = include_str!("../../assets/sounds/Device_Keyboard/03_Walnut/pack.json");
+    const MOUSE_PLASTIC: &str = include_str!("../../assets/sounds/Device_Mouse/01_Plastic/pack.json");
+    const MOUSE_RUBBER: &str = include_str!("../../assets/sounds/Device_Mouse/02_Rubber/pack.json");
+    const MOUSE_WALNUT: &str = include_str!("../../assets/sounds/Device_Mouse/03_Walnut/pack.json");
+    const PEN_PAPER: &str = include_str!("../../assets/sounds/Device_Pen/01_Paper/pack.json");
+    const NOTIFICATIONS: &str = include_str!("../../assets/sounds/Notifications/pack.json");
     const SOUNDCORE_SRC: &str = include_str!("../../core/src/soundcore.rs");
 
     fn manifest_for(path: &str) -> Option<&'static str> {

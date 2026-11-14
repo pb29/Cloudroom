@@ -202,7 +202,7 @@ fn mac(options: &Options) -> Result<()> {
     fs::create_dir_all(app.join("Contents/MacOS")).map_err(io)?;
     fs::create_dir_all(app.join("Contents/Resources")).map_err(io)?;
     fs::copy(&binary, app.join("Contents/MacOS").join(MAC_EXECUTABLE)).map_err(io)?;
-    fs::copy(root().join("client/assets/icon").join(MAC_ICON), app.join("Contents/Resources").join(MAC_ICON)).map_err(io)?;
+    fs::copy(root().join("assets/icon").join(MAC_ICON), app.join("Contents/Resources").join(MAC_ICON)).map_err(io)?;
     fs::write(app.join("Contents/Info.plist"), info_plist(&version)).map_err(io)?;
     fs::write(app.join("Contents/PkgInfo"), "APPL????").map_err(io)?;
     // 서명 인증서 없이 ad-hoc 서명만 한다. 공증은 하지 않는다. (CLOUDROOM_SIGN_APP_IDENTITY 등을 주면 아래 vpk가 정식으로 서명한다)
