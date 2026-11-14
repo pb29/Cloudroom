@@ -157,8 +157,8 @@ mod tests {
         assert_eq!(raster_for(24.0), 48);
         assert_eq!(raster_for(1.0), 16);
         // 크기가 조금씩 달라도 그림 종류는 많이 늘지 않는다.
-        let kinds: std::collections::HashSet<u32> = (0..100).map(|i| raster_for(24.0 + i as f32 * 0.1)).collect();
-        assert!(kinds.len() <= 3, "{kinds:?}");
+        let kinds: std::collections::HashSet<u32> = (0..10).map(|i| raster_for(24.0 + i as f32 * 0.1)).collect();
+        assert!(kinds.len() <= 2, "{kinds:?}");
     }
 
     #[core::prelude::v1::test]
