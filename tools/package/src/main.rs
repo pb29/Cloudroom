@@ -1,7 +1,7 @@
 //! GPUI 클라이언트의 배포 파일을 만든다. 옛 Tauri 클라이언트의 Node 스크립트(make-mac-release, make-version, dev-build)를 대신한다.
 //!
 //!   cargo run -p cloudroom-package -- mac [--out 폴더] [--skip-build]
-//!   cargo run -p cloudroom-package -- win [--out 폴더] [--skip-build] [--app exe] [--stub exe]
+//!   cargo run -p cloudroom-package -- win [--out 폴더] [--skip-build] [--app exe] [--stub exe] [--no-delta]
 //!   cargo run -p cloudroom-package -- dev
 //!
 //! 파일 이름과 버전 JSON의 모양은 옛 것과 같다. 서버의 downloads 폴더에 그대로 올린다.
@@ -130,6 +130,9 @@ fn setup_bytes(stub: &[u8], app: &[u8], version: &str, kind: &str) -> Result<Vec
 struct Options {
     out: PathBuf,
     skip_build: bool,
+    /// Windows: 변경분(delta) 없이 전체 패키지만 만든다. 실행 파일 이름이 바뀌는 버전(예: cloudroom.exe에서 Cloudroom.exe)을 올릴 때 쓴다.
+    /// 변경분은 파일을 이름으로 맞춰 고치는데, 이름이 대소문자만 다르면 새 파일이 만들어지지 않고 옛 파일만 지워질 수 있다.
+    no_delta: bool,
     app: Option<PathBuf>,
     stub: Option<PathBuf>,
 }
@@ -137,7 +140,7 @@ struct Options {
 fn options(args: &[String]) -> Result<Options> {
     // 따로 정하지 않으면 release 폴더에 둔다.
     let out = std::env::var_os("CLOUDROOM_RELEASE_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("release"));
-    let mut options = Options { out, skip_build: false, app: None, stub: None };
+    let mut options = Options { out, skip_build: false, no_delta: false, app: None, stub: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().map(PathBuf::from).ok_or_else(|| format!("{name} 뒤에 경로가 필요합니다."));
@@ -146,6 +149,7 @@ fn options(args: &[String]) -> Result<Options> {
             "--app" => options.app = Some(value("--app")?),
             "--stub" => options.stub = Some(value("--stub")?),
             "--skip-build" => options.skip_build = true,
+            "--no-delta" => options.no_delta = true,
             other => return Err(format!("모르는 옵션: {other}")),
         }
     }
@@ -307,7 +311,12 @@ fn win(options: &Options) -> Result<()> {
         println!("same version again: replacing {}", velopack.display());
         fs::remove_dir_all(&velopack).map_err(io)?;
     }
-    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "Cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
+    let mut pack = Command::new("vpk");
+    pack.current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "Cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "-p"]).arg(&stage).arg("-o").arg(&velopack);
+    if options.no_delta {
+        pack.args(["--delta", "None"]);
+    }
+    run(&mut pack)?;
     let _ = fs::remove_dir_all(&stage);
     let velopack_setup = velopack.join("Cloudroom-win-Setup.exe");
     let setup = setup_bytes(&read(&stub_path)?, &read(&velopack_setup)?, &version, "velopack")?;
@@ -350,7 +359,7 @@ fn main() {
         Some("mac") => options(&args[1..]).and_then(|o| mac(&o)),
         Some("win") => options(&args[1..]).and_then(|o| win(&o)),
         Some("dev") => dev(),
-        _ => Err("쓰는 법: cloudroom-package <mac|win|dev> [--out 폴더] [--skip-build] [--app 파일] [--stub 파일]".to_owned()),
+        _ => Err("쓰는 법: cloudroom-package <mac|win|dev> [--out 폴더] [--skip-build] [--app 파일] [--stub 파일] [--no-delta]".to_owned()),
     };
     if let Err(error) = result {
         eprintln!("{error}");

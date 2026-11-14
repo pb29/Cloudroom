@@ -101,7 +101,13 @@ pub fn run_startup_hooks() {
             Answer::Keep => {}
             Answer::Cancel => cancel_uninstall(),
         })
+        // 업데이트가 끝난 직후 새 버전이 한 번 실행된다. 바로가기가 새 실행 파일을 가리키게 하고, 없는 것은 만든다.
+        .on_after_update_fast_callback(|_| crate::shortcuts::repair(true))
         .run();
+    // 여기까지 왔으면 보통 실행이다. 설치된 앱이면 깨진 바로가기를 몰래 고친다. (시작을 늦추지 않게 따로 돌린다)
+    if installed_by_velopack() {
+        std::thread::spawn(|| crate::shortcuts::repair(false));
+    }
 }
 
 /// macOS: 설치와 업데이트 훅(`--veloapp-*` 인자)을 처리한다. 제거 훅은 macOS에서 쓸 수 없다.

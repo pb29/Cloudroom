@@ -13,6 +13,8 @@ pub mod macos_window;
 pub mod updater;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod velopack_update;
+#[cfg(windows)]
+pub mod shortcuts;
 pub mod mixer;
 pub mod audio;
 pub mod soundcore;
