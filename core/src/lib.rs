@@ -50,6 +50,11 @@ pub(crate) fn window_shown() -> bool {
     WINDOW_SHOWN.load(Ordering::Relaxed)
 }
 
+/// "시스템 트레이에 최소화" 설정값. `core::start`가 설정 파일을 읽고 저장하므로, UI는 창을 열기 전에 읽을 수 있다.
+pub fn minimize_to_tray() -> bool {
+    MINIMIZE_TO_TRAY.load(Ordering::Relaxed)
+}
+
 // 지금 들어와 있는 구름의 코드. 받은 채팅이 어느 구름의 것인지 알기 위해 "joined" 메시지에서 기억한다.
 static CURRENT_ROOM: Mutex<String> = Mutex::new(String::new());
 

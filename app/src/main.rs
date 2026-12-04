@@ -24,11 +24,15 @@ fn main() {
         cloudroom_app::font::init(cx);
         let host = cx.new(|cx| host::Host::with_core(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
+        // 시스템 시작 항목(--minimized)으로 켜졌고 트레이가 켜져 있으면 창을 처음부터 숨긴다. 트레이 클릭으로 다시 보여 준다.
+        // 설정은 core::start가 이미 읽어 두었다(cloudroom_core::minimize_to_tray).
+        let hidden = cloudroom_core::started_minimized() && shell::start_hidden(cfg!(target_os = "macos"), cloudroom_core::minimize_to_tray());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
             // 실제로 줄일 수 있는 가장 작은 크기.
             window_min_size: Some(size(px(714.0), px(519.0))),
             titlebar: Some(cloudroom_app::chrome::titlebar_options("Cloudroom")),
+            show: !hidden,
             ..Default::default()
         };
         let for_window = host.clone();

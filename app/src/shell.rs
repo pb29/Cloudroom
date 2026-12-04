@@ -351,7 +351,11 @@ impl Shell {
         self.host.update(cx, |host, cx| host.set_window_visible(true, cx));
         cx.set_activation_policy(ActivationPolicy::Regular);
         cx.activate(true);
-        let _ = self.window.update(cx, |_, window, _| native::set_visible(window, true));
+        let _ = self.window.update(cx, |_, window, _| {
+            native::set_visible(window, true);
+            // 숨긴 채 처음 열리는 창은 gpui가 자리를 미뤄 두었다. activate가 그 자리(가운데)를 적용하고 포커스도 맞춘다.
+            window.activate_window();
+        });
     }
 }
 
