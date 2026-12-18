@@ -8,7 +8,7 @@ use crate::{audio::AudioEngine, mixer::Placement};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    sync::{atomic::{AtomicBool, Ordering}, mpsc, Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Mutex, Once, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use crate::shim::AppHandle;
@@ -217,6 +217,14 @@ fn member_muted(state: &SoundState, member: &RosterMember) -> bool {
     state.members.iter().any(|sound| sound.slot == member.slot && sound.volume <= 0.0)
 }
 
+/// 알리지 않을 채팅인지: 내가 보냈거나 음소거한 사용자가 보낸 것이다.
+fn chat_is_silent(core: &Core, chat: &serde_json::Value) -> bool {
+    let Some(slot) = chat.get("slot").and_then(|slot| slot.as_i64()) else { return false };
+    let state = core.state.as_ref();
+    let mine = Some(slot) == core.roster.me.or(state.map(|state| state.my_slot));
+    mine || state.is_some_and(|state| core.roster.members.iter().find(|member| member.slot == slot).is_some_and(|member| member_muted(state, member)))
+}
+
 /// 새로 들어온 참가자가 있는지. 내가 아니고, 다시 연결한 것이 아니고, 이전에 없었고, 음소거하지 않은 사용자만 센다.
 fn someone_entered(previous: &[RosterMember], next: &[RosterMember], me: Option<i64>, state: &SoundState) -> bool {
     if previous.is_empty() {
@@ -224,11 +232,11 @@ fn someone_entered(previous: &[RosterMember], next: &[RosterMember], me: Option<
     }
     next.iter().any(|member| Some(member.slot) != me && !member.reconnected && !previous.iter().any(|old| old.key == member.key) && !member_muted(state, member))
 }
-static IDLE_TIMER: OnceLock<()> = OnceLock::new();
+static IDLE_TIMER: Once = Once::new();
 static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
 enum Job {
-    Local { app: AppHandle, kind: u8, velocity: u8, listen: bool, send: bool },
+    Local { app: AppHandle, kind: u8, velocity: u8, listen: bool },
     Remote { app: AppHandle, events: Vec<(u8, u8, u8)> },
     Notify { app: AppHandle, id: &'static str },
 }
@@ -325,28 +333,25 @@ fn select(catalog: &Prepared, state: &SoundState, who: Who, kind: u8, rng: &mut 
         member_pack(member, category).unwrap_or_else(|| catalog.defaults.get(category).cloned().unwrap_or_default())
     };
     // 없는 팩(예전에 쓰던 팩 이름 등)이면 카테고리의 기본 팩으로 대신한다.
-    let known = |id: &str| catalog.packs.get(category).is_some_and(|packs| packs.iter().any(|candidate| candidate.id == id));
-    let pack = if known(&pack) { pack } else { catalog.defaults.get(category).cloned().unwrap_or(pack) };
-    let pack_info = catalog.packs.get(category).and_then(|packs| packs.iter().find(|candidate| candidate.id == pack));
-    let pack_id = pack_info.map(|info| info.id.clone()).unwrap_or_else(|| pack.clone());
-    let directory = match pack_info {
+    let find_pack = |id: &str| catalog.packs.get(category).and_then(|packs| packs.iter().find(|candidate| candidate.id == id));
+    let pack = if find_pack(&pack).is_some() { pack } else { catalog.defaults.get(category).cloned().unwrap_or(pack) };
+    let directory = match find_pack(&pack) {
         Some(info) => format!("/sounds/{}/{}/", device_folder(category), info.folder.to_lowercase()),
         None => format!("/sounds/{}/__missing_pack__/", device_folder(category)),
     };
     let dir_files: Vec<&PreparedFile> = catalog.files.iter().filter(|file| file.path.contains(&directory)).collect();
-    let full_stem = format!("{pack_id}_{name}");
-    let mut found = if name == "alpha_fallback" { Vec::new() } else { matches(&dir_files, &full_stem) };
+    let mut found = if name == "alpha_fallback" { Vec::new() } else { matches(&dir_files, &format!("{pack}_{name}")) };
     if found.is_empty() && name == "mod_escape" {
         found = matches(&dir_files, &format!("{pack}_mod_esc"));
     }
     if name.ends_with("_hold") || name.ends_with("_release") {
         let base = name.trim_end_matches("_hold").trim_end_matches("_release").to_owned();
-        let has_hold = !matches(&dir_files, &format!("{pack_id}_{base}_hold")).is_empty();
-        let has_release = !matches(&dir_files, &format!("{pack_id}_{base}_release")).is_empty();
+        let has_hold = !matches(&dir_files, &format!("{pack}_{base}_hold")).is_empty();
+        let has_release = !matches(&dir_files, &format!("{pack}_{base}_release")).is_empty();
         if !has_hold || !has_release {
             // 누르고 뗄 때 소리가 한 쌍으로 갖춰지지 않은 팩은 뗄 때 소리를 내지 않고, 누를 때 기본 소리를 쓴다.
             if name.ends_with("_release") { return None; }
-            found = matches(&dir_files, &format!("{pack_id}_{base}"));
+            found = matches(&dir_files, &format!("{pack}_{base}"));
         }
     }
     let is_alpha_row = matches!(name.as_str(), "alpha_R1" | "alpha_R2" | "alpha_R3" | "alpha_R4");
@@ -355,9 +360,8 @@ fn select(catalog: &Prepared, state: &SoundState, who: Who, kind: u8, rng: &mut 
         for index in (1..rows.len()).rev() {
             rows.swap(index, rng.below(index + 1));
         }
-        if name != "alpha_fallback" {
-            if let Some(position) = rows.iter().position(|row| *row == name) { rows.remove(position); }
-        }
+        if name != "alpha_fallback"
+            && let Some(position) = rows.iter().position(|row| *row == name) { rows.remove(position); }
         for row in rows {
             let candidates = matches(&dir_files, &format!("{pack}_{row}"));
             if !candidates.is_empty() {
@@ -454,9 +458,9 @@ fn worker() -> &'static mpsc::Sender<Job> {
         let _ = std::thread::Builder::new().name("cloudroom-sound".into()).spawn(move || {
             while let Ok(job) = receiver.recv() {
                 match job {
-                    Job::Local { app, kind, velocity, listen, send } => {
+                    Job::Local { app, kind, velocity, listen } => {
                         if listen { play(&app, Who::Local, kind, velocity); }
-                        if send { send_to_server(&app, kind, velocity); }
+                        send_to_server(&app, kind, velocity);
                     }
                     Job::Notify { app, id } => play_notification(&app, id),
                     Job::Remote { app, events } => {
@@ -467,7 +471,9 @@ fn worker() -> &'static mpsc::Sender<Job> {
                                 if state.mute_on_idle && core.idle.sleeping { continue; }
                                 let member = state.members.iter().find(|member| member.slot == slot as i64);
                                 if member.is_some_and(|member| member.volume <= 0.0) { continue; }
-                                if slot as i64 == state.my_slot { if state.listen_self && !state.mute_others { Who::Local } else { continue } } else if state.mute_others { continue } else { Who::Slot(slot as i64) }
+                                let mine = slot as i64 == state.my_slot;
+                                if state.mute_others || (mine && !state.listen_self) { continue; }
+                                if mine { Who::Local } else { Who::Slot(slot as i64) }
                             };
                             play(&app, who, kind, velocity);
                         }
@@ -501,23 +507,23 @@ pub fn on_local_input(app: &AppHandle, kind: u8, velocity: u8) -> LocalFlags {
     // 입력이 있었다는 사실은 소리 목록이나 상태가 없어도 항상 기록한다. (자리비움 판단)
     let woke = CORE.lock().map(|mut core| core.idle.input(Instant::now())).unwrap_or(false);
     if woke { emit_presence(app, false); }
-    let (listen, connected_state) = {
+    let listen = {
         let Ok(core) = CORE.lock() else { return LocalFlags::default() };
         let (Some(_), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return LocalFlags::default() };
         // 음소거 중에는 "내 입력 소리 듣기"를 켜 두어도 내 입력 소리를 내지 않는다.
-        (state.listen_self && !state.mute_others, true)
+        state.listen_self && !state.mute_others
     };
     let engine_ready = app.state::<AudioEngine>().is_ready();
     // 소리를 내야 하는데 오디오를 쓸 수 없으면 JS가 대신(WebAudio) 낸다.
     let play_here = listen && engine_ready;
-    let _ = worker().send(Job::Local { app: app.clone(), kind, velocity, listen: play_here, send: connected_state });
+    let _ = worker().send(Job::Local { app: app.clone(), kind, velocity, listen: play_here });
     LocalFlags { sound_done: !listen || engine_ready, send_done: true }
 }
 
 /// 서버에서 다른 참가자의 입력 이벤트를 받았을 때 호출한다. 소리를 Rust가 맡으면 true.
 pub fn on_session_binary(app: &AppHandle, data: &[u8]) -> bool {
     if !active() || !app.state::<AudioEngine>().is_ready() { return false; }
-    let events: Vec<(u8, u8, u8)> = data.chunks_exact(3).map(|chunk| (chunk[0], chunk[1], chunk[2])).collect();
+    let events: Vec<(u8, u8, u8)> = data.as_chunks::<3>().0.iter().map(|chunk| (chunk[0], chunk[1], chunk[2])).collect();
     let _ = worker().send(Job::Remote { app: app.clone(), events });
     true
 }
@@ -562,13 +568,7 @@ pub fn on_session_text(app: &AppHandle, text: &str) -> bool {
             if value.get("text").and_then(|text| text.as_str()).unwrap_or("").is_empty() {
                 return true;
             }
-            let slot = value.get("slot").and_then(|slot| slot.as_i64());
-            let mine = slot.is_some() && slot == core.roster.me.or(core.state.as_ref().map(|state| state.my_slot));
-            let muted = match (slot, core.state.as_ref()) {
-                (Some(slot), Some(state)) => core.roster.members.iter().find(|member| member.slot == slot).is_some_and(|member| member_muted(state, member)),
-                _ => false,
-            };
-            if !mine && !muted {
+            if !chat_is_silent(&core, &value) {
                 drop(core);
                 notify("cloud_chat");
             }
@@ -584,14 +584,7 @@ pub fn chat_alert(text: &str) -> Option<(String, String, String)> {
         return None;
     }
     let body = value.get("text").and_then(|text| text.as_str()).filter(|text| !text.is_empty())?;
-    let core = CORE.lock().ok()?;
-    let slot = value.get("slot").and_then(|slot| slot.as_i64());
-    let mine = slot.is_some() && slot == core.roster.me.or(core.state.as_ref().map(|state| state.my_slot));
-    let muted = match (slot, core.state.as_ref()) {
-        (Some(slot), Some(state)) => core.roster.members.iter().find(|member| member.slot == slot).is_some_and(|member| member_muted(state, member)),
-        _ => false,
-    };
-    if mine || muted {
+    if chat_is_silent(&*CORE.lock().ok()?, &value) {
         return None;
     }
     let nick = value.get("nick").and_then(|nick| nick.as_str()).filter(|nick| !nick.is_empty()).unwrap_or("게스트");
@@ -662,7 +655,7 @@ pub fn sync_presence(app: &AppHandle) {
 }
 
 fn start_idle_timer(app: &AppHandle) {
-    IDLE_TIMER.get_or_init(|| {
+    IDLE_TIMER.call_once(|| {
         let app = app.clone();
         let _ = std::thread::Builder::new().name("cloudroom-idle".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(5));

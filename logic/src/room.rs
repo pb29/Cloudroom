@@ -1,11 +1,11 @@
-//! 구름 안 멤버·자리·사용자 음량·말하는 중 표시·더보기 규칙. (main.js syncSeats/placementFor/announceEntries/logMemberChanges/orderedMembers 등)
+//! 구름 안 멤버·자리·사용자 음량·더보기 규칙. (main.js syncSeats/orderedMembers 등)
 //!
 //! 시계, 난수, 전역 상태를 쓰지 않는다. 현재 시각(`now_ms`)과 난수(`Rand`)는 호출자가 넘긴다.
-//! UI는 `RoomState::member_rows`가 돌려주는 줄 목록을 그대로 그리고, `diff_rows`로 들어옴/나감/이동 애니메이션을 정한다.
+//! UI는 `RoomState::member_rows`가 돌려주는 줄 목록을 그대로 그리고, `diff_rows`로 이동 애니메이션을 정한다.
 
 use crate::format::LocalDateTime;
 use crate::layout::{MEMBER_ROWS_CAP, MEMBER_ROW_HEIGHT, member_rows};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// 기본 프로필 이모지. main.js L21.
@@ -16,26 +16,14 @@ pub const MUTED_EMOJI: &str = "1f507";
 pub const SLEEP_EMOJI: &str = "1f634";
 /// 이름이 없을 때 쓰는 표시 이름. main.js L840 membersMarkup.
 pub const GUEST_NAME: &str = "게스트";
-/// 균형 설정 화면에서 내 쪽을 가리키는 글자. main.js L1687.
-pub const ME_LABEL: &str = "나";
 /// 자리 수 (0~15). main.js L2375 syncSeats.
 pub const SEAT_COUNT: usize = 16;
-/// 자리 열(0~3)의 좌우 위치. main.js L207.
-pub const SEAT_X: [f64; 4] = [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0];
-/// 채널 밸런스 최솟값. main.js L33.
-pub const BALANCE_MIN: f64 = 55.0;
-/// 채널 밸런스 최댓값. main.js L34.
-pub const BALANCE_MAX: f64 = 90.0;
-/// 밸런스가 0이거나 숫자가 아닐 때 쓰는 값. main.js L2402.
-pub const BALANCE_FALLBACK: f64 = 60.0;
 /// 말하는 중 표시가 켜져 있는 시간(ms). main.js L772.
 pub const SPEAKING_MS: i64 = 160;
 /// 줄 이동 애니메이션 시간(ms). main.js L828 setMembersHtml.
 pub const MEMBER_MOVE_MS: u32 = 300;
 /// 새 멤버가 들어올 때 애니메이션 시간(ms). style.css L102 `.member.entering`.
 pub const MEMBER_ENTER_MS: u32 = 300;
-/// 채팅 잠금 타이머에 더하는 여유(ms). main.js L1393 scheduleChatLock.
-pub const CHAT_LOCK_SLACK_MS: i64 = 50;
 /// 프로필 요청 응답을 기다리는 시간(ms). main.js L2113.
 pub const PROFILE_TIMEOUT_MS: u32 = 4000;
 /// 프로필 열려 있는 동안 다시 요청하는 간격(ms). main.js L1510.
@@ -77,14 +65,6 @@ pub fn js_num<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Err
     }
 }
 
-/// `js_num`의 Option 판. None은 null.
-pub fn js_num_opt<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
-    match value {
-        Some(v) => js_num(v, serializer),
-        None => serializer.serialize_none(),
-    }
-}
-
 /// 난수 공급자. 테스트에서는 고정 값을 돌려주는 구현을 쓴다.
 pub trait Rand {
     /// `0..n` 안의 값을 돌려준다. (n >= 1)
@@ -109,15 +89,6 @@ impl Rand for XorShift64 {
 /// 난수 구현이 범위를 벗어나도 패닉하지 않도록 `0..n`으로 자른다.
 pub(crate) fn pick(rng: &mut dyn Rand, n: usize) -> usize {
     if n == 0 { 0 } else { rng.below(n).min(n - 1) }
-}
-
-/// 소리를 낸 쪽: 나(local) 또는 슬롯. main.js의 `"local"` | 숫자.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Who {
-    /// 내 입력.
-    Local,
-    /// 다른 참가자(또는 내 슬롯 번호).
-    Slot(i64),
 }
 
 /// 서버가 보내는 멤버. (`members` 메시지의 한 항목)
@@ -150,6 +121,11 @@ pub struct Member {
     pub reconnected: bool,
 }
 
+/// 빈 글자도 없는 것으로 보고 `fallback`을 쓴다 (JS `value || fallback`).
+pub(crate) fn text_or<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+    value.filter(|v| !v.is_empty()).unwrap_or(fallback)
+}
+
 impl Member {
     /// 멤버를 구분하는 키: `cid`(비어 있지 않으면) 아니면 `slot-N`. memberMuteKey, main.js L792.
     pub fn key_id(&self) -> String {
@@ -161,31 +137,8 @@ impl Member {
 
     /// 표시 이름. 비어 있으면 "게스트". main.js L844.
     pub fn display_name(&self) -> &str {
-        match self.nick.as_deref() {
-            Some(nick) if !nick.is_empty() => nick,
-            _ => GUEST_NAME,
-        }
+        text_or(self.nick.as_deref(), GUEST_NAME)
     }
-}
-
-/// `joined`/`members` 메시지에서 방 상태를 바꾸는 부분. `message.public`, `message.chat`은 `!!`로 읽는다.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RoomUpdate {
-    /// 구름 코드 (joined에서만).
-    pub code: Option<String>,
-    /// 내 슬롯 (joined에서만, 없으면 -1).
-    pub me: Option<i64>,
-    /// 호스트 슬롯 (없으면 -1).
-    pub host: Option<i64>,
-    /// 전체 멤버.
-    pub members: Vec<Member>,
-    /// 공개 구름 여부.
-    pub public: bool,
-    /// 채팅 켜짐 여부.
-    pub chat: bool,
-    /// 채팅을 끌 수 없게 되기까지 남은 시간(ms).
-    pub chat_lock: Option<f64>,
 }
 
 /// 사용자 음량(0~100). 계정이 있으면 `persistent`(설정 파일), 없으면 이번 구름 동안만 `session`.
@@ -246,18 +199,6 @@ impl Volumes {
         }
         VolumeChange { muted_changed: self.is_muted(Some(member), my_slot) != before, persistent_changed }
     }
-
-    /// 음소거 단추: 음소거 중이면 100(해제), 아니면 0(음소거)으로 바꾼다. main.js L2151.
-    pub fn toggle_mute(&mut self, member: &Member, my_slot: i64) -> (f64, VolumeChange) {
-        let target = if self.is_muted(Some(member), my_slot) { 100.0 } else { 0.0 };
-        let change = self.set(member, target, my_slot);
-        (target, change)
-    }
-
-    /// 예전 `mutedUsers` 목록을 음량 0으로 옮긴다. main.js L3185.
-    pub fn migrate_muted_users(&mut self, uids: &[String]) {
-        for uid in uids { self.persistent.insert(uid.clone(), 0.0); }
-    }
 }
 
 /// 멤버 우클릭 메뉴 모양. openMemberMenu L2128, updateMemberMenuMute L2120.
@@ -288,55 +229,6 @@ pub fn member_menu(volumes: &Volumes, member: &Member, my_slot: i64) -> MemberMe
     }
 }
 
-/// 말하는 중 표시. 슬롯 -> 꺼지는 시각(ms).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Speaking {
-    until: HashMap<i64, i64>,
-}
-
-/// `Speaking::flash` 결과.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Flash {
-    /// 방금 켜졌다. (이미 켜져 있으면 false라서 끄는 시각만 뒤로 밀린다)
-    pub turned_on: bool,
-    /// 끄는 시각. 이 시각에 `expire`를 부른다.
-    pub off_at_ms: i64,
-}
-
-impl Speaking {
-    /// 지금 켜져 있는가. isSpeaking, main.js L773.
-    pub fn is_speaking(&self, slot: i64, now_ms: i64) -> bool {
-        self.until.get(&slot).copied().unwrap_or(0) > now_ms
-    }
-
-    /// 표시를 160ms 동안 켠다. 슬롯이 음수면 무시. flashSpeaking, main.js L774.
-    pub fn flash(&mut self, slot: i64, now_ms: i64) -> Option<Flash> {
-        if slot < 0 { return None; }
-        let turned_on = !self.is_speaking(slot, now_ms);
-        let off_at_ms = now_ms + SPEAKING_MS;
-        self.until.insert(slot, off_at_ms);
-        Some(Flash { turned_on, off_at_ms })
-    }
-
-    /// 꺼질 때가 된 슬롯을 지우고 돌려준다. (JS의 슬롯별 타이머)
-    pub fn expire(&mut self, now_ms: i64) -> Vec<i64> {
-        let mut due: Vec<i64> = self.until.iter().filter(|(_, until)| **until <= now_ms).map(|(slot, _)| *slot).collect();
-        due.sort_unstable();
-        for slot in &due { self.until.remove(slot); }
-        due
-    }
-
-    /// 모두 끈다. clearSpeaking, main.js L786.
-    pub fn clear(&mut self) {
-        self.until.clear();
-    }
-
-    /// 다음에 꺼질 시각 (타이머를 맞출 때 쓴다).
-    pub fn next_off_ms(&self) -> Option<i64> {
-        self.until.values().copied().min()
-    }
-}
-
 /// 개발 빌드에서 사용자별 최근 10초 입력 횟수를 센다. recordRecentInput, main.js L1466.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecentInputs {
@@ -356,129 +248,6 @@ impl RecentInputs {
     pub fn recent(&self, slot: i64, now_ms: i64) -> usize {
         self.times.get(&slot).map_or(0, |list| list.iter().filter(|t| now_ms - **t <= INPUT_RATE_WINDOW_MS).count())
     }
-}
-
-/// 공간 음향 설정(placementFor가 읽는 값).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpatialSettings {
-    /// 공간 음향(저역 통과 EQ) 사용.
-    pub spatial_audio: bool,
-    /// 채널 밸런스 사용.
-    pub channel_balance_enabled: bool,
-    /// 밸런스 값 (내 쪽 비율, 55~90).
-    pub channel_balance: f64,
-}
-
-/// 소리를 놓을 위치. 재생 호출에 그대로 펼쳐 넣는다 (`play_sound`의 left/right/azimuth/depth/spread/eq).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct Placement {
-    /// 왼쪽 채널 이득.
-    #[serde(serialize_with = "js_num")]
-    pub left: f64,
-    /// 오른쪽 채널 이득.
-    #[serde(serialize_with = "js_num")]
-    pub right: f64,
-    /// 좌우 위치 (-1~1).
-    #[serde(serialize_with = "js_num")]
-    pub azimuth: f64,
-    /// 깊이 (0~1).
-    #[serde(serialize_with = "js_num")]
-    pub depth: f64,
-    /// 퍼짐 (0~1).
-    #[serde(serialize_with = "js_num")]
-    pub spread: f64,
-    /// 깊이에 따른 저역 통과 EQ 사용.
-    pub eq: bool,
-}
-
-/// 내 소리의 자리. main.js L2393.
-pub fn local_placement(settings: &SpatialSettings) -> Placement {
-    Placement { left: 1.0, right: 1.0, azimuth: 0.0, depth: 0.3, spread: 0.3, eq: settings.spatial_audio }
-}
-
-/// 자리 번호(0~15)에 따른 위치. 열 = seat%4, 줄 = seat/4. main.js L2397.
-pub fn seat_placement(seat: usize, settings: &SpatialSettings) -> Placement {
-    let x = SEAT_X[seat % 4];
-    let depth = (seat / 4) as f64 / 3.0;
-    let mut left = 1.0;
-    let mut right = 1.0;
-    if settings.channel_balance_enabled {
-        // Number(x) || 60 후 55~90으로 자른다. (0과 NaN은 60)
-        let raw = if settings.channel_balance.is_nan() || settings.channel_balance == 0.0 { BALANCE_FALLBACK } else { settings.channel_balance };
-        let balance = raw.clamp(BALANCE_MIN, BALANCE_MAX);
-        let far = (100.0 - balance) / balance;
-        let strength = if x.abs() > 0.5 { 1.0 } else { 0.5 };
-        let far_gain = 1.0 - strength * (1.0 - far);
-        if x < 0.0 { right = far_gain; } else { left = far_gain; }
-    }
-    Placement {
-        left,
-        right,
-        azimuth: if settings.channel_balance_enabled { x } else { 0.0 },
-        depth,
-        spread: x.abs(),
-        eq: settings.spatial_audio,
-    }
-}
-
-/// 입장 알림음을 낼지. 이전 목록이 비어 있지 않고, 나/재연결/이전에 있던/음소거한 사람이 아닌 새 멤버가 있을 때.
-// announceEntries, main.js L2440.
-pub fn announce_entries(previous: &[Member], next: &[Member], my_slot: i64, volumes: &Volumes) -> bool {
-    if previous.is_empty() { return false; }
-    let known: HashSet<String> = previous.iter().map(Member::key_id).collect();
-    next.iter().any(|m| m.slot != my_slot && !m.reconnected && !known.contains(&m.key_id()) && !volumes.is_muted(Some(m), my_slot))
-}
-
-fn keyed(members: &[Member]) -> Vec<(String, &Member)> {
-    // JS Map: 같은 키가 또 나오면 처음 자리에 마지막 값이 남는다.
-    let mut out: Vec<(String, &Member)> = Vec::new();
-    for m in members {
-        let key = m.key_id();
-        match out.iter_mut().find(|(k, _)| *k == key) {
-            Some(entry) => entry.1 = m,
-            None => out.push((key, m)),
-        }
-    }
-    out
-}
-
-fn js_nick(member: &Member) -> &str {
-    member.nick.as_deref().unwrap_or("undefined")
-}
-
-/// 멤버 변화를 진단 로그 줄로 만든다.
-// host는 새 호스트 슬롯, old_host는 지금(바뀌기 전) 호스트 슬롯. logMemberChanges, main.js L2447.
-// 호스트 변경은 슬롯이 아니라 별명을 비교한다 (JS 그대로: 별명이 같은 사람끼리 바뀌면 기록되지 않는다).
-pub fn log_member_changes(previous: &[Member], next: &[Member], host: i64, old_host: i64) -> Vec<String> {
-    let before = keyed(previous);
-    let after = keyed(next);
-    let mut lines = Vec::new();
-    for (key, member) in &after {
-        let old = before.iter().find(|(k, _)| k == key).map(|(_, m)| *m);
-        match old {
-            None => lines.push(format!("session: member joined: {} (slot {})", js_nick(member), member.slot)),
-            Some(old) if !old.offline && member.offline => lines.push(format!("session: member went offline (connection lost): {} (slot {})", js_nick(member), member.slot)),
-            Some(old) if old.offline && !member.offline => lines.push(format!("session: member came back online: {} (slot {})", js_nick(member), member.slot)),
-            _ => {}
-        }
-    }
-    for (key, member) in &before {
-        if after.iter().any(|(k, _)| k == key) { continue; }
-        if member.offline {
-            lines.push(format!("session: member removed after staying offline (grace expired): {} (slot {})", js_nick(member), member.slot));
-        } else {
-            lines.push(format!("session: member left: {} (slot {})", js_nick(member), member.slot));
-        }
-    }
-    let old_nick = previous.iter().find(|m| m.slot == old_host).map(|m| m.nick.as_deref());
-    let new_nick = next.iter().find(|m| m.slot == host).map(|m| m.nick.as_deref());
-    // JS: find(...)?.nick -> 못 찾으면 undefined, 별명이 없어도 undefined. 둘 다 같은 "없음"으로 비교한다.
-    let old_nick = old_nick.flatten();
-    let new_nick = new_nick.flatten();
-    if !previous.is_empty() && old_nick != new_nick {
-        lines.push(format!("session: host changed: {} -> {}", old_nick.unwrap_or("-"), new_nick.unwrap_or("-")));
-    }
-    lines
 }
 
 /// 멤버 목록 순서: 오프라인은 맨 아래, 그 안에서는 입장 순서(없으면 슬롯). orderedMembers, main.js L815.
@@ -509,8 +278,6 @@ pub struct MemberRow {
     pub is_host: bool,
     /// 내가 음소거한 사용자인가.
     pub muted: bool,
-    /// 지금 말하는 중 표시를 켤지.
-    pub speaking: bool,
     /// 이번에 새로 나타난 줄 (들어오는 애니메이션).
     pub entering: bool,
     /// 마우스를 올리면 보이는 글: "이 구름의 호스트에요. · 오프라인". 없으면 None.
@@ -543,14 +310,6 @@ pub fn member_tip(member: &Member, host: i64) -> Option<String> {
 pub struct MovedRow {
     /// 줄 키.
     pub key: String,
-    /// 이전 위치.
-    pub from_index: usize,
-    /// 새 위치.
-    pub to_index: usize,
-    /// 이전 격자 줄 번호.
-    pub from_row: usize,
-    /// 새 격자 줄 번호.
-    pub to_row: usize,
     /// 시작 위치 보정(화면 px): 이전 줄 - 새 줄 만큼 위/아래에서 출발해 0으로 간다. translateY(dy)에서 none으로.
     pub dy_px: f32,
 }
@@ -558,44 +317,23 @@ pub struct MovedRow {
 /// 줄 목록 비교 결과.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RowsDiff {
-    /// 새로 생긴 줄 키.
-    pub entered: Vec<String>,
-    /// 사라진 줄 키. (JS에는 나가는 애니메이션이 없다)
-    pub left: Vec<String>,
     /// 격자 줄이 바뀐 줄. 같은 줄 안에서 열만 바뀐 것은 JS처럼 제외한다 (offsetTop 차이가 0).
     pub moved: Vec<MovedRow>,
 }
 
-/// 이전/새 줄 목록을 비교한다. setMembersHtml의 이동 애니메이션(L828)과 `entering` 판단을 합쳤다.
-// 이전 목록이 비어 있으면(첫 그리기) 아무것도 들어온 것으로 치지 않는다 (JS의 `shownMembers.size ? ... : []`).
+/// 이전/새 줄 목록을 비교한다. setMembersHtml의 이동 애니메이션, main.js L828.
 pub fn diff_rows(prev: &[MemberRow], next: &[MemberRow], single_column: bool) -> RowsDiff {
     let grid_row = |index: usize| if single_column { index } else { index / 2 };
-    let mut diff = RowsDiff::default();
-    for row in next {
-        match prev.iter().find(|p| p.key == row.key) {
-            None => {
-                if !prev.is_empty() { diff.entered.push(row.key.clone()); }
-            }
-            Some(old) => {
-                if row.entering { continue; }
-                let (from_row, to_row) = (grid_row(old.index), grid_row(row.index));
-                if from_row != to_row {
-                    diff.moved.push(MovedRow {
-                        key: row.key.clone(),
-                        from_index: old.index,
-                        to_index: row.index,
-                        from_row,
-                        to_row,
-                        dy_px: (from_row as f32 - to_row as f32) * MEMBER_ROW_HEIGHT,
-                    });
-                }
-            }
-        }
-    }
-    for old in prev {
-        if !next.iter().any(|r| r.key == old.key) { diff.left.push(old.key.clone()); }
-    }
-    diff
+    let moved = next
+        .iter()
+        .filter(|row| !row.entering)
+        .filter_map(|row| {
+            let old = prev.iter().find(|p| p.key == row.key)?;
+            let (from, to) = (grid_row(old.index), grid_row(row.index));
+            (from != to).then(|| MovedRow { key: row.key.clone(), dy_px: (from as f32 - to as f32) * MEMBER_ROW_HEIGHT })
+        })
+        .collect();
+    RowsDiff { moved }
 }
 
 /// 더보기 팝업 모양. sessionControlsMarkup L1399 / syncSessionOptions L1429.
@@ -669,7 +407,7 @@ pub fn toggle_pin(pinned: bool, room_flag: bool) -> Option<bool> {
 }
 
 /// 확인 팝업을 이미 봤는지 기록. settings가 아니라 별도 저장소에 이름만 남긴다. noticeSeen L177 / markNoticeSeen.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NoticeBook {
     seen: BTreeSet<String>,
 }
@@ -683,15 +421,6 @@ impl NoticeBook {
     /// 봤다고 기록한다.
     pub fn mark(&mut self, name: &str) {
         self.seen.insert(name.to_string());
-    }
-
-    /// 확인/취소로 답했다. 답한 안내를 기록하고, 기본값 고정 안내(`pinTip`)를 아직 안 봤으면 보여 주도록 true를 돌려준다.
-    // 취소해도 기록되므로 팝업은 다시 뜨지 않는다 (JS 그대로). noticeAnswered, main.js L1328.
-    pub fn answered(&mut self, name: &str) -> bool {
-        self.mark(name);
-        if self.seen("pinTip") { return false; }
-        self.mark("pinTip");
-        true
     }
 }
 
@@ -717,11 +446,6 @@ pub fn visibility_message(public: bool) -> String {
 /// 프로필 요청 메시지. main.js L2114.
 pub fn profile_request_message(slot: i64) -> String {
     format!(r#"{{"t":"profile","slot":{slot}}}"#)
-}
-
-/// 프로필 요청이 가능한 슬롯인가 (`Number.isInteger`). 음수도 JS는 보낸다.
-pub fn can_request_profile(slot: Option<i64>) -> bool {
-    slot.is_some()
 }
 
 /// 서버의 프로필 응답.
@@ -779,8 +503,6 @@ pub struct ProfileRow {
     pub label: &'static str,
     /// 값.
     pub value: String,
-    /// 주기적으로 갱신되는 줄이면 `stayed`/`events`.
-    pub key: Option<&'static str>,
 }
 
 /// 프로필 팝업 모양.
@@ -804,23 +526,14 @@ pub fn format_date(dt: &LocalDateTime) -> String {
 /// 머문 시간 문구: 년/개월/일/시간/분, 1분 미만이면 "1분 미만". 24시간마다 일로 센다.
 // formatStay, main.js L1454. (1년 = 525600분, 1개월 = 43200분 고정. 일은 옛 앱에 없던 단위이다)
 pub fn format_stay(seconds: f64) -> String {
-    let secs = if seconds.is_nan() { f64::NAN } else { seconds };
-    let mut minutes = (secs / 60.0).floor().max(0.0);
-    if minutes.is_nan() { minutes = 0.0; }
-    let years = (minutes / 525_600.0).floor();
-    minutes %= 525_600.0;
-    let months = (minutes / 43_200.0).floor();
-    minutes %= 43_200.0;
-    let days = (minutes / 1_440.0).floor();
-    minutes %= 1_440.0;
-    let hours = (minutes / 60.0).floor();
-    minutes %= 60.0;
+    // NaN도 max에서 0이 된다.
+    let mut minutes = (seconds / 60.0).floor().max(0.0);
     let mut parts = Vec::new();
-    if years > 0.0 { parts.push(format!("{years}년")); }
-    if months > 0.0 { parts.push(format!("{months}개월")); }
-    if days > 0.0 { parts.push(format!("{days}일")); }
-    if hours > 0.0 { parts.push(format!("{hours}시간")); }
-    if minutes > 0.0 { parts.push(format!("{minutes}분")); }
+    for (size, unit) in [(525_600.0, "년"), (43_200.0, "개월"), (1_440.0, "일"), (60.0, "시간"), (1.0, "분")] {
+        let count = (minutes / size).floor();
+        if count > 0.0 { parts.push(format!("{count}{unit}")); }
+        minutes %= size;
+    }
     if parts.is_empty() { "1분 미만".to_string() } else { parts.join(" ") }
 }
 
@@ -854,51 +567,24 @@ pub fn input_count_text(events: f64, dev_recent: Option<usize>) -> String {
 /// 프로필 팝업 모양을 만든다.
 // `created_local`은 `created`(초)를 사용자 시간대로 바꾼 값. profileDialogMarkup, main.js L1482.
 pub fn profile_view(data: &ProfileData, my_slot: i64, created_local: Option<&LocalDateTime>, dev_recent: Option<usize>) -> ProfileView {
-    let nick = match data.nick.as_deref() {
-        Some(n) if !n.is_empty() => n.to_string(),
-        _ => GUEST_NAME.to_string(),
-    };
+    let nick = text_or(data.nick.as_deref(), GUEST_NAME).to_string();
     let handle = data.handle.as_deref().filter(|h| !h.is_empty());
     let names = match handle {
-        Some(h) if nick == format!("@{h}") => ProfileNames::Big(nick),
-        Some(h) => ProfileNames::WithHandle { nick, handle: format!("@{h}") },
-        None => ProfileNames::Big(nick),
+        Some(h) if nick != format!("@{h}") => ProfileNames::WithHandle { nick, handle: format!("@{h}") },
+        _ => ProfileNames::Big(nick),
     };
     let mut rows = Vec::new();
     let created_truthy = data.created.is_some_and(|c| c != 0.0 && !c.is_nan());
     if let (true, Some(dt)) = (created_truthy, created_local) {
-        rows.push(ProfileRow { label: "가입 시기:", value: format_date(dt), key: None });
+        rows.push(ProfileRow { label: "가입 시기:", value: format_date(dt) });
     }
-    rows.push(ProfileRow { label: "이 구름에서 머무른 시간:", value: format_stay(data.stayed.unwrap_or(0.0)), key: Some("stayed") });
-    rows.push(ProfileRow { label: "이 구름에서 입력한 횟수:", value: input_count_text(data.events.unwrap_or(0.0), dev_recent), key: Some("events") });
-    let emoji = match data.emoji.as_deref() {
-        Some(e) if !e.is_empty() => e.to_string(),
-        _ => DEFAULT_EMOJI.to_string(),
-    };
+    rows.push(ProfileRow { label: "이 구름에서 머무른 시간:", value: format_stay(data.stayed.unwrap_or(0.0)) });
+    rows.push(ProfileRow { label: "이 구름에서 입력한 횟수:", value: input_count_text(data.events.unwrap_or(0.0), dev_recent) });
+    let emoji = text_or(data.emoji.as_deref(), DEFAULT_EMOJI).to_string();
     ProfileView { names, emoji, can_change_emoji: data.slot == my_slot, rows }
 }
 
-/// `joined` 처리 결과.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JoinedOutcome {
-    /// 입장 알림음을 낼지. 이어 접속(resume)이 아닐 때. main.js L2280.
-    pub play_enter_sound: bool,
-}
-
-/// `members` 처리 결과.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MembersOutcome {
-    /// 새 멤버가 들어와 입장 알림음을 낼지. (백엔드가 이미 냈다면 false)
-    pub play_enter_sound: bool,
-    /// 남길 진단 로그 줄.
-    pub log: Vec<String>,
-    /// 채팅이 켜졌으므로 열려 있는 채팅 확인 팝업을 닫아야 한다. main.js L2287.
-    pub close_chat_dialog: bool,
-    /// 이 시간(ms) 뒤에 채팅 잠금 상태를 다시 그린다.
-    pub chat_lock_timer_ms: Option<i64>,
-}
-
-/// 구름 안 상태 전체. main.js의 sessionMembers/mySlot/roomHost/roomPublic/roomChat/chatLockAt/seatBySlot/sessionVolumes/speaking*/shownMembers.
+/// 구름 안 상태 전체. main.js의 sessionMembers/mySlot/roomHost/roomPublic/roomChat/chatLockAt/seatBySlot/sessionVolumes/shownMembers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomState {
     /// 구름에 들어와 있는가 (sessionJoined).
@@ -921,8 +607,6 @@ pub struct RoomState {
     pub seats: BTreeMap<i64, usize>,
     /// 사용자 음량.
     pub volumes: Volumes,
-    /// 말하는 중 표시.
-    pub speaking: Speaking,
     shown: HashSet<String>,
 }
 
@@ -939,7 +623,6 @@ impl Default for RoomState {
             members: Vec::new(),
             seats: BTreeMap::new(),
             volumes: Volumes::default(),
-            speaking: Speaking::default(),
             shown: HashSet::new(),
         }
     }
@@ -966,11 +649,6 @@ impl RoomState {
         self.volumes.is_muted(member, self.my_slot)
     }
 
-    /// 슬롯의 사용자 음량. 멤버가 없으면 100.
-    pub fn user_volume(&self, slot: i64) -> f64 {
-        self.volumes.of(self.member(slot))
-    }
-
     /// 슬롯의 사용자 음량을 바꾼다. 멤버가 없으면 None. (멤버 메뉴가 열린 채 나간 멤버는 `Volumes::set`에 복사본을 넘긴다)
     pub fn set_user_volume(&mut self, slot: i64, value: f64) -> Option<VolumeChange> {
         let member = self.member(slot)?.clone();
@@ -980,18 +658,6 @@ impl RoomState {
     /// 채팅이 잠겼는가: 채팅이 켜져 있고 잠금 시각이 지났다. chatLocked, main.js L1391.
     pub fn chat_locked(&self, now_ms: i64) -> bool {
         self.chat && now_ms >= self.chat_lock_at
-    }
-
-    /// 서버가 알려 준 남은 시간으로 잠금 시각을 정한다.
-    // 반환값은 다시 그릴 타이머(ms). setChatLock L2341 / scheduleChatLock L1393.
-    // 5분이라는 값은 서버가 정하고 JS는 남은 시간만 받는다. 값이 없으면 바로 잠긴다 (JS 그대로).
-    pub fn set_chat_lock(&mut self, chat_lock: Option<f64>, now_ms: i64) -> Option<i64> {
-        let remaining = match chat_lock {
-            Some(v) if v.is_finite() && v > 0.0 => v as i64,
-            _ => 0,
-        };
-        self.chat_lock_at = if self.chat { now_ms + remaining } else { 0 };
-        if self.chat && self.chat_lock_at > now_ms { Some(self.chat_lock_at - now_ms + CHAT_LOCK_SLACK_MS) } else { None }
     }
 
     /// 자리를 맞춘다: 없는 슬롯과 내 슬롯은 지우고, 새 멤버에게 빈 자리를 무작위로 준다 (빈 자리가 없으면 아무 자리나).
@@ -1016,89 +682,24 @@ impl RoomState {
         }
     }
 
-    /// 소리 위치. 자리가 아직 없으면 자리를 먼저 맞춘다(부작용). 자리를 못 구하면 None. placementFor, main.js L2392.
-    pub fn placement_for(&mut self, who: Who, settings: &SpatialSettings, rng: &mut dyn Rand) -> Option<Placement> {
-        let slot = match who {
-            Who::Local => return Some(local_placement(settings)),
-            Who::Slot(slot) => slot,
-        };
-        if !self.seats.contains_key(&slot) { self.sync_seats(rng); }
-        let seat = *self.seats.get(&slot)?;
-        Some(seat_placement(seat, settings))
-    }
-
-    /// `joined` 메시지를 반영한다.
-    // 사용자 음량(세션)과 자리를 새로 정한다. `shown`(들어옴 애니메이션 기억)은 비우지 않는다 (JS 그대로). main.js L2269 handleSessionMessage(joined).
-    pub fn on_joined(&mut self, update: &RoomUpdate, intent_is_resume: bool, now_ms: i64, rng: &mut dyn Rand) -> JoinedOutcome {
-        self.volumes.session.clear();
-        self.joined = true;
-        if let Some(code) = update.code.as_deref().filter(|c| !c.is_empty()) { self.code = code.to_string(); }
-        self.my_slot = update.me.unwrap_or(-1);
-        self.members = update.members.clone();
-        self.seats.clear();
-        self.sync_seats(rng);
-        self.public = update.public;
-        self.chat = update.chat;
-        self.set_chat_lock(update.chat_lock, now_ms);
-        self.host = update.host.unwrap_or(-1);
-        JoinedOutcome { play_enter_sound: !intent_is_resume }
-    }
-
-    /// `members` 메시지를 반영한다.
-    // `notified`는 입장 알림음을 백엔드가 이미 냈다는 표시. main.js L2284 handleSessionMessage(members).
-    pub fn on_members(&mut self, update: &RoomUpdate, notified: bool, now_ms: i64, rng: &mut dyn Rand) -> MembersOutcome {
-        let new_host = update.host.unwrap_or(-1);
-        let log = log_member_changes(&self.members, &update.members, new_host, self.host);
-        let play_enter_sound = !notified && announce_entries(&self.members, &update.members, self.my_slot, &self.volumes);
-        self.members = update.members.clone();
-        self.public = update.public;
-        self.chat = update.chat;
-        let chat_lock_timer_ms = self.set_chat_lock(update.chat_lock, now_ms);
-        self.host = new_host;
-        self.sync_seats(rng);
-        MembersOutcome { play_enter_sound, log, close_chat_dialog: self.chat, chat_lock_timer_ms }
-    }
-
     /// 구름을 떠나거나 복구 없이 닫혔을 때 비운다.
     // leaveSession/handleSessionClosed, main.js L2480 / leaveSession L2504.
     pub fn leave(&mut self) {
-        self.volumes.session.clear();
-        self.speaking.clear();
-        self.joined = false;
-        self.members.clear();
-        self.shown.clear();
-        self.seats.clear();
-        self.my_slot = -1;
-        self.public = false;
-        self.chat = false;
-        self.chat_lock_at = 0;
-        self.host = -1;
-    }
-
-    /// 연결이 끊겼지만 같은 자리로 다시 연결할 때: 화면(멤버)은 두고 말하는 표시만 끄고 `joined`를 내린다.
-    // main.js L2473 handleSessionClosed.
-    pub fn connection_lost_keep_view(&mut self) {
-        self.speaking.clear();
-        self.joined = false;
+        // 구름 코드와 계정에 저장되는 음량만 남긴다.
+        let volumes = Volumes { persistent: std::mem::take(&mut self.volumes.persistent), ..Volumes::default() };
+        *self = Self { code: std::mem::take(&mut self.code), volumes, ..Self::default() };
     }
 
     /// 내 이모지를 현재 상태에 맞춘다: 자리비움이면 잠자는 이모지. refreshMembers L1772 / effectiveEmoji L1770.
     pub fn apply_my_emoji(&mut self, sleeping: bool, settings_emoji: Option<&str>) {
-        let emoji = if sleeping {
-            SLEEP_EMOJI.to_string()
-        } else {
-            match settings_emoji {
-                Some(e) if !e.is_empty() => e.to_string(),
-                _ => DEFAULT_EMOJI.to_string(),
-            }
-        };
+        let emoji = if sleeping { SLEEP_EMOJI } else { text_or(settings_emoji, DEFAULT_EMOJI) };
         let my_slot = self.my_slot;
-        if let Some(mine) = self.members.iter_mut().find(|m| m.slot == my_slot) { mine.emoji = Some(emoji); }
+        if let Some(mine) = self.members.iter_mut().find(|m| m.slot == my_slot) { mine.emoji = Some(emoji.to_string()); }
     }
 
     /// 멤버 목록을 그릴 모양으로 만든다.
     // 새로 나타난 줄(`entering`)을 정하며 "이미 보여 준 멤버" 기억을 갱신한다. membersMarkup, main.js L840.
-    pub fn member_rows(&mut self, now_ms: i64, mute_others: bool) -> MemberRows {
+    pub fn member_rows(&mut self, mute_others: bool) -> MemberRows {
         let ordered = ordered_members(&self.members);
         let first = self.shown.is_empty();
         let rows: Vec<MemberRow> = ordered
@@ -1107,26 +708,18 @@ impl RoomState {
             .map(|(index, m)| {
                 let key = m.key_id();
                 let muted = self.volumes.is_muted(Some(m), self.my_slot);
-                let emoji = if muted {
-                    MUTED_EMOJI.to_string()
-                } else {
-                    match m.emoji.as_deref() {
-                        Some(e) if !e.is_empty() => e.to_string(),
-                        _ => DEFAULT_EMOJI.to_string(),
-                    }
-                };
+                let emoji = if muted { MUTED_EMOJI } else { text_or(m.emoji.as_deref(), DEFAULT_EMOJI) };
                 MemberRow {
                     index,
                     slot: m.slot,
                     entering: !first && !self.shown.contains(&key),
                     key,
                     name: m.display_name().to_string(),
-                    emoji,
+                    emoji: emoji.to_string(),
                     offline: m.offline,
                     is_me: m.slot == self.my_slot,
                     is_host: m.slot == self.host,
                     muted,
-                    speaking: self.speaking.is_speaking(m.slot, now_ms),
                     tip: member_tip(m, self.host),
                 }
             })
@@ -1214,65 +807,9 @@ mod tests {
     }
 
     fn joined_room(me: i64, host: i64, members: Vec<Member>) -> RoomState {
-        let mut room = RoomState::new();
-        let update = RoomUpdate { code: Some("ABCD".into()), me: Some(me), host: Some(host), members, ..RoomUpdate::default() };
-        room.on_joined(&update, false, 0, &mut XorShift64(1));
+        let mut room = RoomState { joined: true, code: "ABCD".into(), my_slot: me, host, members, ..RoomState::default() };
+        room.sync_seats(&mut XorShift64(1));
         room
-    }
-
-    fn spatial(enabled: bool, balance: f64) -> SpatialSettings {
-        SpatialSettings { spatial_audio: true, channel_balance_enabled: enabled, channel_balance: balance }
-    }
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-12
-    }
-
-    #[test]
-    fn placement_numbers_for_every_column() {
-        // seat 0: x=-1 (강함) -> 오른쪽이 far. balance 60 -> far=40/60
-        let p = seat_placement(0, &spatial(true, 60.0));
-        assert!(close(p.right, 1.0 - (1.0 - 40.0 / 60.0)) && p.left == 1.0);
-        assert_eq!((p.azimuth, p.depth, p.spread, p.eq), (-1.0, 0.0, 1.0, true));
-        // seat 1: x=-1/3 (약함 0.5)
-        let p = seat_placement(1, &spatial(true, 60.0));
-        assert!(close(p.right, 1.0 - 0.5 * (1.0 - 40.0 / 60.0)) && p.left == 1.0);
-        assert!(close(p.azimuth, -1.0 / 3.0) && close(p.spread, 1.0 / 3.0));
-        // seat 2, 3: 왼쪽이 far
-        let p = seat_placement(2, &spatial(true, 60.0));
-        assert!(p.right == 1.0 && close(p.left, 1.0 - 0.5 * (1.0 - 40.0 / 60.0)));
-        let p = seat_placement(3, &spatial(true, 60.0));
-        assert!(p.right == 1.0 && close(p.left, 40.0 / 60.0));
-        // 깊이: 줄 = seat/4, /3
-        assert!(close(seat_placement(7, &spatial(true, 60.0)).depth, 1.0 / 3.0));
-        assert!(close(seat_placement(15, &spatial(true, 60.0)).depth, 1.0));
-        assert!(close(seat_placement(8, &spatial(true, 60.0)).depth, 2.0 / 3.0));
-    }
-
-    #[test]
-    fn placement_balance_edges() {
-        // 밸런스 끔: left=right=1, azimuth 0, spread는 자리 기준
-        let p = seat_placement(0, &spatial(false, 60.0));
-        assert_eq!((p.left, p.right, p.azimuth, p.spread), (1.0, 1.0, 0.0, 1.0));
-        // 0과 NaN은 60, 범위 밖은 55~90으로
-        assert_eq!(seat_placement(0, &spatial(true, 0.0)), seat_placement(0, &spatial(true, 60.0)));
-        assert_eq!(seat_placement(0, &spatial(true, f64::NAN)), seat_placement(0, &spatial(true, 60.0)));
-        assert_eq!(seat_placement(0, &spatial(true, 10.0)), seat_placement(0, &spatial(true, 55.0)));
-        assert_eq!(seat_placement(0, &spatial(true, 500.0)), seat_placement(0, &spatial(true, 90.0)));
-        assert_eq!(seat_placement(0, &spatial(true, -5.0)), seat_placement(0, &spatial(true, 55.0)));
-        // 공간 음향 끔 -> eq false
-        let off = SpatialSettings { spatial_audio: false, ..spatial(true, 60.0) };
-        assert!(!seat_placement(0, &off).eq && !local_placement(&off).eq);
-        let l = local_placement(&spatial(true, 60.0));
-        assert_eq!((l.left, l.right, l.azimuth, l.depth, l.spread), (1.0, 1.0, 0.0, 0.3, 0.3));
-    }
-
-    #[test]
-    fn placement_json_matches_js_number_format() {
-        let json = serde_json::to_value(local_placement(&spatial(true, 60.0))).unwrap();
-        // 키 순서는 serde_json 빌드 옵션에 따라 달라지므로 정렬해서 비교한다.
-        let sorted: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_value(json).unwrap();
-        assert_eq!(serde_json::to_string(&sorted).unwrap(), r#"{"azimuth":0,"depth":0.3,"eq":true,"left":1,"right":1,"spread":0.3}"#);
     }
 
     #[test]
@@ -1310,22 +847,11 @@ mod tests {
     }
 
     #[test]
-    fn seats_cleared_when_not_joined_and_placement_none() {
+    fn seats_cleared_when_not_joined() {
         let mut room = RoomState::new();
         room.seats.insert(3, 4);
         room.sync_seats(&mut XorShift64(1));
         assert!(room.seats.is_empty());
-        assert_eq!(room.placement_for(Who::Slot(3), &spatial(true, 60.0), &mut XorShift64(1)), None);
-        assert!(room.placement_for(Who::Local, &spatial(true, 60.0), &mut XorShift64(1)).is_some());
-    }
-
-    #[test]
-    fn placement_for_syncs_missing_seat() {
-        let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
-        room.seats.clear();
-        let p = room.placement_for(Who::Slot(1), &spatial(true, 60.0), &mut Fixed(vec![6], 0));
-        assert_eq!(p, Some(seat_placement(6, &spatial(true, 60.0))));
-        assert_eq!(room.placement_for(Who::Slot(9), &spatial(true, 60.0), &mut XorShift64(1)), None);
     }
 
     #[test]
@@ -1362,7 +888,7 @@ mod tests {
         off.offline = true;
         let mut room = joined_room(0, 1, vec![m(0, "나"), host, off]);
         room.apply_my_emoji(true, Some("1f4a9"));
-        let rows = room.member_rows(1000, false);
+        let rows = room.member_rows(false);
         let me = &rows.rows[0];
         assert!(me.is_me && !me.is_host && me.emoji == SLEEP_EMOJI);
         let h = &rows.rows[1];
@@ -1382,61 +908,57 @@ mod tests {
     #[test]
     fn rows_entering_uses_shown_memory() {
         let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
-        let first = room.member_rows(0, false);
+        let first = room.member_rows(false);
         assert!(first.rows.iter().all(|r| !r.entering));
         room.members.push(m(2, "b"));
-        let second = room.member_rows(0, false);
+        let second = room.member_rows(false);
         let entering: Vec<_> = second.rows.iter().filter(|r| r.entering).map(|r| r.slot).collect();
         assert_eq!(entering, [2]);
-        let third = room.member_rows(0, false);
+        let third = room.member_rows(false);
         assert!(third.rows.iter().all(|r| !r.entering));
         room.leave();
         room.members = vec![m(0, "me"), m(1, "a")];
-        assert!(room.member_rows(0, false).rows.iter().all(|r| !r.entering));
+        assert!(room.member_rows(false).rows.iter().all(|r| !r.entering));
     }
 
     #[test]
-    fn rows_speaking_and_mute() {
+    fn rows_mute() {
         let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
         room.set_user_volume(1, 0.0);
-        room.speaking.flash(1, 100);
-        let rows = room.member_rows(150, true);
+        let rows = room.member_rows(true);
         assert!(rows.mute_others);
-        assert!(rows.rows[1].muted && rows.rows[1].emoji == MUTED_EMOJI && rows.rows[1].speaking);
-        assert!(!room.member_rows(260, false).rows[1].speaking);
+        assert!(rows.rows[1].muted && rows.rows[1].emoji == MUTED_EMOJI);
     }
 
     #[test]
     fn grid_rows_cap_and_chat_column() {
         let members: Vec<Member> = (0..20).map(|i| m(i, "x")).collect();
         let mut room = joined_room(0, 0, members);
-        assert_eq!(room.member_rows(0, false).grid_rows, 8);
+        assert_eq!(room.member_rows(false).grid_rows, 8);
         room.chat = true;
-        let rows = room.member_rows(0, false);
+        let rows = room.member_rows(false);
         assert!(rows.single_column && rows.grid_rows == 8);
         room.members.clear();
-        assert_eq!(room.member_rows(0, false).grid_rows, 1);
+        assert_eq!(room.member_rows(false).grid_rows, 1);
     }
 
     #[test]
-    fn diff_enter_leave_move() {
+    fn diff_move_with_enter_and_leave() {
         let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a"), m(2, "b"), m(3, "c"), m(4, "d")]);
-        let before = room.member_rows(0, false);
+        let before = room.member_rows(false);
         // b가 오프라인이 되어 맨 아래로, e가 들어오고 c가 나간다 -> [me, a, d, e, b]
         room.members = vec![m(0, "me"), m(1, "a"), { let mut b = m(2, "b"); b.offline = true; b }, m(4, "d"), m(5, "e")];
-        let after = room.member_rows(0, false);
+        let after = room.member_rows(false);
         let diff = diff_rows(&before.rows, &after.rows, false);
-        assert_eq!(diff.entered, ["c5"]);
-        assert_eq!(diff.left, ["c3"]);
-        let moved: Vec<_> = diff.moved.iter().map(|x| (x.key.as_str(), x.from_row, x.to_row)).collect();
-        assert_eq!(moved, [("c4", 2, 1), ("c2", 1, 2)]);
+        let moved: Vec<_> = diff.moved.iter().map(|x| (x.key.as_str(), x.dy_px)).collect();
+        assert_eq!(moved, [("c4", MEMBER_ROW_HEIGHT), ("c2", -MEMBER_ROW_HEIGHT)]);
     }
 
     #[test]
     fn diff_moves_only_when_grid_row_changes() {
         let row = |index: usize, key: &str| MemberRow {
             index, slot: index as i64, key: key.into(), name: key.into(), emoji: DEFAULT_EMOJI.into(), offline: false, is_me: false,
-            is_host: false, muted: false, speaking: false, entering: false, tip: None,
+            is_host: false, muted: false, entering: false, tip: None,
         };
         let prev = [row(0, "a"), row(1, "b"), row(2, "c"), row(3, "d")];
         let next = [row(0, "b"), row(1, "a"), row(2, "d"), row(3, "c")];
@@ -1446,85 +968,6 @@ mod tests {
         let single = diff_rows(&prev, &next, true);
         assert_eq!(single.moved.len(), 4);
         assert_eq!(single.moved[0].dy_px, MEMBER_ROW_HEIGHT);
-        // 첫 그리기에서는 들어온 것이 없다
-        assert!(diff_rows(&[], &next, false).entered.is_empty());
-    }
-
-    #[test]
-    fn announce_rules() {
-        let vol = Volumes::default();
-        let prev = vec![m(0, "me"), m(1, "a")];
-        let mut next = prev.clone();
-        assert!(!announce_entries(&prev, &next, 0, &vol));
-        next.push(m(2, "b"));
-        assert!(announce_entries(&prev, &next, 0, &vol));
-        assert!(!announce_entries(&[], &next, 0, &vol), "첫 목록은 알리지 않는다");
-        // 재연결, 나, 음소거
-        let mut again = prev.clone();
-        let mut r = m(2, "b");
-        r.reconnected = true;
-        again.push(r);
-        assert!(!announce_entries(&prev, &again, 0, &vol));
-        assert!(!announce_entries(&prev, &next, 2, &vol));
-        let mut muted = Volumes::default();
-        muted.session.insert("c2".into(), 0.0);
-        assert!(!announce_entries(&prev, &next, 0, &muted));
-        // cid가 없으면 slot-N 키: 같은 슬롯이면 알려진 사람
-        let a = Member { slot: 7, ..Member::default() };
-        assert!(!announce_entries(std::slice::from_ref(&a), &[a.clone(), Member { slot: 7, ..Member::default() }], 0, &vol));
-    }
-
-    #[test]
-    fn on_members_flow_and_notified() {
-        let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
-        let update = RoomUpdate { host: Some(1), members: vec![m(0, "me"), m(1, "a"), m(2, "b")], chat: true, chat_lock: Some(1000.0), ..RoomUpdate::default() };
-        let out = room.on_members(&update, false, 10_000, &mut XorShift64(3));
-        assert!(out.play_enter_sound && out.close_chat_dialog);
-        assert_eq!(out.chat_lock_timer_ms, Some(1050));
-        assert_eq!(room.chat_lock_at, 11_000);
-        assert!(out.log.contains(&"session: member joined: b (slot 2)".to_string()));
-        assert!(out.log.contains(&"session: host changed: me -> a".to_string()));
-        assert_eq!(room.host, 1);
-        assert!(room.seats.contains_key(&2));
-        let again = RoomUpdate { host: Some(1), members: vec![m(0, "me"), m(1, "a"), m(2, "b"), m(3, "c")], chat: true, ..RoomUpdate::default() };
-        assert!(!room.on_members(&again, true, 20_000, &mut XorShift64(3)).play_enter_sound);
-    }
-
-    #[test]
-    fn log_lines() {
-        let mut off = m(2, "b");
-        off.offline = true;
-        let prev = vec![m(1, "a"), m(2, "b"), { let mut x = m(3, "c"); x.offline = true; x }, m(4, "d")];
-        let next = vec![m(1, "a"), off, m(3, "c"), m(5, "e")];
-        let log = log_member_changes(&prev, &next, 1, 1);
-        assert_eq!(
-            log,
-            [
-                "session: member went offline (connection lost): b (slot 2)",
-                "session: member came back online: c (slot 3)",
-                "session: member joined: e (slot 5)",
-                "session: member left: d (slot 4)",
-            ]
-        );
-        // 오프라인 상태로 남아 있다가 정리됨
-        let gone = log_member_changes(&[{ let mut x = m(9, "z"); x.offline = true; x }], &[], -1, -1);
-        assert_eq!(gone, ["session: member removed after staying offline (grace expired): z (slot 9)"]);
-        // 별명 없는 멤버는 JS처럼 undefined로 찍힌다
-        let nameless = log_member_changes(&[], &[Member { slot: 1, ..Member::default() }], -1, -1);
-        assert_eq!(nameless, ["session: member joined: undefined (slot 1)"]);
-    }
-
-    #[test]
-    fn host_change_compares_nicks_not_slots() {
-        let prev = vec![m(1, "same"), m(2, "same")];
-        // 호스트가 1 -> 2로 바뀌었지만 별명이 같아 기록되지 않는다 (JS 그대로)
-        assert!(log_member_changes(&prev, &prev, 2, 1).is_empty());
-        let prev = vec![m(1, "a"), m(2, "b")];
-        assert_eq!(log_member_changes(&prev, &prev, 2, 1), ["session: host changed: a -> b"]);
-        // 호스트가 사라졌다
-        assert_eq!(log_member_changes(&prev, &[m(2, "b")], 2, 1), ["session: member left: a (slot 1)", "session: host changed: a -> b"]);
-        // 이전 목록이 비어 있으면 기록하지 않는다
-        assert!(log_member_changes(&[], &prev, 2, 1).iter().all(|l| !l.contains("host changed")));
     }
 
     #[test]
@@ -1565,37 +1008,16 @@ mod tests {
     }
 
     #[test]
-    fn toggle_mute_and_menu() {
+    fn mute_and_menu() {
         let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
         let a = room.member(1).cloned().unwrap();
-        let (v, change) = room.volumes.toggle_mute(&a, 0);
-        assert_eq!(v, 0.0);
-        assert!(change.muted_changed);
+        assert!(room.volumes.set(&a, 0.0, 0).muted_changed);
         let menu = member_menu(&room.volumes, &a, 0);
         assert_eq!((menu.mute_label, menu.mute_active, menu.show_volume, menu.mute_disabled), ("음소거 해제", true, true, false));
-        let (v, _) = room.volumes.toggle_mute(&a, 0);
-        assert_eq!(v, 100.0);
         let me = room.member(0).cloned().unwrap();
         let menu = member_menu(&room.volumes, &me, 0);
         assert!(!menu.show_volume && menu.mute_disabled && menu.mute_label == "음소거");
-        let mut vol = Volumes::default();
-        vol.migrate_muted_users(&["u9".to_string()]);
-        assert_eq!(vol.persistent["u9"], 0.0);
         assert_eq!(room.set_user_volume(42, 0.0), None);
-    }
-
-    #[test]
-    fn joined_clears_session_volumes_not_shown() {
-        let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
-        room.volumes.session.insert("c1".into(), 0.0);
-        room.member_rows(0, false);
-        let update = RoomUpdate { me: Some(0), host: Some(0), members: vec![m(0, "me"), m(1, "a"), m(2, "b")], ..RoomUpdate::default() };
-        let out = room.on_joined(&update, true, 0, &mut XorShift64(1));
-        assert!(!out.play_enter_sound, "resume이면 입장 알림음 없음");
-        assert!(room.volumes.session.is_empty());
-        // 다시 입장해도 shown은 남아 있어 b만 entering
-        let rows = room.member_rows(0, false);
-        assert_eq!(rows.rows.iter().filter(|r| r.entering).count(), 1);
     }
 
     #[test]
@@ -1603,32 +1025,11 @@ mod tests {
         let mut room = joined_room(0, 0, vec![m(0, "me"), m(1, "a")]);
         room.chat = true;
         room.chat_lock_at = 5;
-        room.speaking.flash(1, 0);
+        room.volumes = Volumes { persistent: BTreeMap::from([("u1".into(), 30.0)]), session: HashMap::from([("c1".into(), 0.0)]) };
         room.leave();
+        assert_eq!((room.code.as_str(), room.volumes.persistent.len(), room.volumes.session.len()), ("ABCD", 1, 0), "코드와 저장되는 음량은 남는다");
         assert_eq!((room.joined, room.my_slot, room.host, room.chat, room.public, room.chat_lock_at), (false, -1, -1, false, false, 0));
         assert!(room.members.is_empty() && room.seats.is_empty());
-        assert!(!room.speaking.is_speaking(1, 10));
-        let mut keep = joined_room(0, 0, vec![m(0, "me")]);
-        keep.connection_lost_keep_view();
-        assert!(!keep.joined && keep.members.len() == 1 && keep.my_slot == 0);
-    }
-
-    #[test]
-    fn speaking_timing() {
-        let mut s = Speaking::default();
-        assert_eq!(s.flash(-1, 0), None);
-        let f = s.flash(3, 1000).unwrap();
-        assert!(f.turned_on && f.off_at_ms == 1160);
-        assert!(s.is_speaking(3, 1159) && !s.is_speaking(3, 1160));
-        // 이미 켜져 있으면 끄는 시각만 뒤로
-        let f2 = s.flash(3, 1100).unwrap();
-        assert!(!f2.turned_on && f2.off_at_ms == 1260);
-        assert!(s.expire(1200).is_empty());
-        assert_eq!(s.next_off_ms(), Some(1260));
-        assert_eq!(s.expire(1260), [3]);
-        assert!(s.flash(3, 2000).unwrap().turned_on);
-        s.clear();
-        assert!(!s.is_speaking(3, 2001));
     }
 
     #[test]
@@ -1645,19 +1046,10 @@ mod tests {
 
     #[test]
     fn chat_lock_math() {
-        let mut room = RoomState::new();
-        room.chat = true;
-        assert_eq!(room.set_chat_lock(Some(300_000.0), 1000), Some(300_050));
+        let mut room = RoomState { chat: true, chat_lock_at: 301_000, ..RoomState::default() };
         assert!(!room.chat_locked(300_999) && room.chat_locked(301_000));
-        // 값이 없거나 음수면 바로 잠긴다
-        assert_eq!(room.set_chat_lock(None, 1000), None);
-        assert!(room.chat_locked(1000));
-        assert_eq!(room.set_chat_lock(Some(-5.0), 1000), None);
-        assert_eq!(room.set_chat_lock(Some(f64::NAN), 1000), None);
-        // 채팅이 꺼져 있으면 0, 잠긴 것으로 보지 않는다
-        room.chat = false;
-        assert_eq!(room.set_chat_lock(Some(1000.0), 1000), None);
-        assert_eq!(room.chat_lock_at, 0);
+        // 채팅이 꺼져 있으면 잠긴 것으로 보지 않는다
+        (room.chat, room.chat_lock_at) = (false, 0);
         assert!(!room.chat_locked(10));
     }
 
@@ -1697,10 +1089,8 @@ mod tests {
         assert_eq!(toggle_pin(true, false), Some(false), "꺼져 있어도 고정 해제는 가능");
         assert_eq!(toggle_pin(true, true), Some(false));
         let mut book = NoticeBook::default();
-        assert!(book.answered("public"), "처음 답하면 고정 안내가 뜬다");
-        assert!(book.seen("public") && book.seen("pinTip"));
-        assert!(!book.answered("chat"));
-        assert_eq!(serde_json::to_string(&book).unwrap(), r#"{"seen":["chat","pinTip","public"]}"#);
+        book.mark("public");
+        assert!(book.seen("public") && !book.seen("chat"));
     }
 
     #[test]
@@ -1777,13 +1167,13 @@ mod tests {
         assert_eq!(view.names, ProfileNames::Big("고양이".into()));
         assert!(view.can_change_emoji);
         assert_eq!(view.emoji, DEFAULT_EMOJI);
-        let rows: Vec<_> = view.rows.iter().map(|r| (r.label, r.value.as_str(), r.key)).collect();
+        let rows: Vec<_> = view.rows.iter().map(|r| (r.label, r.value.as_str())).collect();
         assert_eq!(
             rows,
             [
-                ("가입 시기:", "2024.03.09", None),
-                ("이 구름에서 머무른 시간:", "2시간 1분", Some("stayed")),
-                ("이 구름에서 입력한 횟수:", "12,345회", Some("events")),
+                ("가입 시기:", "2024.03.09"),
+                ("이 구름에서 머무른 시간:", "2시간 1분"),
+                ("이 구름에서 입력한 횟수:", "12,345회"),
             ]
         );
         // 가입 시각이 없거나 0이면 줄을 숨긴다
@@ -1808,18 +1198,14 @@ mod tests {
         assert_eq!(profile_request_message(4), r#"{"t":"profile","slot":4}"#);
         assert_eq!(visibility_message(true), r#"{"t":"visibility","public":true}"#);
         assert_eq!(chat_enabled_message(false), r#"{"t":"chat_disable"}"#);
-        assert!(can_request_profile(Some(0)) && !can_request_profile(None));
     }
 
     #[test]
-    fn messages_deserialize_like_server_json() {
-        let json = r#"{"t":"members","host":2,"public":true,"chat":false,"chatLock":1500,"members":[{"slot":1,"cid":"x","nick":"a","offline":true,"order":4},{"slot":2}]}"#;
-        let update: RoomUpdate = serde_json::from_str(json).unwrap();
-        assert_eq!(update.host, Some(2));
-        assert!(update.public && !update.chat);
-        assert_eq!(update.chat_lock, Some(1500.0));
-        assert!(update.members[0].offline && update.members[0].order == Some(4));
-        assert_eq!(update.members[1].display_name(), GUEST_NAME);
+    fn members_deserialize_like_server_json() {
+        let json = r#"[{"slot":1,"cid":"x","nick":"a","offline":true,"order":4},{"slot":2}]"#;
+        let members: Vec<Member> = serde_json::from_str(json).unwrap();
+        assert!(members[0].offline && members[0].order == Some(4));
+        assert_eq!(members[1].display_name(), GUEST_NAME);
     }
 
     #[test]

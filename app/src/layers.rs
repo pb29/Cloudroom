@@ -8,6 +8,7 @@ use crate::session::profile::ProfileDialog;
 use crate::settings::SettingsPanel;
 use crate::theme::Theme;
 use crate::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
+use crate::ui::style::Layout;
 use crate::ui::toast::Toast;
 use cloudroom_logic::{account, room, room::SwitchKind, session::ReturnChoice};
 use gpui::*;
@@ -198,22 +199,8 @@ pub enum Answer {
     Return(ReturnChoice),
 }
 
-/// 확인 창 한 장의 모양.
-struct Card {
-    message: &'static str,
-    buttons: Vec<ModalButton>,
-    wide: bool,
-    dismiss_on_backdrop: bool,
-    dismiss_on_escape: bool,
-}
-
 /// 강조 버튼의 id. 누르면 "그렇다"는 답이 된다.
 const YES: &str = "ok";
-
-fn card(message: &'static str, yes: &str, no: Option<(&str, &str)>) -> Card {
-    let buttons = [Some(ModalButton::confirm(yes, YES)), no.map(|(label, id)| ModalButton::cancel(label, id))].into_iter().flatten().collect();
-    Card { message, buttons, wide: false, dismiss_on_backdrop: false, dismiss_on_escape: false }
-}
 
 impl Ask {
     /// 이 물음이 뜨는 층.
@@ -231,18 +218,23 @@ impl Ask {
         }
     }
 
-    fn card(&self) -> Card {
-        let no = Some(("취소", "cancel"));
+    /// 확인 창의 문구와 버튼, 닫는 방법.
+    fn spec(&self, theme: Theme) -> ModalSpec {
+        let bare = |message: &'static str, buttons| ModalSpec { message: message.into(), buttons, dismiss_on_backdrop: false, dismiss_on_escape: false, wide: false, animate: true, theme };
+        let card = |message, yes: &str, no: Option<(&str, &str)>| {
+            bare(message, std::iter::once(ModalButton::confirm(yes, YES)).chain(no.map(|(label, id)| ModalButton::cancel(label, id))).collect())
+        };
+        let (no, later) = (Some(("취소", "cancel")), Some(("나중에", "later")));
         match self {
             Ask::Guest(view) | Ask::Account(view) => card(view.text, view.confirm, Some((view.cancel, "cancel"))),
-            Ask::Reset => Card { dismiss_on_escape: true, ..card("설정에서 변경한 모든 값을\n초기화 할까요?", "초기화", no) },
-            Ask::Leave(dialog) => Card { wide: dialog.wide, ..card(dialog.message, "떠나기", no) },
-            Ask::InputAccess => card("입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.", "시스템 설정", Some(("나중에", "later"))),
-            Ask::Notice(SwitchKind::Chat) => Card { wide: true, ..card(room::CHAT_DIALOG_MESSAGE, "활성화", no) },
+            Ask::Reset => ModalSpec { dismiss_on_escape: true, ..card("설정에서 변경한 모든 값을\n초기화 할까요?", "초기화", no) },
+            Ask::Leave(dialog) => ModalSpec { wide: dialog.wide, ..card(dialog.message, "떠나기", no) },
+            Ask::InputAccess => card("입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.", "시스템 설정", later),
+            Ask::Notice(SwitchKind::Chat) => ModalSpec { wide: true, ..card(room::CHAT_DIALOG_MESSAGE, "활성화", no) },
             Ask::Notice(SwitchKind::Public) => card(room::PUBLIC_DIALOG_MESSAGE, "전환", no),
             Ask::PinTip => card(room::PIN_TIP_DIALOG_MESSAGE, "확인", None),
-            Ask::Return => Card { dismiss_on_backdrop: true, ..card("이전에 참가했던 구름으로 돌아갈까요?", "돌아가기", Some(("무작위 참가", "random"))) },
-            Ask::Offline => Card { message: "서버와 연결이 끊겼습니다.\n재연결 시도 중", buttons: Vec::new(), wide: false, dismiss_on_backdrop: false, dismiss_on_escape: false },
+            Ask::Return => ModalSpec { dismiss_on_backdrop: true, ..card("이전에 참가했던 구름으로 돌아갈까요?", "돌아가기", Some(("무작위 참가", "random"))) },
+            Ask::Offline => bare("서버와 연결이 끊겼습니다.\n재연결 시도 중", Vec::new()),
         }
     }
 
@@ -309,11 +301,9 @@ impl Surface for SettingsPanel {
     }
 }
 
-/// 프로필 창과 이모지 고르는 창은 내용과 함께 테마를 받는다.
+// 아래 셋은 내용과 함께 테마를 받는다.
 impl Surface for ProfileDialog {}
 impl Surface for EmojiPicker {}
-
-/// 업데이트 팝업은 내용과 함께 테마를 받는다.
 impl Surface for UpdatePopup {}
 
 impl Surface for OfflineDroplet {
@@ -338,6 +328,7 @@ impl Surface for Toast {
 struct Entry {
     view: AnyView,
     keys: Option<FocusHandle>,
+    /// 층의 테마를 바꾸는 콜백.
     retheme: Box<dyn Fn(Theme, &mut App)>,
     /// 확인 창의 답을 듣는 구독. 층이 닫히면 함께 끊긴다.
     _answers: Option<Subscription>,
@@ -392,8 +383,8 @@ impl Layers {
     }
 
     /// 층에 화면을 얹는다. 화면은 `build`가 만든다. 만들면서 키보드를 가져가는 화면이 있어서, 그 전에 키보드가 있던 곳을 먼저 기억한다.
-    pub fn open<V: Surface + 'static>(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<V>) -> Entity<V> {
-        self.open_with(layer, window, cx, |window, cx| (build(window, cx), None))
+    pub fn open<V: Surface + 'static>(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(&mut Window, &mut Context<V>) -> V) -> Entity<V> {
+        self.open_with(layer, window, cx, |window, cx| (cx.new(|cx| build(window, cx)), None))
     }
 
     fn open_with<V: Surface + 'static>(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(&mut Window, &mut Context<Self>) -> (Entity<V>, Option<Subscription>)) -> Entity<V> {
@@ -422,8 +413,7 @@ impl Layers {
         if self.is_open(layer) {
             return;
         }
-        let Card { message, buttons, wide, dismiss_on_backdrop, dismiss_on_escape } = ask.card();
-        let spec = ModalSpec { message: message.into(), buttons, dismiss_on_backdrop, dismiss_on_escape, wide, animate: true, theme: self.theme };
+        let spec = ask.spec(self.theme);
         self.open_with(layer, window, cx, |window, cx| {
             let modal = cx.new(|cx| Modal::new(spec, window, cx));
             let answers = cx.subscribe_in(&modal, window, move |this, _, event: &ModalEvent, window, cx| {
@@ -444,17 +434,15 @@ impl Layers {
                 debug_assert_eq!(ask.layer(), layer);
                 self.ask(ask, window, cx);
             }
-            None => {
-                self.close(layer, window, cx);
-            }
+            None => self.close(layer, window, cx),
         }
     }
 
-    /// 층과 그 층에 딸린 층을 닫는다. 닫은 층이 키보드를 쥐고 있었으면 아래 층이나 원래 있던 곳으로 돌려준다. 닫은 것이 있으면 true.
-    pub fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// 층과 그 층에 딸린 층을 닫는다. 닫은 층이 키보드를 쥐고 있었으면 아래 층이나 원래 있던 곳으로 돌려준다.
+    pub fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         let closed = self.stack.close(layer);
         if closed.is_empty() {
-            return false;
+            return;
         }
         // 그사이 다른 곳이 키보드를 가져갔으면 건드리지 않는다 (입력 단계로 넘어가며 닫히는 창).
         let had_keys = closed.iter().filter_map(|(_, entry)| entry.keys.as_ref()).any(|keys| keys.is_focused(window) || keys.contains_focused(window, cx));
@@ -465,7 +453,6 @@ impl Layers {
             self.before = None;
         }
         cx.notify();
-        true
     }
 
     /// 구름 밖으로 나갔다. 구름 안에서만 뜨는 층을 닫는다.
@@ -475,11 +462,10 @@ impl Layers {
         }
     }
 
-    /// Esc를 눌렀다. 스스로 키보드를 듣지 않는 층이 떠 있으면 가장 위의 것을 닫는다. 닫았으면 true.
-    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.stack.escapable() {
-            Some(layer) => self.close(layer, window, cx),
-            None => false,
+    /// Esc를 눌렀다. 스스로 키보드를 듣지 않는 층이 떠 있으면 가장 위의 것을 닫는다.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(layer) = self.stack.escapable() {
+            self.close(layer, window, cx);
         }
     }
 
@@ -495,7 +481,7 @@ impl Layers {
 
 impl Render for Layers {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().top_0().left_0().size_full().children(self.stack.visible().map(|(_, entry)| entry.view.clone()))
+        div().cover().children(self.stack.visible().map(|(_, entry)| entry.view.clone()))
     }
 }
 

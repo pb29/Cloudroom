@@ -2,7 +2,7 @@
 //! 누른 것은 갤러리가 들고 있는 구름 상태에만 반영된다 (스위치는 서버가 바로 답한 것처럼 넘어간다).
 //! 실행: cargo run -p cloudroom-app --example gallery_session [저장폴더]  (폴더를 주면 장면별, 테마별 PNG를 찍고 끝낸다)
 use cloudroom_app::emoji_picker::{EmojiPicker, PickerEvent};
-use cloudroom_app::session::chat::{self, ChatEvent};
+use cloudroom_app::session::chat::{self, ChatEvent, ChatPanel};
 use cloudroom_app::session::profile::{ProfileDialog, ProfileEvent};
 use cloudroom_app::session::{Model, SessionEvent, SessionScreen};
 use cloudroom_app::theme::{Theme, ThemeId};
@@ -13,7 +13,6 @@ use cloudroom_logic::format::local_time;
 use cloudroom_logic::room::{self, Member, ProfileData, RoomState, SwitchKind};
 use gpui::*;
 use serde_json::json;
-use std::path::PathBuf;
 
 mod common;
 
@@ -124,8 +123,25 @@ impl Gallery {
         let outcome = self.chat.receive(&self.room, &message, &ctx);
         self.chat_rev += 1;
         self.refresh(cx);
-        let panel = self.session.read(cx).chat().clone();
-        panel.update(cx, |c, cx| c.received(outcome.mine, outcome.inactive, cx));
+        self.chat_panel(cx).update(cx, |c, cx| c.received(outcome.mine, outcome.inactive, cx));
+    }
+
+    fn chat_panel(&self, cx: &App) -> Entity<ChatPanel> {
+        self.session.read(cx).chat().clone()
+    }
+
+    /// 입력 칸에 키보드를 주고 글을 친다.
+    fn type_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.chat_panel(cx).read(cx).field().clone();
+        field.update(cx, |f, cx| {
+            f.focus(window, cx);
+            f.type_text(text, window, cx);
+        });
+    }
+
+    fn show_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = self.room.leave_dialog();
+        self.show_modal(d.message, ok_cancel("떠나기"), d.wide, window, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -205,8 +221,7 @@ impl Gallery {
                 // 보낸 글은 서버가 바로 돌려준 것처럼 내 줄로 붙는다.
                 ChatEvent::Send(text) => {
                     let (me, text) = (self.room.my_slot, text.trim().to_owned());
-                    let panel = self.session.read(cx).chat().clone();
-                    panel.update(cx, |c, cx| c.set_input("", window, cx));
+                    self.chat_panel(cx).update(cx, |c, cx| c.set_input("", window, cx));
                     self.receive(me, &text, false, cx);
                 }
                 ChatEvent::Seen => {
@@ -220,10 +235,7 @@ impl Gallery {
                 ChatEvent::OpenLink(_) => {}
             },
             SessionEvent::OpenSettings => {}
-            SessionEvent::Leave => {
-                let d = self.room.leave_dialog();
-                self.show_modal(d.message, vec![ModalButton::confirm("떠나기", "ok"), ModalButton::cancel("취소", "cancel")], d.wide, window, cx);
-            }
+            SessionEvent::Leave => self.show_leave(window, cx),
             SessionEvent::ToggleMuteOthers => self.mute_others = !self.mute_others,
             SessionEvent::Volume { value, .. } => self.volume = value,
             SessionEvent::ToggleSwitch(kind) => {
@@ -266,6 +278,10 @@ impl Render for Gallery {
     }
 }
 
+fn ok_cancel(ok: &str) -> Vec<ModalButton> {
+    vec![ModalButton::confirm(ok, "ok"), ModalButton::cancel("취소", "cancel")]
+}
+
 type Scene = (&'static str, RoomState, Box<dyn Fn(&mut Gallery, &mut Window, &mut Context<Gallery>)>);
 
 /// 찍을 장면들. 이름은 기준 화면의 이름을 따른다.
@@ -274,7 +290,6 @@ fn scenes() -> Vec<Scene> {
         (name, room, Box::new(f))
     }
     let open_options = |g: &mut Gallery, cx: &mut Context<Gallery>| g.session.update(cx, |s, cx| s.set_options_open(true, cx));
-    let ok_cancel = |ok: &str| vec![ModalButton::confirm(ok, "ok"), ModalButton::cancel("취소", "cancel")];
     let public = |mut room: RoomState| {
         room.public = true;
         room
@@ -291,22 +306,10 @@ fn scenes() -> Vec<Scene> {
         scene("session_m8_chat_on", room_with(8, 0, 0, true), |_, _, _| {}),
         scene("session_m1_chat_on_empty", room_with(1, 0, 0, true), |_, _, _| {}),
         scene("session_m3_chat_on", room_with(3, 0, 0, true), |_, _, _| {}),
-        scene("session_m3_chat_on_scrolled_up", room_with(3, 0, 0, true), |g, _, cx| g.session.read(cx).chat().clone().update(cx, |c, cx| c.scroll_to_top(cx))),
-        scene("session_m3_chat_link_hover", room_with(3, 0, 0, true), |g, _, cx| g.session.read(cx).chat().clone().update(cx, |c, cx| c.force_hover(4, 0, cx))),
-        scene("session_m3_chat_draft_single_line", room_with(3, 0, 0, true), |g, window, cx| {
-            let field = g.session.read(cx).chat().read(cx).field().clone();
-            field.update(cx, |f, cx| {
-                f.focus(window, cx);
-                f.type_text("안녕하세요, 잠깐 자리 비울게요", window, cx);
-            });
-        }),
-        scene("session_m3_chat_draft_multiline", room_with(3, 0, 0, true), |g, window, cx| {
-            let field = g.session.read(cx).chat().read(cx).field().clone();
-            field.update(cx, |f, cx| {
-                f.focus(window, cx);
-                f.type_text("첫 번째 줄\n두 번째 줄\n세 번째 줄", window, cx);
-            });
-        }),
+        scene("session_m3_chat_on_scrolled_up", room_with(3, 0, 0, true), |g, _, cx| g.chat_panel(cx).update(cx, |c, cx| c.scroll_to_top(cx))),
+        scene("session_m3_chat_link_hover", room_with(3, 0, 0, true), |g, _, cx| g.chat_panel(cx).update(cx, |c, cx| c.force_hover(4, 0, cx))),
+        scene("session_m3_chat_draft_single_line", room_with(3, 0, 0, true), |g, window, cx| g.type_draft("안녕하세요, 잠깐 자리 비울게요", window, cx)),
+        scene("session_m3_chat_draft_multiline", room_with(3, 0, 0, true), |g, window, cx| g.type_draft("첫 번째 줄\n두 번째 줄\n세 번째 줄", window, cx)),
         scene("session_m3_chat_unread_marker", room_with(3, 0, 0, true), |g, _, cx| g.receive(1, "자리에 계세요?", true, cx)),
         scene("session_m3_chat_calm_bubble", room_with(3, 0, 0, true), |g, _, cx| {
             g.calm = Some("진정하세요 ! ! !".into());
@@ -315,7 +318,7 @@ fn scenes() -> Vec<Scene> {
         // 기준 화면에는 없는 장면: 250줄 가운데 100줄만 그린 채 맨 위로 올리면 이전 100줄이 붙고, 보던 151번째 줄이 그대로 맨 위에 있어야 한다.
         scene("session_m3_chat_older_loaded", room_with(3, 0, 0, true), |g, _, cx| {
             g.set_history(long_history(250), cx);
-            g.session.read(cx).chat().clone().update(cx, |c, cx| c.scroll_to_top(cx));
+            g.chat_panel(cx).update(cx, |c, cx| c.scroll_to_top(cx));
         }),
         scene("session_m3_speaking", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.spoke(1, cx))),
         scene("session_m3_host_hover_tip", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.force_tips(Some("c-0"), None, false, cx))),
@@ -359,14 +362,8 @@ fn scenes() -> Vec<Scene> {
             g.show_profile(0, cx);
             g.show_picker(cx);
         }),
-        scene("session_leave_dialog_host", room_with(3, 0, 0, false), move |g, window, cx| {
-            let d = g.room.leave_dialog();
-            g.show_modal(d.message, ok_cancel("떠나기"), d.wide, window, cx);
-        }),
-        scene("session_leave_dialog_alone", room_with(1, 0, 0, false), move |g, window, cx| {
-            let d = g.room.leave_dialog();
-            g.show_modal(d.message, ok_cancel("떠나기"), d.wide, window, cx);
-        }),
+        scene("session_leave_dialog_host", room_with(3, 0, 0, false), |g, window, cx| g.show_leave(window, cx)),
+        scene("session_leave_dialog_alone", room_with(1, 0, 0, false), |g, window, cx| g.show_leave(window, cx)),
         scene("session_chat_enable_dialog", room_with(3, 0, 0, false), move |g, window, cx| {
             open_options(g, cx);
             g.show_modal(room::CHAT_DIALOG_MESSAGE, ok_cancel("활성화"), true, window, cx);
@@ -384,55 +381,36 @@ fn scenes() -> Vec<Scene> {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = common::app_window_options(Some("gallery_session"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| {
-            cx.new(|cx| {
-                let theme = Theme::get(ThemeId::Cloudroom);
-                let mut room = room_with(8, 0, 0, false);
-                let model = Model::build(&mut room, theme, 30, false, (false, false), None, now_ms());
-                let session = cx.new(|cx| SessionScreen::new(model, window, cx));
-                let mut g = Gallery { theme, room: RoomState::new(), volume: 30, mute_others: false, pins: (false, false), chat: ChatState::new(), chat_rev: 0, calm: None, session, profile: None, picker: None, modal: None };
-                // 손으로 볼 때는 여덟 명이 있는 구름에서 시작한다.
-                g.reset(ThemeId::Cloudroom, room, window, cx);
-                g
-            })
-        })
-        .expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+    common::gallery(
+        |cx| common::app_window_options(Some("gallery_session"), cx),
+        |window, cx| cx.new(|cx| {
+            let theme = Theme::get(ThemeId::Cloudroom);
+            let mut room = room_with(8, 0, 0, false);
+            let model = Model::build(&mut room, theme, 30, false, (false, false), None, now_ms());
+            let session = cx.new(|cx| SessionScreen::new(model, window, cx));
+            let mut g = Gallery { theme, room: RoomState::new(), volume: 30, mute_others: false, pins: (false, false), chat: ChatState::new(), chat_rev: 0, calm: None, session, profile: None, picker: None, modal: None };
+            // 손으로 볼 때는 여덟 명이 있는 구름에서 시작한다.
+            g.reset(ThemeId::Cloudroom, room, window, cx);
+            g
+        }),
+        async |cx, shots, gallery| {
             for (theme, id) in common::themes() {
                 for (name, room, prepare) in scenes() {
-                    let _ = cx.update(|cx| {
-                        cx.update_window(handle, |_, window, cx| {
-                            gallery.update(cx, |g, cx| {
-                                g.reset(id, room, window, cx);
-                                prepare(g, window, cx);
-                                // 팝업이 열리는 전환과 줄의 움직임은 건너뛴다.
-                                g.session.update(cx, |s, cx| s.settle(cx));
-                                if let Some(profile) = &g.profile {
-                                    profile.update(cx, |p, cx| p.settle(cx));
-                                }
-                            })
+                    shots.window(cx, |window, cx| {
+                        gallery.update(cx, |g, cx| {
+                            g.reset(id, room, window, cx);
+                            prepare(g, window, cx);
+                            // 팝업이 열리는 전환과 줄의 움직임은 건너뛴다.
+                            g.session.update(cx, |s, cx| s.settle(cx));
+                            if let Some(profile) = &g.profile {
+                                profile.update(cx, |p, cx| p.settle(cx));
+                            }
                         })
                     });
                     // 말하는 중 표시는 금방 꺼지므로 바로 찍고, 나머지는 그림과 전환이 끝나기를 기다린다.
-                    let wait = if name == "session_m3_speaking" { 110 } else { 500 };
-                    common::wait(cx, wait).await;
-                    // 가려진 창은 스스로 다시 그리지 않으므로 직접 그린 뒤 찍는다.
-                    let p = dir.join(format!("{name}__{theme}.png"));
-                    if common::capture(cx, handle, &p) {
-                        println!("saved {}", p.display());
-                    }
+                    shots.take(cx, &format!("{name}__{theme}"), if name == "session_m3_speaking" { 110 } else { 500 }).await;
                 }
             }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+        },
+    );
 }

@@ -323,9 +323,16 @@ fn main() {
                     match r {
                         Ok(img) => {
                             // 왼쪽(선)과 오른쪽(마스크) 구름 아래 같은 위치의 세로 픽셀열을 찍는다
-                            let col = |x: u32| (430..456).step_by(4).map(|y| { let p = img.get_pixel(x, y); format!("{},{},{}", p[0], p[1], p[2]) }).collect::<Vec<_>>().join(" | ");
+                            let col = |x: u32| (430..456).step_by(4).map(|y| { let w = img.size().width.0 as usize; let p = &img.pixels()[y * w + x as usize]; format!("{},{},{}", p[0], p[1], p[2]) }).collect::<Vec<_>>().join(" | ");
                             println!("px 선  x=400: {}\npx 마스크 x=971: {}", col(400), col(971));
-                            let p = dir.join(format!("shadow_{}_q{}.png", themes()[th].name, q)); img.save(&p).expect("save"); println!("saved {} {}x{} (n={n})", p.display(), img.width(), img.height()); }
+                            let size = img.size();
+                            let mut rgba = Vec::with_capacity(img.as_bytes().len());
+                            for p in img.pixels() { rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]); } // BGRA -> RGBA
+                            let raw = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba).expect("pixel buffer");
+                            let png_path = dir.join(format!("shadow_{}_q{}.png", themes()[th].name, q));
+                            let mut file = std::fs::File::create(&png_path).expect("save");
+                            image::DynamicImage::ImageRgba8(raw).write_to(&mut file, image::ImageFormat::Png).expect("save");
+                            println!("saved {} {}x{} (n={n})", png_path.display(), size.width.0, size.height.0); }
                         Err(e) => println!("render_to_image 실패: {e}"),
                     }
                 }

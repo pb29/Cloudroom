@@ -5,12 +5,12 @@
 //! 알아 둘 점 (JS 그대로):
 //! - 날짜 구분선은 없다. 날짜가 바뀌면 묶음만 끊기고, 시각 문구가 "어제/그저께/날짜"로 달라질 뿐이다.
 //! - 내 메시지와 남의 메시지는 같은 모양으로 그린다 (`mine`은 소리/알림/스크롤 결정에만 쓰인다).
-//! - 목록 길이 상한 1000개만 JS가 한다. 18시간 보관은 백엔드 cachefile.rs의 일이며 JS는 하지 않는다.
+//! - 목록 길이 상한 1000개만 여기서 한다. 18시간 보관은 백엔드 cachefile.rs의 일이다.
 //! - 읽지 않은 표시(`unread`)는 한 번에 하나만 생긴다 (첫 안 읽은 메시지 위에 구분선).
 
 use crate::format::{LocalDateTime, format_chat_time};
 use crate::links::{Segment, split_links};
-use crate::room::{DEFAULT_EMOJI, GUEST_NAME, RoomState};
+use crate::room::{DEFAULT_EMOJI, GUEST_NAME, RoomState, text_or};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// 채팅 목록 최대 길이. main.js L168.
@@ -21,8 +21,6 @@ pub const UNREAD_MARKER_RATIO: f64 = 0.2;
 pub const CHAT_PAGE: usize = 100;
 /// 같은 사람의 연속 메시지를 한 묶음으로 보는 최대 간격(ms). main.js L171.
 pub const CHAT_GROUP_MS: i64 = 5 * 60 * 1000;
-/// 백엔드 채팅 캐시의 보관 시간(ms). JS는 쓰지 않고 cachefile.rs가 적용한다. (참고용)
-pub const BACKEND_CHAT_TTL_MS: i64 = 18 * 60 * 60 * 1000;
 /// 읽지 않은 구분선 글. main.js L995.
 pub const UNREAD_LABEL: &str = "읽지 않은 메시지";
 /// 맨 아래로 보는 허용 오차(px). nearChatBottom, main.js L1077.
@@ -226,47 +224,6 @@ pub fn chat_grouped(entry: &ChatEntry, prev: Option<&ChatEntry>, to_local: &dyn 
     (a.year, a.month, a.day) == (b.year, b.month, b.day)
 }
 
-/// 서버로 보낼 알림 호출 인자 (`show_chat_notification`).
-pub type ShowChatNotificationArgs = ChatNotification;
-
-/// `set_chat_alerts` 인자. 창이 숨겨진 동안 백엔드가 직접 알림을 띄우므로 설정을 미리 알려 준다. main.js L1157.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct ChatAlertsArgs {
-    /// 트레이 알림.
-    pub tray: bool,
-    /// 작업표시줄 점멸.
-    pub flash: bool,
-}
-
-/// 백엔드 채팅 캐시 호출.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChatCacheCommand {
-    /// 예전 WebView 저장소의 기록을 옮긴다 (`import_chat_cache { cache }`). main.js L1213.
-    Import(String),
-}
-
-impl ChatCacheCommand {
-    /// invoke 명령 이름.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Import(_) => "import_chat_cache",
-        }
-    }
-
-    /// invoke 인자 JSON.
-    pub fn args(&self) -> serde_json::Value {
-        match self {
-            Self::Import(cache) => serde_json::json!({ "cache": cache }),
-        }
-    }
-}
-
-/// 예전 저장소에 남은 기록이 있으면 옮기는 호출을 돌려준다.
-// 비어 있으면 아무것도 하지 않는다. 성공하면 호출자가 예전 항목을 지운다. migrateLegacyChatCache, main.js L1213.
-pub fn migrate_legacy_cache(legacy: Option<&str>) -> Option<ChatCacheCommand> {
-    legacy.filter(|text| !text.is_empty()).map(|text| ChatCacheCommand::Import(text.to_string()))
-}
-
 /// 채팅 기록과 화면에 그리는 개수. main.js의 chatLog/chatShown.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatState {
@@ -331,22 +288,18 @@ impl ChatState {
 
     /// 메시지를 받는다. 소리, 읽지 않음, 작업표시줄 점멸, 알림을 정한다. receiveChat, main.js L1165.
     pub fn receive(&mut self, room: &RoomState, message: &IncomingChat, ctx: &ReceiveCtx) -> ReceiveOutcome {
-        let text = message.text.clone().unwrap_or_default();
-        let time = match message.time {
-            Some(t) if t.is_finite() && t != 0.0 => t as i64,
-            _ => ctx.now_ms,
-        };
+        let time = message.time.filter(|t| t.is_finite() && *t != 0.0).map_or(ctx.now_ms, |t| t as i64);
         let mut entry = ChatEntry {
             slot: message.slot,
             cid: message.cid.clone(),
             nick: message.nick.clone().unwrap_or_default(),
             emoji: message.emoji.clone(),
-            text,
+            text: message.text.clone().unwrap_or_default(),
             time,
             unread: false,
         };
         let inactive = !ctx.client_active;
-        let mine = entry.slot.is_some() && entry.slot == Some(room.my_slot);
+        let mine = entry.slot == Some(room.my_slot);
         let mut outcome = ReceiveOutcome {
             appended: false,
             play_chat_sound: false,
@@ -361,24 +314,18 @@ impl ChatState {
         let sender = entry.slot.and_then(|slot| room.member(slot));
         let sender_muted = room.is_muted(sender);
         // 알림음: 백엔드가 이미 냈거나 내 메시지면 없음. 보낸 사람을 모르면 낸다. main.js L1170.
-        if !mine && !ctx.notified && (sender.is_none() || !sender_muted) { outcome.play_chat_sound = true; }
+        outcome.play_chat_sound = !mine && !ctx.notified && !sender_muted;
         // 읽지 않음: 창이 비활성이거나 백엔드가 알림을 띄웠고, 내 것이 아니며, 아직 안 읽은 것이 없을 때만 첫 하나. main.js L1175.
         if (inactive || ctx.toasted) && !mine && !self.has_unread() {
             entry.unread = true;
             outcome.marked_unread = true;
-            if inactive && !ctx.toasted && !ctx.is_mac && ctx.taskbar_flash { outcome.flash_taskbar = true; }
+            outcome.flash_taskbar = inactive && !ctx.toasted && !ctx.is_mac && ctx.taskbar_flash;
         }
         // 알림: 창이 비활성이고 백엔드가 띄우지 않았을 때. 설정이 꺼졌거나 음소거한 사람이면 없음. notifyChat, main.js L1141.
-        if inactive && !mine && !ctx.toasted && ctx.tray_notify && !(sender.is_some() && sender_muted) {
-            let title = if !entry.nick.is_empty() {
-                entry.nick.clone()
-            } else {
-                match sender.and_then(|m| m.handle.as_deref()).filter(|h| !h.is_empty()) {
-                    Some(handle) => handle.to_string(),
-                    None => GUEST_NAME.to_string(),
-                }
-            };
-            let emoji = entry.emoji.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| DEFAULT_EMOJI.to_string());
+        if inactive && !mine && !ctx.toasted && ctx.tray_notify && !sender_muted {
+            let handle = text_or(sender.and_then(|m| m.handle.as_deref()), GUEST_NAME);
+            let title = text_or(Some(&entry.nick), handle).to_string();
+            let emoji = text_or(entry.emoji.as_deref(), DEFAULT_EMOJI).to_string();
             outcome.notification = Some(ChatNotification { title, body: entry.text.clone(), emoji });
         }
         self.log.push(entry);
@@ -409,13 +356,6 @@ impl ChatState {
         if client_active && at_bottom { self.clear_unread(is_mac) } else { None }
     }
 
-    /// 기록 안 한 줄의 화면 모양. 앞 줄과 이어지는지(`chat_grouped`)에 따라 달라진다. chatMessageMarkup, main.js L993.
-    pub fn message_view_at(&self, index: usize, my_slot: i64, now: &LocalDateTime, use_24h: bool, to_local: &dyn Fn(i64) -> LocalDateTime) -> Option<MessageView<'_>> {
-        let entry = self.log.get(index)?;
-        let prev = index.checked_sub(1).and_then(|i| self.log.get(i));
-        Some(Self::view_of(index, entry, prev, my_slot, now, use_24h, to_local))
-    }
-
     /// 지금 그려야 할 줄 전체 (최근 `shown`개). 첫 줄은 앞 줄이 없는 것으로 친다. chatListMarkup, main.js L1000.
     pub fn list_view(&self, my_slot: i64, now: &LocalDateTime, use_24h: bool, to_local: &dyn Fn(i64) -> LocalDateTime) -> Vec<MessageView<'_>> {
         let start = self.visible_start();
@@ -429,14 +369,14 @@ impl ChatState {
 
     fn view_of<'a>(index: usize, entry: &'a ChatEntry, prev: Option<&ChatEntry>, my_slot: i64, now: &LocalDateTime, use_24h: bool, to_local: &dyn Fn(i64) -> LocalDateTime) -> MessageView<'a> {
         let segments = split_links(&entry.text);
-        let mine = entry.slot.is_some() && entry.slot == Some(my_slot);
+        let mine = entry.slot == Some(my_slot);
         let kind = if chat_grouped(entry, prev, to_local) {
             MessageKind::Continuation { segments }
         } else {
             MessageKind::Full {
                 unread_divider: entry.unread,
-                emoji: entry.emoji.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| DEFAULT_EMOJI.to_string()),
-                nick: if entry.nick.is_empty() { GUEST_NAME.to_string() } else { entry.nick.clone() },
+                emoji: text_or(entry.emoji.as_deref(), DEFAULT_EMOJI).to_string(),
+                nick: text_or(Some(&entry.nick), GUEST_NAME).to_string(),
                 time_text: format_chat_time(&to_local(entry.time), now, use_24h),
                 segments,
             }
@@ -448,7 +388,7 @@ impl ChatState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room::{Member, RoomUpdate, XorShift64};
+    use crate::room::Member;
 
     /// 테스트용 UTC 변환. ms -> 지역 시각 조각.
     fn utc(ms: i64) -> LocalDateTime {
@@ -458,10 +398,10 @@ mod tests {
     const T0: i64 = 1_700_000_000_000; // 2023-11-14 22:13:20 UTC
 
     fn room() -> RoomState {
-        let mut room = RoomState::new();
         let member = |slot: i64, nick: &str| Member { slot, cid: Some(format!("c{slot}")), nick: Some(nick.into()), ..Member::default() };
-        let update = RoomUpdate { me: Some(0), host: Some(0), members: vec![member(0, "me"), member(1, "a"), member(2, "b")], ..RoomUpdate::default() };
-        room.on_joined(&update, false, 0, &mut XorShift64(1));
+        let mut room = RoomState::new();
+        (room.joined, room.my_slot, room.host) = (true, 0, 0);
+        room.members = vec![member(0, "me"), member(1, "a"), member(2, "b")];
         room
     }
 
@@ -659,9 +599,6 @@ mod tests {
             MessageKind::Full { nick, .. } => assert_eq!(nick, "게스트"),
             other => panic!("full expected, got {other:?}"),
         }
-        // 한 줄만 뽑아도 같은 모양
-        assert_eq!(chat.message_view_at(1, 0, &now, false, &utc).unwrap(), view[1]);
-        assert_eq!(chat.message_view_at(9, 0, &now, false, &utc), None);
     }
 
     #[test]
@@ -748,18 +685,12 @@ mod tests {
     }
 
     #[test]
-    fn backend_calls_and_json() {
-        assert_eq!(migrate_legacy_cache(None), None);
-        assert_eq!(migrate_legacy_cache(Some("")), None);
-        let cmd = migrate_legacy_cache(Some("{\"A\":{}}")).unwrap();
-        assert_eq!((cmd.name(), cmd.args()), ("import_chat_cache", serde_json::json!({"cache": "{\"A\":{}}"})));
+    fn notification_and_entry_json() {
         let note = ChatNotification { title: "t".into(), body: "b".into(), emoji: "e".into() };
         assert_eq!(serde_json::to_value(&note).unwrap(), serde_json::json!({"title":"t","body":"b","emoji":"e"}));
-        assert_eq!(serde_json::to_value(ChatAlertsArgs { tray: true, flash: false }).unwrap(), serde_json::json!({"tray":true,"flash":false}));
         // 항목 직렬화에는 unread가 없다
         let json = serde_json::to_value(entry(1, 5)).unwrap();
         assert!(json.get("unread").is_none());
-        assert_eq!(BACKEND_CHAT_TTL_MS, 64_800_000);
     }
 
     #[test]

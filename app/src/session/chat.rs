@@ -10,7 +10,7 @@ use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::field::{ChatField, FieldColors, FieldEvent};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
-use crate::ui::style::{lerp_rgba, measure, Unit};
+use crate::ui::style::{lerp_rgba, measure, painted, Layout, Unit};
 use cloudroom_logic::chat::{self, ChatState, MessageKind};
 use cloudroom_logic::chat_rules::{self, fit_chat_nick, is_draft_empty, CHAT_MAX_LEN};
 use cloudroom_logic::chat_scroll::{Follow, List, MarkerStep, Measured};
@@ -251,16 +251,13 @@ impl Selection {
     /// 복사할 글. 줄마다 줄바꿈으로 잇는다.
     fn text(&self, lines: &[Line]) -> String {
         let (a, b) = self.ordered();
-        let mut out = Vec::new();
-        for line in a.0..=b.0 {
-            if let Some(l) = lines.get(line)
-                && let Some(range) = self.range_in(line, l.text.len())
-                && let Some(part) = l.text.get(range)
-            {
-                out.push(part);
-            }
-        }
-        out.join("\n")
+        let parts: Vec<&str> = (a.0..=b.0)
+            .filter_map(|line| {
+                let text = &lines.get(line)?.text;
+                text.get(self.range_in(line, text.len())?)
+            })
+            .collect();
+        parts.join("\n")
     }
 }
 
@@ -358,26 +355,21 @@ impl ChatPanel {
 
         let look = Rc::new(Cell::new(SendLook { theme, multi: 0.0, dim: true }));
         let l = look.clone();
-        let presser = me.clone();
-        let send = cx.new(|_| {
-            Button::new(
-                ButtonSpec::centered(SEND, SEND, 1.08, 140, Unit::Fixed),
-                Rc::new(move |f: &Face, _, _| {
-                    let look = l.get();
-                    let t = look.theme;
-                    // 입력 칸 밖으로 나가면 강조색 바탕으로 바뀐다 (css L386).
-                    let (bg, fg) = (lerp_rgba(t.surface, t.hl, look.multi), lerp_rgba(t.hl_text, t.on_accent, look.multi));
-                    div().size_full().flex().items_center().justify_center().rounded_full().bg(bg).opacity(if look.dim { 0.55 } else { 1.0 }).child(icon(Icon::Send, 18.0 * f.u, 18.0 * f.u, fg)).into_any_element()
-                }),
-            )
-            .on_click(move |window, cx| {
-                // 눌러도 입력 칸의 포커스는 그대로 둔다 (main.js L2055).
-                let _ = presser.update(cx, |this, cx| {
-                    this.submit(cx);
-                    this.field.update(cx, |f, cx| f.focus(window, cx));
-                });
-            })
+        let send_face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| {
+            let look = l.get();
+            let t = look.theme;
+            // 입력 칸 밖으로 나가면 강조색 바탕으로 바뀐다 (css L386).
+            let (bg, fg) = (lerp_rgba(t.surface, t.hl, look.multi), lerp_rgba(t.hl_text, t.on_accent, look.multi));
+            div().size_full().centered().rounded_full().bg(bg).opacity(if look.dim { 0.55 } else { 1.0 }).child(icon(Icon::Send, 18.0 * f.u, 18.0 * f.u, fg)).into_any_element()
         });
+        let press = move |window: &mut Window, cx: &mut App| {
+            // 눌러도 입력 칸의 포커스는 그대로 둔다 (main.js L2055).
+            let _ = me.update(cx, |this, cx| {
+                this.submit(cx);
+                this.field.update(cx, |f, cx| f.focus(window, cx));
+            });
+        };
+        let send = Button::entity(ButtonSpec::centered(SEND, SEND, 1.08, 140, Unit::Fixed), send_face, press, cx);
 
         Self {
             theme,
@@ -474,11 +466,8 @@ impl ChatPanel {
     /// 말풍선을 띄우거나 거둔다. 튀어나올 때와 들어갈 때의 시간과 곡선이 다르다 (css L414-416).
     fn set_calm(&mut self, on: bool, now: Instant) {
         let (ms, easing, scale, alpha_ms) = if on { (420, Easing(0.3, 1.7, 0.5, 1.0), 1.0, 100) } else { (140, Easing(0.5, 0.0, 0.9, 0.6), 0.05, 120) };
-        let mut calm = Transition::new(self.calm.value(now), ms, easing);
-        calm.set(scale, now);
-        let mut alpha = Transition::new(self.calm_alpha.value(now), alpha_ms, Easing::EASE);
-        alpha.set(if on { 1.0 } else { 0.0 }, now);
-        (self.calm, self.calm_alpha) = (calm, alpha);
+        self.calm.retarget(scale, ms, easing, now);
+        self.calm_alpha.retarget(f32::from(on), alpha_ms, Easing::EASE, now);
     }
 
     /// 채팅 한 줄이 붙었다. 어디까지 내릴지 정한다 (receiveChat, main.js L1188-1197).
@@ -545,7 +534,7 @@ impl ChatPanel {
             let link = (f32::from(rect.origin.x - origin.x), f32::from(rect.origin.y - origin.y), f32::from(rect.size.width), f32::from(rect.size.height));
             self.tip_link = link;
         }
-        self.link_tip.set(if self.hover.is_some() { 1.0 } else { 0.0 }, now);
+        self.link_tip.set(f32::from(self.hover.is_some()), now);
         cx.notify();
     }
 
@@ -615,9 +604,7 @@ impl ChatPanel {
             self.scroll_to(top);
             self.follow.jumped(top);
         }
-        if let (Some(head), Some(selection)) = (self.spot_at(point), self.selection.as_mut())
-            && selection.head != head
-        {
+        if let (Some(head), Some(selection)) = (self.spot_at(point), self.selection.as_mut()) {
             selection.head = head;
         }
         cx.notify();
@@ -758,9 +745,7 @@ impl ChatPanel {
                 .bottom(px(15.0 + 39.0 * s))
                 .w(px(w * s))
                 .h(px(h * s))
-                .flex()
-                .items_center()
-                .justify_center()
+                .centered()
                 .rounded(px(28.0 * s))
                 .bg(t.hl)
                 .shadow(vec![box_shadow(t.pal.calm_bubble_shadow, s)])
@@ -831,7 +816,7 @@ impl Render for ChatPanel {
         let multi = wrapped_rows(window, &value, wide - (INPUT_PAD_SEND - INPUT_PAD)) > 1;
         if multi != self.multi {
             self.multi = multi;
-            self.anchor.set(if multi { 1.0 } else { 0.0 }, now);
+            self.anchor.set(f32::from(multi), now);
         }
         let rows = if multi { wrapped_rows(window, &value, wide) } else { 1 };
         let input_h = chat_rules::height_for_lines(rows) as f32;
@@ -854,7 +839,7 @@ impl Render for ChatPanel {
 
         // 누른 채 목록 밖으로 나가도 끌기가 이어지도록 창 전체에서 움직임과 뗌을 듣는다.
         let me = cx.entity();
-        let drag_listener = canvas(|_, _, _| (), move |_, _, window, _| {
+        let drag_listener = painted(move |_, window| {
             let moved = me.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) {

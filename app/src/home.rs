@@ -1,16 +1,15 @@
 //! 홈 화면(구름 띄우기 / 구름 찾기). style.css의 .greeting, .create-cloud, .find-title, .code-entry, .search-button 좌표를 그대로 옮겼다.
 use crate::font::AppFont;
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face};
-use crate::ui::style::Unit;
+use crate::ui::button::{emitter, Button, ButtonSpec, Face};
+use crate::ui::style::{painted, Layout, Unit};
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
-use crate::ui::icon::{self, icon, Icon};
-use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
+use crate::ui::icon::{droplet_button, droplet_corner, icon, Icon};
+use crate::ui::tip::{self, tip, Align, Side, TipState, TipStyle};
 use crate::{sky, theme::{Theme, ThemeId}};
 use cloudroom_logic::{fields, format, layout, session::NoticeAnchor};
 use gpui::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
-
 
 /// 설계 좌표(951x692)를 창 좌표로 바꾸는 배율과 위치. 창을 덮도록 가로세로 비율을 지킨 채 커진다.
 #[derive(Clone, Copy)]
@@ -26,11 +25,18 @@ impl Stage {
     pub fn s(&self, v: f32) -> Pixels { px(v * self.k) }
 }
 
-/// 지금의 로컬 시각에 맞는 인사말.
-fn greeting() -> &'static str {
+/// 무대 배경의 구름들을 그린다.
+pub fn paint_clouds(window: &mut Window, t: &Theme, st: Stage, clouds: &[layout::CloudPaint]) {
+    for c in clouds {
+        sky::paint_cloud(window, t, st.ox + c.x * st.k, st.oy + c.y * st.k, st.k, c);
+    }
+}
+
+/// 지금의 로컬 시각.
+pub fn clock_now() -> format::LocalDateTime {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    format::greeting(format::local_time(secs, cloudroom_core::local_utc_offset_seconds()).hour)
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    format::local_time(secs, cloudroom_core::local_utc_offset_seconds())
 }
 
 /// 홈에서 사용자가 고른 동작. 뿌리 화면이 받아 구름 접속 리듀서에 넣는다.
@@ -89,30 +95,23 @@ fn field_colors(t: &Theme) -> FieldColors {
 impl Home {
     pub fn new(theme: Theme, nickname: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Rc::new(Cell::new(Look { theme, returning: false }));
-        let me = cx.weak_entity();
-        let emit = move |ev: HomeEvent| {
-            let me = me.clone();
-            move |_: &mut Window, cx: &mut App| { let _ = me.update(cx, |_, cx| cx.emit(ev.clone())); }
-        };
         // 구름 띄우기: 작은 구름 그림과 글자가 함께 커진다. 클릭 상자는 구름을 감싸는 사각형이다.
         let cloud = layout::CLOUD_ART_CLOUDS[0];
         let cloud_at = (layout::CLOUD_ART_LEFT + layout::CLOUD_ART_CLOUD_X, layout::CLOUD_ART_TOP + cloud.y);
         let label_at = (CREATE_BOX.0 - cloud_at.0, CREATE_BOX.1 - cloud_at.1);
-        let create_spec = ButtonSpec { w: CREATE_HIT.0, h: CREATE_HIT.1, origin: (label_at.0 + 182.0, label_at.1 - 58.0), hover_scale: 1.03, ms: 160, easing: Easing::EASE, unit: Unit::Stage };
+        let create_spec = ButtonSpec::centered(CREATE_HIT.0, CREATE_HIT.1, 1.03, 160, Unit::Stage).with_origin(label_at.0 + 182.0, label_at.1 - 58.0);
         let l = look.clone();
-        let create = cx.new(|_| Button::new(create_spec, Rc::new(move |f: &Face, _, _| {
+        let create = Button::entity(create_spec, Rc::new(move |f: &Face, _, _| {
             let (t, u) = (l.get().theme, f.u);
             div().size_full().relative()
-                .child(canvas(|_, _, _| (), move |b, _, window, _| {
-                    sky::paint_cloud(window, &t, f32::from(b.origin.x), f32::from(b.origin.y), u, u * cloud.scale, cloud.shadow_alpha, cloud.sigma);
-                }).absolute().size_full())
-                .child(div().absolute().left(px(label_at.0 * u)).top(px(label_at.1 * u)).w(px(458.0 * u)).h(px(110.0 * u)).flex().items_center().justify_center()
+                .child(painted(move |b, window| sky::paint_cloud(window, &t, f32::from(b.origin.x), f32::from(b.origin.y), u, &cloud)).absolute().size_full())
+                .child(div().absolute().left(px(label_at.0 * u)).top(px(label_at.1 * u)).w(px(458.0 * u)).h(px(110.0 * u)).centered()
                     .app_font().text_size(px(44.0 * u)).text_color(t.hl_text).child("구름 띄우기"))
                 .into_any_element()
-        })).on_click(emit(HomeEvent::Create)));
+        }), emitter(cx, HomeEvent::Create), cx);
         // 찾기 버튼.
         let l = look.clone();
-        let search = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.05, 140, Unit::Stage), Rc::new(move |f: &Face, _, _| {
+        let search = Button::entity(ButtonSpec::centered(92.0, 80.0, 1.05, 140, Unit::Stage), Rc::new(move |f: &Face, _, _| {
             let (Look { theme: t, returning }, u) = (l.get(), f.u);
             // 돌아갈 구름이 있으면 강조색으로 칠한다. 먹구름에서는 아이콘도 밝게 한다 (css L73, L450).
             let (bg, color) = if f.hovered {
@@ -122,14 +121,12 @@ impl Home {
             } else {
                 (t.entry, t.home_idle_fg)
             };
-            div().size_full().flex().items_center().justify_center().rounded(px(18.0 * u)).bg(bg)
+            div().size_full().centered().rounded(px(18.0 * u)).bg(bg)
                 .child(icon(Icon::Search, 42.0 * u, 42.0 * u, color)).into_any_element()
-        })).on_click(emit(HomeEvent::Find)));
+        }), emitter(cx, HomeEvent::Find), cx);
         // 설정 물방울. 고정 크기다.
         let l = look.clone();
-        let settings = cx.new(|_| Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-            icon::droplet(f.u, l.get().theme.droplet, None).into_any_element()
-        })).on_click(emit(HomeEvent::OpenSettings)));
+        let settings = droplet_button(move |_| (l.get().theme.droplet, None), emitter(cx, HomeEvent::OpenSettings), cx);
         // 코드 입력: 대문자로 바꾸고 6자에서 자른다.
         let spec = FieldSpec::new("코드 입력").normalize(|s| fields::clamp_utf16(&fields::normalize_room_code(s), fields::ROOM_CODE_LEN).to_string());
         let code = cx.new(|cx| TextField::new(spec, window, cx));
@@ -209,10 +206,11 @@ impl Render for Home {
         let st = Stage::fit(window.viewport_size());
         let now = Instant::now();
         let f = self.entry_scale.value(now);
+        let mut running = self.entry_scale.running(now);
         for state in [&mut self.search_tip, &mut self.droplet_tip, &mut self.notice_tip] {
-            state.tick(now);
+            running |= state.advance(now);
         }
-        if self.entry_scale.running(now) || [&self.search_tip, &self.droplet_tip, &self.notice_tip].iter().any(|s| s.running(now)) {
+        if running {
             window.request_animation_frame();
         }
         // 버튼 위의 알림. 떠 있는 동안에는 그 버튼의 호버 안내를 감춘다 (css L313-316).
@@ -230,12 +228,8 @@ impl Render for Home {
         let ex = |x: f32| st.x(ecx + (ENTRY.x + x - ecx) * f);
         let ey = |y: f32| st.y(ecy + (ENTRY.y + y - ecy) * f);
         let text = |v: &str, size: f32, color: Rgba| div().app_font().text_size(st.s(size)).text_color(color).child(v.to_owned());
-        let sky_layer = canvas(|_, _, _| (), move |_, _, window, _| {
-            // 홈 배경 캔버스의 큰 구름. 작은 구름은 구름 띄우기 버튼이 그린다.
-            for c in layout::HOME_BACKGROUND_CANVAS_CLOUDS {
-                sky::paint_cloud(window, &t, st.ox + c.x * st.k, st.oy + c.y * st.k, st.k, st.k * c.scale, c.shadow_alpha, c.sigma);
-            }
-        }).absolute().size_full();
+        // 홈 배경 캔버스의 큰 구름. 작은 구름은 구름 띄우기 버튼이 그린다.
+        let sky_layer = painted(move |_, window| paint_clouds(window, &t, st, &layout::HOME_BACKGROUND_CANVAS_CLOUDS)).absolute().size_full();
         let cloud = layout::CLOUD_ART_CLOUDS[0];
         let entry = div().absolute().left(ex(0.0)).top(ey(0.0)).w(st.s(ENTRY.w * f)).h(st.s(ENTRY.h * f)).rounded(st.s(18.0 * f)).bg(t.entry);
         // 안내 문구는 26px, 입력한 글자는 34px이다.
@@ -248,7 +242,7 @@ impl Render for Home {
         // 참가 버튼: 커지지 않고 호버 때 배경과 아이콘 색만 바뀐다.
         let (hover_bg, hover_fg) = (t.enter_hover_bg, t.enter_hover_fg);
         let enter = div().id("enter").group("enter").absolute().left(ex(221.0)).top(ey(10.0)).w(st.s(52.0 * f)).h(st.s(60.0 * f))
-            .flex().items_center().justify_center().rounded(st.s(13.0 * f)).cursor_pointer()
+            .centered().rounded(st.s(13.0 * f)).cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_click(cx.listener(|this, _, _, cx| {
                 let text = this.code.read(cx).value(cx);
@@ -259,7 +253,7 @@ impl Render for Home {
         div().size_full().relative().overflow_hidden().bg(t.sky)
             .child(sky_layer)
             .child(div().absolute().left(st.x(440.0)).top(st.y(108.0)).w(st.s(420.0)).flex().flex_col().items_center().gap(st.s(13.0))
-                .child(text(greeting(), 44.0, t.greeting).line_height(st.s(44.0)))
+                .child(text(format::greeting(clock_now().hour), 44.0, t.greeting).line_height(st.s(44.0)))
                 .child(text(&format!("{} 님!", self.nickname), 44.0, t.greeting).line_height(st.s(44.0))))
             .child(div().absolute().left(st.x(layout::CLOUD_ART_LEFT + layout::CLOUD_ART_CLOUD_X)).top(st.y(layout::CLOUD_ART_TOP + cloud.y)).child(self.create.clone()))
             .child(div().absolute().left(st.x(470.0)).top(st.y(452.0)).h(st.s(60.0)).flex().items_center().child(text("구름 찾기", 40.0, t.hl_text)))
@@ -267,18 +261,12 @@ impl Render for Home {
             .child(code)
             .child(enter)
             .child(div().id("find").absolute().left(st.x(759.0)).top(st.y(522.0))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.search_tip.set_visible(*hovered, Instant::now());
-                    cx.notify();
-                }))
+                .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.search_tip))
                 .child(self.search.clone())
                 .children(search_tip)
                 .children(find_notice))
-            .child(div().id("droplet").absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height()))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.droplet_tip.set_visible(*hovered, Instant::now());
-                    cx.notify();
-                }))
+            .child(droplet_corner().id("droplet")
+                .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.droplet_tip))
                 .child(self.settings.clone())
                 .child(droplet_tip))
     }

@@ -171,7 +171,7 @@ Status marks: `[x]` done, `[~]` partly done, `[ ]` not started.
 
 **Where the code differs from before, on purpose.**
 - Events nobody handled are no longer emitted: `SetView`, `ShowOffline` / `ClearOffline` (Root reads `Screen::offline`), `ApplyTheme`, `ListenSystemTheme`, `SetStartWithSystem`, `SetMinimizeToTray`, `SetSleepOnMinimize`, and core events Host does not use (`HostEvent::Core`).
-- `Host::log_path` and `Host::min_window_size` were written and never read; both fields are removed. `SetMinWindowSize` is listed as nothing to do. If the window should follow that size, it needs a consumer first.
+- `Host::log_path` and `Host::min_window_size` were written and never read; both fields are removed. The effect itself is gone since 2026-12-22. If the window should follow that size, it needs a consumer first.
 - An effect that Host handles and also hands on (`View::Changed`) is now emitted before Host's own part instead of after. Events are delivered after the update either way.
 
 **Not done.**

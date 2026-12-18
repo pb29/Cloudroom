@@ -1298,7 +1298,6 @@ dependencies = [
 name = "cloudroom-core"
 version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
  "chrono",
  "cloudroom-logic",
  "cpal",
@@ -1307,7 +1306,6 @@ dependencies = [
  "hound",
  "keyring",
  "notify-rust",
- "png 0.18.1",
  "rdev",
  "reqwest",
  "rustls",

@@ -104,11 +104,8 @@ pub fn claim_single_instance() -> Option<Claim> {
         if let Ok(slot) = for_callback.lock() && let Some(tx) = slot.as_ref() {
             let _ = tx.unbounded_send(Cmd::Show);
         }
-    });
-    match native {
-        windows::Claim::Secondary => None,
-        native => Some(Claim { native, wake }),
-    }
+    })?;
+    Some(Claim { native, wake })
 }
 
 impl Claim {
@@ -168,7 +165,7 @@ pub fn prepare(app: &Application, claim: Claim) -> Pending {
     }));
     claim.listen(tx);
     // 숨긴 뒤 Dock 아이콘을 누르면 다시 보인다.
-    app.on_reopen(|cx| show(cx));
+    app.on_reopen(show);
     Pending { claim, rx }
 }
 
@@ -177,11 +174,16 @@ struct ShellHandle(Entity<Shell>);
 
 impl Global for ShellHandle {}
 
+/// 붙여 둔 셸에 일을 시킨다. 아직 붙이지 않았으면 아무것도 하지 않는다.
+fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>)) {
+    if let Some(shell) = cx.try_global::<ShellHandle>().map(|handle| handle.0.clone()) {
+        shell.update(cx, f);
+    }
+}
+
 /// 숨겨졌거나 최소화된 창을 다시 보인다.
 pub fn show(cx: &mut App) {
-    if let Some(shell) = cx.try_global::<ShellHandle>().map(|handle| handle.0.clone()) {
-        shell.update(cx, |shell, cx| shell.show(cx));
-    }
+    with_shell(cx, Shell::show);
 }
 
 /// 트레이 아이콘이 지금 있는지. 예제에서 확인할 때 쓴다.
@@ -252,7 +254,7 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
     // 통로로 온 명령은 올 때만 깨어나 처리한다.
     cx.spawn(async move |cx| {
         while let Some(cmd) = rx.next().await {
-            let _ = cx.update(|cx| match cmd {
+            cx.update(|cx| match cmd {
                 Cmd::Show => show(cx),
                 Cmd::Quit => cx.quit(),
             });
@@ -453,13 +455,17 @@ mod native {
     /// 비율 제한과 최대화 막기를 걸고, 원시 입력(WM_INPUT)을 core로 넘긴다.
     pub fn restrict(window: &Window, core: &AppHandle) {
         let Some(hwnd) = hwnd(window) else { return };
-        windows::install(hwnd, cloudroom_core::input::handle_raw_input);
-        unsafe { cloudroom_core::input::register_raw_input(hwnd, core.clone()) };
+        // hwnd는 window_handle에서 온 유효한 핸들이다.
+        unsafe {
+            windows::install(hwnd, cloudroom_core::input::handle_raw_input);
+            cloudroom_core::input::register_raw_input(hwnd, core.clone());
+        }
     }
 
     pub fn set_visible(window: &Window, visible: bool) {
         if let Some(hwnd) = hwnd(window) {
-            windows::set_visible(hwnd, visible);
+            // hwnd는 window_handle에서 온 유효한 핸들이다.
+            unsafe { windows::set_visible(hwnd, visible); }
         }
     }
 

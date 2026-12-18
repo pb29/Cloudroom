@@ -38,7 +38,7 @@ pub struct Theme {
     pub pal: Palette,
     pub sky: Rgba, pub surface: Rgba, pub on_accent: Rgba, pub droplet: Rgba, pub entry: Rgba,
     pub hl: Rgba, pub hl_text: Rgba, pub hl_text_soft: Rgba, pub hl_dark: Rgba,
-    pub cloud_top: Rgba, pub cloud_base: Rgba, pub cloud_bottom: Rgba,
+    pub cloud_top: Rgba, pub cloud_bottom: Rgba,
     /// 구름 그림자 색(rgb). 알파는 구름마다 따로 준다.
     pub cloud_shadow: Rgba,
     /// 인사말 글자색(다크는 hl-text-dark).
@@ -62,7 +62,7 @@ impl Theme {
         Self {
             id, pal: p, sky: rgba(p.sky), surface: rgba(p.surface), on_accent: rgba(p.on_accent), droplet: rgba(p.droplet), entry: rgba(p.entry),
             hl: rgba(p.hl), hl_text: rgba(p.hl_text), hl_text_soft: rgba(p.hl_text_soft), hl_dark: rgba(p.hl_dark),
-            cloud_top: rgba(p.cloud_top), cloud_base: rgba(p.cloud_base), cloud_bottom: rgba(p.cloud_bottom),
+            cloud_top: rgba(p.cloud_top), cloud_bottom: rgba(p.cloud_bottom),
             cloud_shadow: rgba(p.cloud_shadow_rgb), greeting: rgba(p.greeting_color), home_idle_fg: rgba(p.home_idle_fg),
             code_input: rgba(p.code_input_color), enter_hover_bg: rgba(p.enter_hover_bg), enter_hover_fg: rgba(p.enter_hover_fg),
         }

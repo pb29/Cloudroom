@@ -5,8 +5,8 @@
 use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use crate::ui::style::{hover_progress, lerp_rgba, measure_without_window, Unit};
+use crate::ui::button::{accent_face, Button, ButtonSpec, Face, FaceFn, ACCENT_HOVER};
+use crate::ui::style::{measure_without_window, Layout, Unit};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -75,11 +75,6 @@ pub fn auto_hide_delay(duration: Duration) -> Option<Duration> {
     (!duration.is_zero()).then_some(duration)
 }
 
-/// 타이머가 깨어났을 때 정말 숨겨야 하는지. 그 토스트의 타이머가 다시 걸렸으면 무시한다.
-pub fn should_auto_hide(armed: u64, current: u64) -> bool {
-    armed == current
-}
-
 /// 최대 너비 (css `calc(100vw - 32px)`).
 pub fn max_width(win_w: f32) -> f32 {
     (win_w - 32.0).max(0.0)
@@ -139,20 +134,20 @@ struct Item {
 fn make_button(cx: &mut App, theme: Theme, label: &str, f: ActionFn) -> Entity<Button> {
     // 토스트는 창 없이도 띄우므로 창 없이 잰다.
     let tw = measure_without_window(cx, label, FONT_SIZE, FontWeight::BOLD);
-    let bs = ButtonSpec::centered(tw + ACTION_PAD.1 * 2.0, LINE + ACTION_PAD.0 * 2.0, 1.03, 140, Unit::Fixed);
-    let fired = Rc::new(Cell::new(false));
-    cx.new(|_| {
-        Button::new(bs, face_fn(theme, label.to_owned())).on_click(move |w, a| {
-            // addEventListener(..., { once: true })
-            if !fired.replace(true) {
-                f(w, a);
-            }
-        })
-    })
+    let bs = ButtonSpec::centered(tw + ACTION_PAD.1 * 2.0, LINE + ACTION_PAD.0 * 2.0, ACCENT_HOVER, 140, Unit::Fixed);
+    let fired = Cell::new(false);
+    let click = move |w: &mut Window, a: &mut App| {
+        // addEventListener(..., { once: true })
+        if !fired.replace(true) {
+            f(w, a);
+        }
+    };
+    Button::entity(bs, face_fn(theme, label.to_owned()), click, cx)
 }
 
+/// 동작 버튼의 얼굴: 배경 hl, 호버 hl-dark (css L91, L473).
 fn face_fn(theme: Theme, label: String) -> FaceFn {
-    Rc::new(move |f: &Face, _, _| action_face(&theme, &label, f))
+    Rc::new(move |f: &Face, _, _| accent_face(&theme, f, ACTION_RADIUS, (FONT_SIZE, LINE, FontWeight::BOLD), label.clone()))
 }
 
 /// 토스트 엔티티. 여러 장을 아래로 쌓는다.
@@ -180,11 +175,6 @@ impl Toast {
         cx.notify();
     }
 
-    /// 보이는 토스트가 하나라도 있는지 (목표 기준).
-    pub fn is_visible(&self) -> bool {
-        self.items.iter().any(|i| i.visible)
-    }
-
     /// 토스트를 맨 아래에 더한다. 같은 글자가 보이면 새로 만들지 않고 그 타이머만 다시 건다.
     pub fn show(&mut self, spec: ToastSpec, cx: &mut Context<Self>) {
         let view: Vec<(&str, bool, bool)> = self.items.iter().map(|i| (i.spec.text.as_str(), i.spec.action.is_some(), i.visible)).collect();
@@ -196,11 +186,7 @@ impl Toast {
         }
         // 넘치면 가장 오래된 것부터 사라지게 한다.
         let visible = self.items.iter().filter(|i| i.visible).count();
-        let drop = overflow_to_hide(visible, MAX_VISIBLE);
-        let olds: Vec<u64> = self.items.iter().filter(|i| i.visible).take(drop).map(|i| i.id).collect();
-        for id in olds {
-            self.hide_one(id, cx);
-        }
+        self.hide_first(overflow_to_hide(visible, MAX_VISIBLE), |_| true, cx);
         self.next_id += 1;
         let id = self.next_id;
         let button = spec.action.as_ref().map(|(label, f)| make_button(cx, self.theme, label, f.clone()));
@@ -231,7 +217,7 @@ impl Toast {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |t, cx| {
                 // 이미 지워졌거나 타이머가 다시 걸렸으면 무시한다.
-                if t.items.iter().any(|i| i.id == id && should_auto_hide(armed, i.timer)) {
+                if t.items.iter().any(|i| i.id == id && i.timer == armed) {
                     t.hide_one(id, cx);
                 }
             });
@@ -250,27 +236,27 @@ impl Toast {
         }
     }
 
-    /// 가장 오래된 보이는 토스트를 숨긴다.
-    pub fn hide_oldest(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.items.iter().find(|i| i.visible).map(|i| i.id) {
+    /// 보이는 토스트 가운데 조건에 맞는 것을 오래된 것부터 count개까지 숨긴다.
+    fn hide_first(&mut self, count: usize, matches: impl Fn(&Item) -> bool, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.items.iter().filter(|i| i.visible && matches(i)).take(count).map(|i| i.id).collect();
+        for id in ids {
             self.hide_one(id, cx);
         }
+    }
+
+    /// 가장 오래된 보이는 토스트를 숨긴다.
+    pub fn hide_oldest(&mut self, cx: &mut Context<Self>) {
+        self.hide_first(1, |_| true, cx);
     }
 
     /// 이 글자의 토스트를 숨긴다. 저절로 사라지지 않는 대기 알림을 거둘 때 쓴다.
     pub fn hide_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let ids: Vec<u64> = self.items.iter().filter(|i| i.visible && i.spec.text == text).map(|i| i.id).collect();
-        for id in ids {
-            self.hide_one(id, cx);
-        }
+        self.hide_first(usize::MAX, |i| i.spec.text == text, cx);
     }
 
     /// 모든 토스트를 숨긴다.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<u64> = self.items.iter().filter(|i| i.visible).map(|i| i.id).collect();
-        for id in ids {
-            self.hide_one(id, cx);
-        }
+        self.hide_first(usize::MAX, |_| true, cx);
     }
 
     /// 전환을 건너뛰고 목표 상태로 바로 간다 (갤러리 캡처용).
@@ -282,26 +268,6 @@ impl Toast {
         }
         cx.notify();
     }
-}
-
-/// 동작 버튼의 얼굴: 배경 hl, 호버 hl-dark (css L91, L473).
-fn action_face(theme: &Theme, label: &str, f: &Face) -> AnyElement {
-    // 호버 배경은 .15s 전환인데 배율 전환(.14s)에 맞춰 섞는다.
-    let bg = lerp_rgba(theme.hl, theme.hl_dark, hover_progress(f.scale, 1.03));
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(ACTION_RADIUS * f.u))
-        .bg(bg)
-        .text_color(theme.on_accent)
-        .app_font()
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(FONT_SIZE * f.u))
-        .line_height(px(LINE * f.u))
-        .child(label.to_owned())
-        .into_any_element()
 }
 
 impl Render for Toast {
@@ -331,7 +297,7 @@ impl Render for Toast {
             window.request_animation_frame();
         }
         let t = &self.theme;
-        let mut root = div().absolute().top_0().left_0().size_full();
+        let mut root = div().cover();
         for (it, h) in self.items.iter().zip(&hs) {
             let v = it.vis.value(now);
             let top = it.y.value(now) + slide_offset(*h, v);
@@ -371,19 +337,13 @@ impl Render for Toast {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_hide_delay, find_duplicate, max_width, overflow_to_hide, should_auto_hide, slide_offset, stack_ys};
+    use super::{auto_hide_delay, find_duplicate, max_width, overflow_to_hide, slide_offset, stack_ys};
     use std::time::Duration;
 
     #[test]
     fn zero_duration_is_sticky() {
         assert_eq!(auto_hide_delay(Duration::ZERO), None);
         assert_eq!(auto_hide_delay(Duration::from_millis(5000)), Some(Duration::from_millis(5000)));
-    }
-
-    #[test]
-    fn stale_timer_is_ignored() {
-        assert!(should_auto_hide(3, 3));
-        assert!(!should_auto_hide(3, 4));
     }
 
     #[test]

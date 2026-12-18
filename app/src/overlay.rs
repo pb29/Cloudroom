@@ -3,13 +3,13 @@
 //! 모두 #stage 밖의 fixed라서 길이는 고정 px이다.
 use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
+use crate::ui::button::{accent_face, emitter, Button, ButtonSpec, Face, ACCENT_HOVER};
+use crate::ui::icon::{droplet_button, droplet_corner};
+use crate::ui::style::{measure, Layout, Unit};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use cloudroom_logic::format::{build_tip_text, local_time};
 use cloudroom_logic::startup::UpdatePopupView;
 use gpui::*;
-use crate::ui::icon;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -22,8 +22,6 @@ const POPUP_LINE: f32 = 17.0;
 /// 버튼 안쪽 여백과 모서리 (css L50 padding 6px 14px, radius 9px).
 const BUTTON_PAD: (f32, f32) = (6.0, 14.0);
 const BUTTON_RADIUS: f32 = 9.0;
-/// 버튼 호버 배율 (css L473).
-const BUTTON_HOVER: f32 = 1.03;
 
 /// 개발 빌드 표시의 자리, 글자 크기, 줄 높이, 안쪽 여백 (css L237).
 const BADGE_AT: (f32, f32) = (10.0, 8.0);
@@ -60,16 +58,6 @@ pub struct UpdatePopup {
 
 impl EventEmitter<UpdateEvent> for UpdatePopup {}
 
-fn button_face(theme: Theme, label: &'static str) -> FaceFn {
-    Rc::new(move |f: &Face, _, _| {
-        // 호버 배경은 배율 전환을 따라 섞는다.
-        let bg = lerp_rgba(theme.hl, theme.hl_dark, hover_progress(f.scale, BUTTON_HOVER));
-        div().size_full().flex().items_center().justify_center().rounded(px(BUTTON_RADIUS * f.u)).bg(bg).text_color(theme.on_accent)
-            .app_font().font_weight(FontWeight::BOLD).text_size(px(POPUP_FONT * f.u)).line_height(px(POPUP_LINE * f.u))
-            .child(label).into_any_element()
-    })
-}
-
 impl UpdatePopup {
     /// 빈 팝업.
     pub fn new(theme: Theme) -> Self {
@@ -98,13 +86,9 @@ impl UpdatePopup {
         if label != old || theme.id != self.theme.id {
             self.button = label.map(|label| {
                 let w = measure(window, label, POPUP_FONT, FontWeight::BOLD) + BUTTON_PAD.1 * 2.0;
-                let spec = ButtonSpec::centered(w, POPUP_LINE + BUTTON_PAD.0 * 2.0, BUTTON_HOVER, 140, Unit::Fixed);
-                let me = cx.weak_entity();
-                cx.new(|_| {
-                    Button::new(spec, button_face(theme, label)).on_click(move |_, cx| {
-                        let _ = me.update(cx, |_, cx| cx.emit(UpdateEvent::Start));
-                    })
-                })
+                let spec = ButtonSpec::centered(w, POPUP_LINE + BUTTON_PAD.0 * 2.0, ACCENT_HOVER, 140, Unit::Fixed);
+                let face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| accent_face(&theme, f, BUTTON_RADIUS, (POPUP_FONT, POPUP_LINE, FontWeight::BOLD), label));
+                Button::entity(spec, face, emitter(cx, UpdateEvent::Start), cx)
             });
         }
         self.theme = theme;
@@ -177,8 +161,7 @@ impl DevBadge {
 impl Render for DevBadge {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
-        self.tip.tick(now);
-        if self.tip.running(now) {
+        if self.tip.advance(now) {
             window.request_animation_frame();
         }
         let w = measure(window, &self.label, BADGE_FONT, FontWeight::NORMAL) + BADGE_PAD.1 * 2.0;
@@ -193,9 +176,7 @@ impl Render for DevBadge {
             .top(px(BADGE_AT.1 + crate::chrome::height()))
             .w(px(w))
             .h(px(h))
-            .flex()
-            .items_center()
-            .justify_center()
+            .centered()
             .rounded(px(8.0))
             .whitespace_nowrap()
             .app_font()
@@ -232,12 +213,8 @@ impl EventEmitter<DropletEvent> for OfflineDroplet {}
 impl OfflineDroplet {
     pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
         let look = Rc::new(Cell::new(theme));
-        let (l, me) = (look.clone(), cx.weak_entity());
-        let button = cx.new(|_| {
-            Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| icon::droplet(f.u, l.get().droplet, None).into_any_element())).on_click(move |_, cx| {
-                let _ = me.update(cx, |_, cx| cx.emit(DropletEvent::OpenSettings));
-            })
-        });
+        let l = look.clone();
+        let button = droplet_button(move |_| (l.get().droplet, None), emitter(cx, DropletEvent::OpenSettings), cx);
         Self { look, button }
     }
 
@@ -250,7 +227,7 @@ impl OfflineDroplet {
 
 impl Render for OfflineDroplet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.button.clone())
+        droplet_corner().child(self.button.clone())
     }
 }
 

@@ -5,13 +5,13 @@ use crate::font::AppFont;
 use crate::home::Stage;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use crate::ui::icon::{self, icon, Icon};
+use crate::ui::button::{emitter, Button, ButtonSpec, Face, FaceFn};
+use crate::ui::icon::{droplet_button, droplet_corner, icon, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::slider::{Slider, SliderEvent};
-use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
+use crate::ui::style::{hover_progress, lerp_rgba, measure, painted, Layout, Unit};
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
-use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
+use crate::ui::tip::{self, tip, Align, Side, TipState, TipStyle};
 use crate::emoji;
 use cloudroom_logic::layout;
 use cloudroom_logic::room::{self, MemberRow, MemberRows, OptionsView, RoomState, SwitchKind};
@@ -54,7 +54,7 @@ impl Model {
     pub fn build(room: &mut RoomState, theme: Theme, volume: u8, mute_others: bool, pins: (bool, bool), chat: Option<chat::Model>, now_ms: i64) -> Self {
         Self {
             theme,
-            rows: room.member_rows(now_ms, mute_others),
+            rows: room.member_rows(mute_others),
             options: room.options_view(pins.0, pins.1, now_ms),
             menus: room.members.iter().map(|m| (m.slot, room::member_menu(&room.volumes, m, room.my_slot))).collect(),
             volume,
@@ -64,12 +64,11 @@ impl Model {
     }
 
     fn same(&self, other: &Self) -> bool {
-        let chat = match (&self.chat, &other.chat) {
+        let same_chat = match (&self.chat, &other.chat) {
             (Some(a), Some(b)) => a.same(b),
-            (None, None) => true,
-            _ => false,
+            (a, b) => a.is_none() && b.is_none(),
         };
-        chat && self.theme.id == other.theme.id && self.rows == other.rows && self.options == other.options && self.menus == other.menus && (self.volume, self.mute_others) == (other.volume, other.mute_others)
+        same_chat && self.theme.id == other.theme.id && self.rows == other.rows && self.options == other.options && self.menus == other.menus && (self.volume, self.mute_others) == (other.volume, other.mute_others)
     }
 }
 
@@ -224,7 +223,7 @@ fn fab_face(look: Rc<Cell<Look>>, kind: Fab) -> FaceFn {
             Fab::Mute => icon(Icon::speaker(l.volume, l.mute_others), 24.0 * f.u, 24.0 * f.u, fg).into_any_element(),
             Fab::More => div().flex().items_center().gap(px(4.0 * f.u)).children((0..3).map(|_| div().size(px(6.0 * f.u)).rounded_full().bg(fg))).into_any_element(),
         };
-        div().size_full().flex().items_center().justify_center().rounded_full().bg(bg).shadow(vec![box_shadow(t.pal.fab_shadow, f.u)]).child(inner).into_any_element()
+        div().size_full().centered().rounded_full().bg(bg).shadow(vec![box_shadow(t.pal.fab_shadow, f.u)]).child(inner).into_any_element()
     })
 }
 
@@ -233,12 +232,6 @@ impl SessionScreen {
         let theme = model.theme;
         let look = Rc::new(Cell::new(Look { theme, volume: model.volume, mute_others: model.mute_others }));
         let me = cx.weak_entity();
-        let emit = |event: SessionEvent| {
-            let me = me.clone();
-            move |_: &mut Window, cx: &mut App| {
-                let _ = me.update(cx, |_, cx| cx.emit(event.clone()));
-            }
-        };
 
         // 참가자 목록은 이 화면이 그린다. 스크롤 영역은 자리와 가장자리 페이드만 맡는다.
         let content_owner = me.clone();
@@ -246,31 +239,19 @@ impl SessionScreen {
         let scroll = cx.new(|_| ScrollArea::new(ScrollSpec::plain(Unit::Fixed), theme, content).without_bar());
 
         let l = look.clone();
-        let droplet = cx.new(|_| {
-            Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| icon::droplet(f.u, l.get().theme.droplet, None).into_any_element()))
-                .on_click(emit(SessionEvent::OpenSettings))
-        });
+        let droplet = droplet_button(move |_| (l.get().theme.droplet, None), emitter(cx, SessionEvent::OpenSettings), cx);
         let spec = ButtonSpec::centered(FAB, FAB, FAB_HOVER, 140, Unit::Fixed);
-        let leave = cx.new(|_| Button::new(spec, fab_face(look.clone(), Fab::Leave)).on_click(emit(SessionEvent::Leave)));
-        let mute = cx.new(|_| Button::new(spec, fab_face(look.clone(), Fab::Mute)).on_click(emit(SessionEvent::ToggleMuteOthers)));
-        let toggler = me.clone();
-        let more = cx.new(|_| {
-            Button::new(spec, fab_face(look.clone(), Fab::More)).on_click(move |_, cx| {
-                let _ = toggler.update(cx, |this, cx| this.set_options_open(!this.options_open, cx));
-            })
-        });
+        let leave = Button::entity(spec, fab_face(look.clone(), Fab::Leave), emitter(cx, SessionEvent::Leave), cx);
+        let mute = Button::entity(spec, fab_face(look.clone(), Fab::Mute), emitter(cx, SessionEvent::ToggleMuteOthers), cx);
+        let toggle_options = move |_: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| this.set_options_open(!this.options_open, cx));
+        };
+        let more = Button::entity(spec, fab_face(look.clone(), Fab::More), toggle_options, cx);
 
         // 음소거 팝업의 스피커 음량. 값은 옆에 따로 적으므로 말풍선은 없다.
-        let volume = cx.new(|cx| {
-            let mut s = Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme).with_width(MUTE_W - 2.0 * MUTE_PAD - 42.0 - 8.0).without_tooltip();
-            s.set_value(f32::from(model.volume), cx);
-            s
-        });
+        let volume = cx.new(|_| Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme).with_width(MUTE_W - 2.0 * MUTE_PAD - 42.0 - 8.0).without_tooltip().with_value(f32::from(model.volume)));
         cx.subscribe(&volume, |_, _, event: &SliderEvent, cx| {
-            let (value, save) = match *event {
-                SliderEvent::Changed(v) => (v, false),
-                SliderEvent::Committed(v) => (v, true),
-            };
+            let (value, save) = event.parts();
             cx.emit(SessionEvent::Volume { value: value.round().clamp(0.0, 100.0) as u8, save });
         })
         .detach();
@@ -317,7 +298,7 @@ impl SessionScreen {
         .detach();
 
         let grid_rows = Transition::new(model.rows.grid_rows as f32, u64::from(room::MEMBER_MOVE_MS), Easing::EASE);
-        let muted_look = Transition::new(if model.mute_others { 1.0 } else { 0.0 }, 200, Easing::EASE);
+        let muted_look = Transition::new(f32::from(model.mute_others), 200, Easing::EASE);
         let mut this = Self {
             model,
             look,
@@ -432,18 +413,13 @@ impl SessionScreen {
             }
         }
         self.grid_rows.set(model.rows.grid_rows as f32, now);
-        self.muted_look.set(if model.mute_others { 1.0 } else { 0.0 }, now);
+        self.muted_look.set(f32::from(model.mute_others), now);
 
         let theme = model.theme;
         if theme.id != self.model.theme.id {
             self.scroll.update(cx, |s, cx| s.set_theme(theme, None, cx));
         }
-        self.volume.update(cx, |s, cx| {
-            s.set_theme(theme, cx);
-            if s.value() != f32::from(model.volume) {
-                s.set_value(f32::from(model.volume), cx);
-            }
-        });
+        self.volume.update(cx, |s, cx| s.sync(f32::from(model.volume), Some(theme), cx));
         // 메뉴가 열린 참가자가 나갔으면 메뉴도 닫는다.
         if let Some((slot, menu)) = self.menu.take()
             && let Some((_, view)) = model.menus.iter().find(|(s, _)| *s == slot)
@@ -518,7 +494,7 @@ impl SessionScreen {
         }
         if self.options_open != open {
             self.options_open = open;
-            self.options.set(if open { 1.0 } else { 0.0 }, Instant::now());
+            self.options.set(f32::from(open), Instant::now());
             cx.notify();
         }
     }
@@ -530,7 +506,7 @@ impl SessionScreen {
         }
         if self.mute_open != open {
             self.mute_open = open;
-            self.mute_popup.set(if open { 1.0 } else { 0.0 }, Instant::now());
+            self.mute_popup.set(f32::from(open), Instant::now());
             cx.notify();
         }
     }
@@ -670,37 +646,28 @@ impl SessionScreen {
         // 모두 음소거했으면 말하는 중 표시를 숨기고 이모지를 작고 흑백으로 그린다.
         let scale = 1.0 - 0.2 * muted;
         // 말하는 중 표시는 애니메이션 슬롯으로 그린다: 클로저를 한 번 등록해 두고,
-        //프레임이 제때 돌아올 때만 quad를 제자리에서 교체한다 — 요소 트리를 다시
-        //세우지 않고, 화면 전체가 아니라 디스크만큼만 다시 그린다 (0045 패치 메커니즘).
+        // 프레임이 제때 돌아올 때만 quad를 제자리에서 교체한다 — 요소 트리를 다시
+        // 세우지 않고, 화면 전체가 아니라 디스크만큼만 다시 그린다 (0045 패치 메커니즘).
         let ring_on = self.rings.get(&slot).map_or(Transition::new(0.0, RING_MS, Easing::EASE), |r| r.on);
         let disc_color = t.hl;
         let ring = div()
             .relative()
             .flex_none()
             .size(px(RING))
-            .flex()
-            .items_center()
-            .justify_center()
+            .centered()
             .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        window.paint_animation_slot(bounds, Duration::from_micros(33_333), move |bounds, now, quads| {
-                            let speaking = if mute_others { 0.0 } else { ring_on.value(now) };
-                            let disc = RING * scale * (0.82 + 0.18 * speaking);
-                            let offset = (RING - disc) / 2.0;
-                            let mut color = disc_color;
-                            color.a *= speaking;
-                            let mut quad = fill(
-                                Bounds { origin: point(bounds.origin.x + px(offset), bounds.origin.y + px(offset)), size: size(px(disc), px(disc)) },
-                                color,
-                            );
-                            quad.corner_radii = Corners::all(px(disc / 2.0));
-                            quads.push(quad);
-                            !mute_others && ring_on.running(now)
-                        });
-                    },
-                )
+                painted(move |bounds, window| {
+                    window.paint_animation_slot(bounds, Duration::from_micros(33_333), move |bounds, now, quads| {
+                        let speaking = if mute_others { 0.0 } else { ring_on.value(now) };
+                        let disc = RING * scale * (0.82 + 0.18 * speaking);
+                        let offset = (RING - disc) / 2.0;
+                        let mut color = disc_color;
+                        color.a *= speaking;
+                        let disc_bounds = Bounds { origin: point(bounds.origin.x + px(offset), bounds.origin.y + px(offset)), size: size(px(disc), px(disc)) };
+                        quads.push(fill(disc_bounds, color).corner_radii(px(disc / 2.0)));
+                        !mute_others && ring_on.running(now)
+                    });
+                })
                 .absolute()
                 .left_0()
                 .top_0()
@@ -793,27 +760,15 @@ impl SessionScreen {
                 .child(sw.switch.clone())
                 .child(tip(&sw.tip, &hl_tip.pre(), text, (m.w, m.h), 1.0, now));
             // 호스트 안내는 줄 전체를 기준으로 뜬다. 줄의 양끝 정렬에 끼지 않게 겹쳐 놓는다.
-            let host_tip = div().absolute().top_0().left_0().size_full().child(tip(&sw.host_tip, &hl_tip.inset(6.0).font(15.0), o.host_tip, (OPTIONS_W - 2.0 * OPTIONS_PAD.0, OPTION_ROW_H), 1.0, now));
+            let host_tip = div().cover().child(tip(&sw.host_tip, &hl_tip.inset(6.0).font(15.0), o.host_tip, (OPTIONS_W - 2.0 * OPTIONS_PAD.0, OPTION_ROW_H), 1.0, now));
             row().child(label).child(switch).child(host_tip)
         });
-        div()
-            .absolute()
-            .right(px(POPUP_RIGHT))
-            .bottom(px(POPUP_BOTTOM - POPUP_SLIDE * (1.0 - v)))
-            .w(px(OPTIONS_W))
+        self.popup(OPTIONS_W, v)
             .px(px(OPTIONS_PAD.0))
             .py(px(OPTIONS_PAD.1))
             .flex()
             .flex_col()
-            .rounded(px(14.0))
-            .bg(t.surface)
-            .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
-            .app_font()
-            .font_weight(FontWeight::BOLD)
             .text_size(px(20.0))
-            .text_color(t.hl_text)
-            .opacity(v)
-            .occlude()
             .child(row().child("구름 코드").child(code))
             .child(div().h(px(2.0)).my(px(5.0)).rounded(px(1.0)).bg(rgba(t.pal.hl_pale_2)))
             .children(switch_rows)
@@ -821,23 +776,31 @@ impl SessionScreen {
 
     /// 음소거 팝업: 스피커 음량 (css L128-131).
     fn mute_popup(&self, v: f32) -> Div {
+        self.popup(MUTE_W, v)
+            .p(px(MUTE_PAD))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_none().w(px(42.0)).text_size(px(16.0)).line_height(px(22.0)).child(format!("{}%", self.model.volume)))
+            .child(self.volume.clone())
+    }
+
+    /// 두 팝업의 바탕: 오른쪽 아래 자리, 표면색 카드, 굵은 글씨. v는 열린 정도다.
+    fn popup(&self, w: f32, v: f32) -> Div {
         let t = self.model.theme;
         div()
             .absolute()
             .right(px(POPUP_RIGHT))
             .bottom(px(POPUP_BOTTOM - POPUP_SLIDE * (1.0 - v)))
-            .w(px(MUTE_W))
-            .p(px(MUTE_PAD))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
+            .w(px(w))
             .rounded(px(14.0))
             .bg(t.surface)
             .shadow(vec![box_shadow(t.pal.card_shadow, 1.0)])
+            .app_font()
+            .font_weight(FontWeight::BOLD)
+            .text_color(t.hl_text)
             .opacity(v)
             .occlude()
-            .child(div().flex_none().w(px(42.0)).app_font().font_weight(FontWeight::BOLD).text_size(px(16.0)).line_height(px(22.0)).text_color(t.hl_text).child(format!("{}%", self.model.volume)))
-            .child(self.volume.clone())
     }
 }
 
@@ -886,7 +849,7 @@ impl Render for SessionScreen {
         let fades = (cloud::color_at(&t, design_y(m.y)), cloud::color_at(&t, design_y(m.y + m.h)));
         self.scroll.update(cx, |s, _| s.set_fades(fades.0, fades.1));
 
-        let cloud_layer = canvas(|_, _, _| (), move |_, _, window, _| cloud::paint(window, st, &t)).absolute().top_0().left_0().size_full();
+        let cloud_layer = painted(move |_, window| cloud::paint(window, st, &t)).cover();
         let mut root = div()
             .id("session")
             .size_full()
@@ -908,7 +871,7 @@ impl Render for SessionScreen {
             .children(chat_rect.filter(|_| self.model.chat.is_some()).map(|c| {
                 div().absolute().left(px(c.x)).top(px(c.y)).w(px(c.w)).h(px(c.h)).child(AnyView::from(self.chat.clone()).cached(StyleRefinement::default().size_full()))
             }))
-            .child(div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.droplet.clone()));
+            .child(droplet_corner().child(self.droplet.clone()));
         if !self.controls {
             return root;
         }
@@ -926,10 +889,7 @@ impl Render for SessionScreen {
                 .id(("fab", i))
                 .absolute()
                 .bottom(px(FAB_EDGE))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.fab_tips[i].set_visible(*hovered, Instant::now());
-                    cx.notify();
-                }))
+                .on_hover(tip::on_hover(cx, move |this: &mut Self| &mut this.fab_tips[i]))
                 .child(button.clone())
                 .children(text.map(|text| tip(&self.fab_tips[i], &style, text, (FAB, FAB), 1.0, now)));
             wrap = match i {

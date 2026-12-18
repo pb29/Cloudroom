@@ -15,7 +15,7 @@ pub fn run(dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Re
     if !name.eq_ignore_ascii_case("Cloudroom") && settings.delete_settings {
         return Err("설치 폴더가 올바르지 않아 설정 파일은 지우지 않았습니다.".into());
     }
-    sys::log(dir, &format!("uninstall start: dir={} delete_settings={}", dir.display(), settings.delete_settings));
+    sys::log(&format!("uninstall start: dir={} delete_settings={}", dir.display(), settings.delete_settings));
     progress(5.0);
     sys::stop_app(&dir.join(APP_EXE), Duration::ZERO);
     progress(20.0);

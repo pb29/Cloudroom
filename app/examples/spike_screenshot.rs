@@ -35,8 +35,13 @@ fn main() {
             let result = cx.update(|cx| cx.update_window(handle, |_, window, _| window.render_to_image())).and_then(|r| r);
             match result {
                 Ok(img) => {
-                    img.save(&out).expect("save");
-                    println!("saved {} {}x{}", out.display(), img.width(), img.height());
+                    let size = img.size();
+                    let mut rgba = Vec::with_capacity(img.as_bytes().len());
+                    for p in img.pixels() { rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]); } // BGRA -> RGBA
+                    let raw = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba).expect("pixel buffer");
+                    let mut file = std::fs::File::create(&out).expect("save");
+                    image::DynamicImage::ImageRgba8(raw).write_to(&mut file, image::ImageFormat::Png).expect("save");
+                    println!("saved {} {}x{}", out.display(), size.width.0, size.height.0);
                 }
                 Err(e) => eprintln!("capture failed: {e:#}"),
             }

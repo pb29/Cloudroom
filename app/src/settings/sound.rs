@@ -3,7 +3,7 @@ use super::rows::{sync_dropdown, Toggle, Ui, ROW_W, WIDE_W};
 use super::{Choices, Model, TabEvent};
 use crate::theme::{rgba, Theme};
 use crate::ui::style::Unit;
-use crate::ui::drag::follow_pointer;
+use crate::ui::drag::drag_layer;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::slider::{Slider, SliderEvent};
@@ -83,34 +83,23 @@ impl Render for BalanceSlider {
         let k = Unit::Stage.k(window);
         let u = |v: f32| px(v * k);
         let t = self.theme;
-        let (bounds, dragging, me) = (self.bounds.clone(), self.dragging, cx.entity());
-        // 끄는 동안에는 포인터가 상자를 벗어나도 창 단위로 따라간다.
-        let hooks = canvas(
-            move |b, _, _| bounds.set(b),
-            move |_, _, window, _| {
-                if !dragging {
-                    return;
+        let hooks = drag_layer(
+            cx.entity(),
+            self.bounds.clone(),
+            self.dragging,
+            |this: &mut Self, pos, window, cx| {
+                if this.dragging {
+                    this.drag_to(pos, window, cx);
                 }
-                follow_pointer(
-                    window,
-                    &me,
-                    |this, pos, window, cx| {
-                        if this.dragging {
-                            this.drag_to(pos, window, cx);
-                        }
-                    },
-                    |this, cx| {
-                        if this.dragging {
-                            this.dragging = false;
-                            cx.emit(SliderEvent::Committed(this.value));
-                            cx.notify();
-                        }
-                    },
-                );
             },
-        )
-        .absolute()
-        .size_full();
+            |this, cx| {
+                if this.dragging {
+                    this.dragging = false;
+                    cx.emit(SliderEvent::Committed(this.value));
+                    cx.notify();
+                }
+            },
+        );
         div()
             .id("balance")
             .relative()
@@ -180,19 +169,9 @@ impl SoundTab {
     pub fn new(model: Model, clip: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<Self>) -> Self {
         let theme = model.theme;
         let mut volume = |label, items: Choices, volume: fn(&Settings) -> u8, set_volume: fn(&mut Settings, u8), choice: fn(&Model) -> String, choose: fn(&mut Settings, &Model, &str)| {
-            let slider = cx.new(|cx| {
-                let mut s = Slider::new(0.0, 100.0, 1.0, Unit::Stage, theme);
-                s.set_value(f32::from(volume(&model.settings)), cx);
-                s
-            });
+            let slider = cx.new(|_| Slider::new(0.0, 100.0, 1.0, Unit::Stage, theme).with_value(f32::from(volume(&model.settings))));
             // 끄는 동안에는 소리만 따라가고, 놓을 때 저장한다.
-            cx.subscribe(&slider, move |_, _, ev: &SliderEvent, cx| {
-                cx.emit(match *ev {
-                    SliderEvent::Changed(v) => TabEvent::drag(move |s| set_volume(s, v as u8)),
-                    SliderEvent::Committed(v) => TabEvent::edit(move |s| set_volume(s, v as u8)),
-                });
-            })
-            .detach();
+            cx.subscribe(&slider, move |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, move |s, v| set_volume(s, v as u8)))).detach();
             let selected = choice(&model);
             let dropdown = cx.new(|cx| Dropdown::new(Unit::Stage, theme, items, cx).with_selected(selected).with_clip(clip.clone()));
             cx.subscribe(&dropdown, move |this: &mut Self, _, ev: &DropdownEvent, cx| match ev {
@@ -224,13 +203,7 @@ impl SoundTab {
             Toggle::new(&model, |s| s.channel_balance_enabled, |s, v| s.channel_balance_enabled = v, cx),
         ];
         let balance = cx.new(|_| BalanceSlider::new(theme, f32::from(model.settings.channel_balance)));
-        cx.subscribe(&balance, |_, _, ev: &SliderEvent, cx| {
-            cx.emit(match *ev {
-                SliderEvent::Changed(v) => TabEvent::drag(move |s| s.channel_balance = v as u8),
-                SliderEvent::Committed(v) => TabEvent::edit(move |s| s.channel_balance = v as u8),
-            });
-        })
-        .detach();
+        cx.subscribe(&balance, |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, |s, v| s.channel_balance = v as u8))).detach();
         Self { model, volumes, toggles, balance }
     }
 
@@ -246,15 +219,7 @@ impl SoundTab {
         self.model = model;
         let m = &self.model;
         for (i, v) in self.volumes.iter().enumerate() {
-            let value = f32::from((v.volume)(&m.settings));
-            v.slider.update(cx, |s, cx| {
-                if s.value() != value {
-                    s.set_value(value, cx);
-                }
-                if let Some(theme) = theme {
-                    s.set_theme(theme, cx);
-                }
-            });
+            v.slider.update(cx, |s, cx| s.sync(f32::from((v.volume)(&m.settings)), theme, cx));
             if i == 0 && devices_changed {
                 v.dropdown.update(cx, |d, cx| d.set_items(m.device_choices(), cx));
             }

@@ -1,5 +1,5 @@
 // 설치 프로그램 파일의 구조: [설치 프로그램 본체][압축한 앱][메타 JSON][메타 길이 u32][매직 8바이트]
-// 설치 프로그램은 자기 파일의 끝에서 압축한 앱을 찾는다. 제거 프로그램은 앱이 빠진 본체만 복사해 만든다.
+// 설치 프로그램은 자기 파일의 끝에서 압축한 앱을 찾는다.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,13 +10,13 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"CRSETUP1";
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize)]
 pub struct Meta {
     pub version: String,
     pub raw_len: u64,
     pub sha256: String,
     pub payload_len: u64,
-    /// 압축한 파일이 무엇인지. 비어 있으면 앱 실행 파일 자체(옛 방식), "velopack"이면 Velopack의 Setup.exe이다.
+    /// 압축한 파일이 무엇인지. 지금은 "velopack"(Velopack의 Setup.exe)만 있다.
     #[serde(default)]
     pub kind: String,
 }
@@ -47,14 +47,6 @@ pub fn locate(exe: &Path) -> Option<Payload> {
     let meta: Meta = serde_json::from_slice(&json).ok()?;
     let offset = json_start.checked_sub(meta.payload_len)?;
     Some(Payload { meta, offset })
-}
-
-/// 설치 프로그램 본체(앱이 빠진 부분). 설치 폴더에 제거 프로그램으로 복사한다.
-pub fn stub_bytes(exe: &Path, payload: &Payload) -> Result<Vec<u8>, String> {
-    let mut file = File::open(exe).map_err(|e| e.to_string())?;
-    let mut bytes = vec![0u8; payload.offset as usize];
-    file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
 }
 
 /// 압축한 앱을 풀어 `dest`에 쓴다. 진행률(0.0~1.0)을 알리고, 끝나면 sha256을 확인한다.

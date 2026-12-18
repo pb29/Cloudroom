@@ -77,9 +77,9 @@ pub trait Backend {
     fn set_window_shown(&self, shown: bool);
     /// 창이 한동안 숨겨져 있어 쓰지 않는 메모리를 시스템에 돌려준다.
     fn trim_memory(&self);
-    /// macOS 입력 모니터링 권한을 요청한다. 답은 권한이 있는지.
     /// macOS 입력 모니터링 권한이 지금 있는지. 다른 운영체제에서는 늘 참이다.
     fn input_access(&self) -> bool;
+    /// macOS 입력 모니터링 권한을 요청한다. 답은 권한이 있는지.
     fn request_input_access(&self, open_settings: bool) -> Reply<bool>;
     /// 채팅 알림에 붙일 이모지 그림을 만들어 둔다. 오래 걸리므로 화면 스레드 밖에서 한다.
     fn ensure_chat_icons(&self);
@@ -175,11 +175,7 @@ impl Backend for CoreBackend {
     }
 
     fn connect(&self, params: Box<session::ConnectParams>) -> Reply<Vec<String>> {
-        let p = *params;
-        spawn(core::connect_session(
-            self.core.clone(), self.session(), p.server_url, p.nickname, p.token, p.key_sound, p.mouse_sound, p.pen_sound, p.create, p.code,
-            Some(p.random), Some(p.emoji), p.resume_key, p.ticket, p.gid, Some(p.public), Some(p.chat), p.connection_id,
-        ))
+        spawn(core::connect_session(self.core.clone(), self.session(), *params))
     }
 
     fn disconnect(&self, leave: bool) -> Reply<()> {
@@ -207,7 +203,7 @@ impl Backend for CoreBackend {
     }
 
     fn play_sound(&self, url: String, gain: f32) {
-        async_runtime::spawn(core::play_sound(self.core.clone(), self.engine(), url, gain, None, None, None, None, None, None));
+        async_runtime::spawn(core::play_sound(self.core.clone(), self.engine(), url, gain, None));
     }
 
     fn set_sound_catalog(&self, catalog: &sounds::SoundCatalog) {
@@ -269,26 +265,19 @@ impl Backend for CoreBackend {
     }
 
     fn ensure_chat_icons(&self) {
-        async_runtime::spawn_blocking(|| {
-            crate::chat_icons::ensure();
-        });
+        async_runtime::spawn_blocking(crate::chat_icons::ensure);
     }
 
     fn check_update(&self, server_url: String) -> Reply<Option<startup::UpdateInfo>> {
         spawn(async move {
-            match core::check_update(server_url).await? {
-                // core와 logic의 업데이트 정보는 모양이 같아 JSON으로 옮긴다.
-                Some(info) => serde_json::to_value(info).and_then(serde_json::from_value).map(Some).map_err(|e| e.to_string()),
-                None => Ok(None),
-            }
+            // core와 logic의 업데이트 정보는 모양이 같아 JSON으로 옮긴다.
+            let info = core::check_update(server_url).await?;
+            info.map(|info| serde_json::to_value(info).and_then(serde_json::from_value)).transpose().map_err(|e| e.to_string())
         })
     }
 
     fn update_state(&self) -> Result<Option<startup::UpdateStateData>, String> {
-        match core::update_state() {
-            Some(state) => serde_json::from_value(state).map(Some).map_err(|e| e.to_string()),
-            None => Ok(None),
-        }
+        core::update_state().map(serde_json::from_value).transpose().map_err(|e| e.to_string())
     }
 
     fn apply_update(&self, info: startup::UpdateInfo) -> Reply<()> {

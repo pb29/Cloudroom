@@ -1,23 +1,12 @@
 //! 버튼 갤러리: 호버 스케일 버튼 세 가지.
 use cloudroom_app::font::AppFont;
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use cloudroom_app::ui::style::Unit;
+use cloudroom_app::ui::icon::{icon, Icon};
+use cloudroom_app::ui::style::{Layout, Unit};
 use gpui::*;
 use std::rc::Rc;
-use std::time::Duration;
 
-/// 44 기준 viewBox 안에서 선을 그린다.
-fn stroke(window: &mut Window, origin: Point<Pixels>, size: f32, width: f32, color: Rgba, pts: &[(f32, f32)]) {
-    let u = size / 44.0;
-    let mut b = PathBuilder::stroke(px(width * u));
-    for (i, (x, y)) in pts.iter().enumerate() {
-        let p = point(origin.x + px(x * u), origin.y + px(y * u));
-        if i == 0 { b.move_to(p) } else { b.line_to(p) }
-    }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
-    }
-}
+mod common;
 
 /// 글자만 있는 얼굴.
 fn text_face(label: &'static str, size: f32, bold: bool, bg: Option<u32>, fg: u32, radius: f32) -> FaceFn {
@@ -33,20 +22,7 @@ fn text_face(label: &'static str, size: f32, bold: bool, bg: Option<u32>, fg: u3
 /// 돋보기 아이콘 얼굴.
 fn icon_face() -> FaceFn {
     Rc::new(|f: &Face, _, _| {
-        let u = f.u;
-        div().size_full().rounded(px(18.0 * u)).bg(rgb(0xbbe1fd)).child(
-            canvas(|_, _, _| (), move |b, _, window, _| {
-                // 아이콘은 42 상자를 버튼 가운데에 둔다.
-                let size = 42.0 * u;
-                let o = point(b.origin.x + (b.size.width - px(size)) / 2.0, b.origin.y + (b.size.height - px(size)) / 2.0);
-                let pts: Vec<(f32, f32)> = (0..=48).map(|i| {
-                    let a = i as f32 / 48.0 * std::f32::consts::TAU;
-                    (19.0 + 11.0 * a.cos(), 19.0 + 11.0 * a.sin())
-                }).collect();
-                stroke(window, o, size, 3.2, rgb(0xffffff), &pts);
-                stroke(window, o, size, 3.2, rgb(0xffffff), &[(27.5, 27.5), (37.0, 37.0)]);
-            }).size_full(),
-        ).into_any_element()
+        div().size_full().centered().rounded(px(18.0 * f.u)).bg(rgb(0xbbe1fd)).child(icon(Icon::Search, 42.0 * f.u, 42.0 * f.u, rgb(0xffffff))).into_any_element()
     })
 }
 
@@ -72,11 +48,7 @@ fn main() {
         cloudroom_app::font::init(cx);
         // 창이 닫히면 프로세스도 끝낸다.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.0), px(360.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_button".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::sized_options(Some("gallery_button"), (520.0, 360.0), cx);
         cloudroom_app::open_window(options, cx, |_, cx| {
             let make = |spec: ButtonSpec, face: FaceFn, name: &'static str, cx: &mut App| {
                 cx.new(|_| Button::new(spec, face).on_click(move |_, _| println!("click: {name}")))
@@ -93,7 +65,7 @@ fn main() {
         }).expect("window");
         if std::env::var("GALLERY_AUTO").is_ok() {
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
+                common::wait(cx, 3000).await;
                 cx.update(|cx| cx.quit());
             }).detach();
         }

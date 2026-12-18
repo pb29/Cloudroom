@@ -4,15 +4,21 @@
 // 질문 창을 띄우며, 조용히(-s) 설치하면 폴더 루트의 모르는 파일(settings.json, cache, logs)을 지운다.
 // 그래서 여기서 사용자 데이터를 옆 폴더로 치우고, Setup.exe를 조용히 돌린 뒤, 데이터를 제자리로 돌려놓는다.
 use crate::{
-    install::{rename_retry, Settings},
     payload::{self, Payload},
-    sys::{self, APP_EXE},
+    sys::{self, rename_retry, APP_EXE},
 };
 use std::{
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
+
+pub struct Settings {
+    /// 업데이트 모드: 앱이 끝나기를 기다려 준다. 일반 설치는 바로 닫는다.
+    pub update: bool,
+    /// 옛 앱의 WebView2 데이터도 지운다. (시험용으로 끌 수 있다)
+    pub system: bool,
+}
 
 /// 옛 Tauri 앱의 WebView2 데이터 폴더 (%LocalAppData% 아래).
 const WEBVIEW_DATA_DIR: &str = "com.cloudroom.desktop";
@@ -107,7 +113,10 @@ fn data_dir(dir: &Path) -> PathBuf {
 }
 
 pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
-    sys::log(dir, &format!("velopack install start: version={} dir={} update={}", payload.meta.version, dir.display(), settings.update));
+    if payload.meta.kind != "velopack" {
+        return Err("설치 파일이 올바르지 않습니다.".into());
+    }
+    sys::log(&format!("velopack install start: version={} dir={} update={}", payload.meta.version, dir.display(), settings.update));
     progress(1.0);
     // 이 프로세스가 설치 폴더를 작업 폴더로 쓰고 있으면(앱이 그 폴더에서 실행한 경우) Setup이 폴더를 옮기지 못한다.
     let _ = std::env::set_current_dir(std::env::temp_dir());
@@ -155,7 +164,7 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         let _ = fs::remove_dir_all(&rollback);
     }
     let stashed = stash_all(dir, &rollback).unwrap_or_else(|error| {
-        sys::log(dir, &format!("could not empty the install folder: {error}"));
+        sys::log(&format!("could not empty the install folder: {error}"));
         Vec::new()
     });
     progress(65.0);
@@ -172,11 +181,11 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         if installed {
             break;
         }
-        sys::log(dir, &format!("velopack setup attempt {attempt} failed: {result:?}"));
+        sys::log(&format!("velopack setup attempt {attempt} failed: {result:?}"));
         if let Ok(text) = fs::read_to_string(&setup_log) {
             let lines: Vec<&str> = text.lines().collect();
             for line in &lines[lines.len().saturating_sub(40)..] {
-                sys::log(dir, &format!("  setup: {line}"));
+                sys::log(&format!("  setup: {line}"));
             }
         }
         if attempt < 3 {
@@ -203,14 +212,14 @@ pub fn run(exe: &Path, payload: &Payload, dir: &Path, settings: &Settings, progr
         let webview = sys::local_app_data().join(WEBVIEW_DATA_DIR);
         if webview.exists() {
             if let Err(error) = sys::remove_dir_retry(&webview) {
-                sys::log(dir, &format!("could not remove {}: {error}", webview.display()));
+                sys::log(&format!("could not remove {}: {error}", webview.display()));
             }
         }
     }
     let _ = fs::remove_file(&setup_log);
     let _ = fs::remove_dir_all(&rollback);
     progress(100.0);
-    sys::log(dir, "velopack install done");
+    sys::log("velopack install done");
     Ok(app)
 }
 

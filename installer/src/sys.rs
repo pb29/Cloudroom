@@ -50,7 +50,7 @@ fn timestamp() -> u64 {
 }
 
 /// 진행 기록을 메모리에 남긴다.
-pub fn log(_dir: &Path, message: &str) {
+pub fn log(message: &str) {
     if let Ok(mut buffer) = BUFFER.lock() {
         buffer.push(format!("[{}] {message}", timestamp()));
     }
@@ -58,7 +58,7 @@ pub fn log(_dir: &Path, message: &str) {
 
 /// 문제가 생겼을 때: 지금까지 쌓인 기록과 함께 파일에 쓴다.
 pub fn fail(dir: &Path, message: &str) {
-    log(dir, message);
+    log(message);
     let lines = BUFFER.lock().map(|mut buffer| std::mem::take(&mut *buffer)).unwrap_or_default();
     let logs = dir.join("logs");
     let _ = fs::create_dir_all(&logs);
@@ -129,84 +129,43 @@ pub fn stop_app(app: &Path, wait: Duration) {
     while !app_pids(app).is_empty() && started.elapsed() < wait {
         thread::sleep(Duration::from_millis(250));
     }
-    let remaining = app_pids(app);
-    if !remaining.is_empty() {
-        kill_pids(&remaining);
-    }
+    kill_pids(&app_pids(app));
 }
 
-/// 잠깐 다른 프로세스가 잡고 있는 파일은 몇 번 다시 시도해서 지운다.
-pub fn remove_file_retry(path: &Path) -> std::io::Result<()> {
+/// 잠깐 다른 프로세스가 잡고 있는 파일이나 폴더를 `delay` 간격으로 `tries`번까지 다시 시도한다.
+fn retry(tries: u32, delay: u64, action: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut last = Ok(());
-    for _ in 0..15 {
-        match fs::remove_file(path) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => last = Err(error),
+    for _ in 0..tries {
+        last = action();
+        if last.is_ok() {
+            break;
         }
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(delay));
     }
     last
+}
+
+/// 이미 없는 것은 지운 것으로 본다.
+fn missing_is_ok(result: std::io::Result<()>) -> std::io::Result<()> {
+    result.or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+}
+
+pub fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    retry(12, 250, || fs::rename(from, to))
+}
+
+pub fn remove_file_retry(path: &Path) -> std::io::Result<()> {
+    retry(15, 300, || missing_is_ok(fs::remove_file(path)))
 }
 
 pub fn remove_dir_retry(path: &Path) -> std::io::Result<()> {
-    let mut last = Ok(());
-    for _ in 0..15 {
-        match fs::remove_dir_all(path) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => last = Err(error),
-        }
-        thread::sleep(Duration::from_millis(400));
-    }
-    last
-}
-
-pub fn register_uninstall(dir: &Path, version: &str, size_kb: u32) -> Result<(), String> {
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(UNINSTALL_KEY).map_err(|e| e.to_string())?;
-    let quote = |path: PathBuf| format!("\"{}\"", path.display());
-    let set = |name: &str, value: String| key.set_value(name, &value).map_err(|e| e.to_string());
-    set("DisplayName", "Cloudroom".into())?;
-    set("DisplayVersion", version.into())?;
-    set("Publisher", "cloudroom".into())?;
-    set("InstallLocation", quote(dir.to_path_buf()))?;
-    set("DisplayIcon", quote(dir.join(APP_EXE)))?;
-    set("UninstallString", quote(dir.join(UNINSTALLER)))?;
-    key.set_value("NoModify", &1u32).map_err(|e| e.to_string())?;
-    key.set_value("NoRepair", &1u32).map_err(|e| e.to_string())?;
-    key.set_value("EstimatedSize", &size_kb).map_err(|e| e.to_string())?;
-    Ok(())
+    retry(15, 400, || missing_is_ok(fs::remove_dir_all(path)))
 }
 
 pub fn unregister() {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let _ = root.delete_subkey_all(UNINSTALL_KEY);
     let _ = root.delete_subkey_all(APP_KEY);
-}
-
-pub fn create_shortcut(target: &Path) -> Result<(), String> {
-    use windows::{
-        core::{Interface, HSTRING},
-        Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
-        Win32::UI::Shell::{IShellLinkW, ShellLink},
-    };
-    let link_path = start_menu_shortcut().ok_or("APPDATA를 찾지 못했습니다.")?;
-    if let Some(parent) = link_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    unsafe {
-        // 이미 초기화된 스레드면 실패 코드가 오지만 그대로 써도 된다.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
-        link.SetPath(&HSTRING::from(target.as_os_str())).map_err(|e| e.to_string())?;
-        if let Some(parent) = target.parent() {
-            link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str())).map_err(|e| e.to_string())?;
-        }
-        link.SetDescription(&HSTRING::from("Cloudroom")).map_err(|e| e.to_string())?;
-        let file: IPersistFile = link.cast().map_err(|e| e.to_string())?;
-        file.Save(&HSTRING::from(link_path.as_os_str()), true).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 pub fn remove_shortcut() {

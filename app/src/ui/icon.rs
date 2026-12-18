@@ -1,5 +1,8 @@
 //! 아이콘. 원본 클라이언트의 SVG를 그대로 넣고 GPUI의 svg 요소로 그린다. 색은 한 가지만 입힐 수 있다.
+use crate::ui::button::{Button, ButtonSpec, Face};
+use crate::ui::style::{Layout, Unit};
 use gpui::*;
+use std::rc::Rc;
 
 /// 아이콘 종류.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +84,7 @@ impl Icon {
             Self::DropletX => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 49"><path d="M12 25 24 37M24 25 12 37" fill="none" stroke="black" stroke-width="4.4"/></svg>"#,
         }
     }
-}
 
-impl Icon {
     /// 스피커 음량(0~100)과 음소거 여부에 맞는 스피커 아이콘 (speakerLevelFor, main.js L859).
     pub fn speaker(volume: u8, muted: bool) -> Self {
         match (muted, volume) {
@@ -102,11 +103,25 @@ pub fn icon(icon: Icon, w: f32, h: f32, color: impl Into<Hsla>) -> Svg {
 }
 
 /// 설정 물방울 (.droplet, 35x49 상자). m은 호버 배율이고 x에 색을 주면 닫기 X를 겹쳐 그린다.
-pub fn droplet(m: f32, body: Rgba, x: Option<Rgba>) -> Div {
+fn droplet(m: f32, body: Rgba, x: Option<Rgba>) -> Div {
     // viewBox 36x49를 폭 35에 맞추면 높이는 47.64가 되고, 상자 안에서 세로 가운데에 온다.
     let (w, h) = (35.0 * m, 35.0 * m * 49.0 / 36.0);
-    let layer = |i: Icon, c: Rgba| div().absolute().inset_0().flex().items_center().justify_center().child(icon(i, w, h, c));
+    let layer = |i: Icon, c: Rgba| div().absolute().inset_0().centered().child(icon(i, w, h, c));
     div().relative().size_full().child(layer(Icon::Droplet, body)).children(x.map(|c| layer(Icon::DropletX, c)))
+}
+
+/// 화면 오른쪽 위의 물방울 버튼. 크기와 자리가 창 배율과 상관없이 같다. colors는 (몸통, 닫기 X)의 색.
+pub fn droplet_button(colors: impl Fn(&Face) -> (Rgba, Option<Rgba>) + 'static, on_click: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) -> Entity<Button> {
+    let face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| {
+        let (body, x) = colors(f);
+        droplet(f.u, body, x).into_any_element()
+    });
+    Button::entity(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), face, on_click, cx)
+}
+
+/// 물방울 버튼이 놓이는 자리.
+pub fn droplet_corner() -> Div {
+    div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height()))
 }
 
 #[cfg(test)]

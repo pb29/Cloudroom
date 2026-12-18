@@ -9,7 +9,6 @@ use cloudroom_logic::changelog::{Direction, ScrollAnchor};
 use cloudroom_logic::settings::Settings;
 use cloudroom_logic::startup::OutputDevice;
 use gpui::*;
-use std::path::PathBuf;
 
 mod common;
 
@@ -42,6 +41,14 @@ impl Gallery {
         .detach();
         self.panel = Some(panel);
         cx.notify();
+    }
+
+    fn panel(&self) -> Entity<SettingsPanel> {
+        self.panel.clone().expect("panel")
+    }
+
+    fn changelog(&self) -> Entity<ChangelogDialog> {
+        self.changelog.clone().expect("changelog")
     }
 
     /// 변경사항 창을 연다. 닫으면 설정이 다시 키보드를 받는다.
@@ -99,38 +106,21 @@ fn demo_model() -> Model {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = common::app_window_options(Some("gallery_settings"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| {
-            cx.new(|cx| {
-                let model = demo_model();
-                let home = cx.new(|cx| Home::new(model.theme, model.settings.display_name(), window, cx));
-                let mut g = Gallery { model, home, panel: None, changelog: None };
-                g.open(SettingsTab::Sound, window, cx);
-                g
-            })
-        })
-        .expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
-            let shoot = async |cx: &mut AsyncApp, name: String| {
-                common::wait(cx, 600).await;
-                // 가려진 창은 스스로 다시 그리지 않으므로 직접 그린 뒤 찍는다. 스크롤 범위는 한 프레임 늦으니 두 번 그린다.
-                let p = dir.join(format!("{name}.png"));
-                if common::capture(cx, handle, &p) {
-                    println!("saved {}", p.display());
-                }
-            };
+    common::gallery(
+        |cx| common::app_window_options(Some("gallery_settings"), cx),
+        |window, cx| cx.new(|cx| {
+            let model = demo_model();
+            let home = cx.new(|cx| Home::new(model.theme, model.settings.display_name(), window, cx));
+            let mut g = Gallery { model, home, panel: None, changelog: None };
+            g.open(SettingsTab::Sound, window, cx);
+            g
+        }),
+        async |cx, shots, gallery| {
             // 장면을 하나 준비한다: 설정을 고치고, 탭을 고르고, 스크롤을 정한다.
             let scene = |cx: &mut AsyncApp, tab: SettingsTab, bottom: bool, f: &dyn Fn(&mut Settings)| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     gallery.update(cx, |g, cx| g.change(cx, |m| f(&mut m.settings)));
-                    let panel = gallery.read(cx).panel.clone().expect("panel");
+                    let panel = gallery.read(cx).panel();
                     panel.update(cx, |p, cx| p.set_tab(tab, cx));
                     let scroll = panel.read(cx).scroll().clone();
                     scroll.update(cx, |s, cx| {
@@ -140,10 +130,10 @@ fn main() {
                 });
             };
             let draw_twice = |cx: &mut AsyncApp| {
-                let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| {
+                shots.window(cx, |window, cx| {
                     window.draw(cx).clear(cx);
                     window.draw(cx).clear(cx);
-                }));
+                });
             };
             for (theme, id) in common::themes() {
                 let base = move |s: &mut Settings| {
@@ -151,112 +141,105 @@ fn main() {
                 };
                 use SettingsTab as T;
                 scene(cx, T::Sound, false, &base);
-                shoot(cx, format!("settings_sound__{theme}")).await;
+                shots.take(cx, &format!("settings_sound__{theme}"), 600).await;
                 // 스피커 드롭다운을 연 모습.
-                let _ = cx.update(|cx| {
-                    let d = gallery.read(cx).panel.clone().expect("panel").read(cx).contents().sound.read(cx).device_dropdown().clone();
-                    cx.update_window(handle, |_, window, cx| d.update(cx, |d, cx| d.open(window, cx)))
-                });
-                shoot(cx, format!("settings_sound_device_dropdown__{theme}")).await;
-                let _ = cx.update(|cx| {
-                    let d = gallery.read(cx).panel.clone().expect("panel").read(cx).contents().sound.read(cx).device_dropdown().clone();
-                    d.update(cx, |d, cx| d.close(cx));
-                });
+                let device = cx.update(|cx| gallery.read(cx).panel().read(cx).contents().sound.read(cx).device_dropdown().clone());
+                shots.window(cx, |window, cx| device.update(cx, |d, cx| d.open(window, cx)));
+                shots.take(cx, &format!("settings_sound_device_dropdown__{theme}"), 600).await;
+                cx.update(|cx| device.update(cx, |d, cx| d.close(cx)));
                 // 맨 아래로 내려 효과 구역과 스크롤바를 본다. 스크롤 범위가 잡힌 뒤에 한 번 더 내린다.
                 scene(cx, T::Sound, true, &base);
                 draw_twice(cx);
                 scene(cx, T::Sound, true, &base);
-                shoot(cx, format!("settings_sound_scrolled__{theme}")).await;
+                shots.take(cx, &format!("settings_sound_scrolled__{theme}"), 600).await;
                 scene(cx, T::Sound, true, &|s| {
                     base(s);
                     s.channel_balance_enabled = false;
                 });
-                shoot(cx, format!("settings_sound_balance_off__{theme}")).await;
+                shots.take(cx, &format!("settings_sound_balance_off__{theme}"), 600).await;
 
                 scene(cx, T::Display, false, &base);
-                shoot(cx, format!("settings_display__{theme}")).await;
+                shots.take(cx, &format!("settings_display__{theme}"), 600).await;
                 scene(cx, T::Display, false, &|s| {
                     base(s);
                     s.chat_scale = 130;
                 });
-                shoot(cx, format!("settings_display_chat_scale_130__{theme}")).await;
+                shots.take(cx, &format!("settings_display_chat_scale_130__{theme}"), 600).await;
                 // 시스템 연동을 켜면 테마가 라이트 쪽으로 정해지므로 테마별로 찍을 필요가 없다.
                 if id == ThemeId::Cloudroom {
                     scene(cx, T::Display, false, &|s| {
                         base(s);
                         s.system_theme = true;
                     });
-                    shoot(cx, format!("settings_display_system_sync__{theme}")).await;
+                    shots.take(cx, &format!("settings_display_system_sync__{theme}"), 600).await;
                 }
 
                 scene(cx, T::Notify, false, &base);
-                shoot(cx, format!("settings_notify__{theme}")).await;
+                shots.take(cx, &format!("settings_notify__{theme}"), 600).await;
 
                 scene(cx, T::System, false, &base);
-                shoot(cx, format!("settings_system__{theme}")).await;
+                shots.take(cx, &format!("settings_system__{theme}"), 600).await;
                 let logging = |s: &mut Settings| {
                     base(s);
                     s.log_enabled = true;
                 };
                 scene(cx, T::System, false, &logging);
-                shoot(cx, format!("settings_system_logging_on__{theme}")).await;
+                shots.take(cx, &format!("settings_system_logging_on__{theme}"), 600).await;
                 scene(cx, T::System, true, &logging);
                 draw_twice(cx);
                 scene(cx, T::System, true, &logging);
-                shoot(cx, format!("settings_system_scrolled__{theme}")).await;
+                shots.take(cx, &format!("settings_system_scrolled__{theme}"), 600).await;
 
                 scene(cx, T::Account, false, &base);
-                shoot(cx, format!("settings_account__{theme}")).await;
+                shots.take(cx, &format!("settings_account__{theme}"), 600).await;
                 scene(cx, T::Account, false, &|s| {
                     base(s);
                     (s.nickname, s.handle, s.token, s.is_guest) = (String::new(), None, None, true);
                 });
-                shoot(cx, format!("settings_account_guest__{theme}")).await;
+                shots.take(cx, &format!("settings_account_guest__{theme}"), 600).await;
 
                 // 이모지 고르는 창: 처음 모습과 맨 아래로 내린 모습.
                 scene(cx, T::Account, false, &base);
-                let _ = cx.update(|cx| gallery.read(cx).panel.clone().expect("panel").update(cx, |p, cx| p.open_emoji_picker(cx)));
-                shoot(cx, format!("emoji_picker__{theme}")).await;
-                let _ = cx.update(|cx| {
-                    let scroll = gallery.read(cx).panel.clone().expect("panel").read(cx).picker().expect("picker").read(cx).scroll().clone();
+                cx.update(|cx| gallery.read(cx).panel().update(cx, |p, cx| p.open_emoji_picker(cx)));
+                shots.take(cx, &format!("emoji_picker__{theme}"), 600).await;
+                cx.update(|cx| {
+                    let scroll = gallery.read(cx).panel().read(cx).picker().expect("picker").read(cx).scroll().clone();
                     scroll.update(cx, |s, cx| {
                         s.scroll_to_bottom(cx);
                         s.force_bar(true, cx);
                     });
                 });
-                shoot(cx, format!("emoji_picker_scrolled__{theme}")).await;
+                shots.take(cx, &format!("emoji_picker_scrolled__{theme}"), 600).await;
                 // 고르면 닫히고 계정 탭의 이모지가 바뀐다.
-                let _ = cx.update(|cx| {
-                    let picker = gallery.read(cx).panel.clone().expect("panel").read(cx).picker().expect("picker").clone();
+                cx.update(|cx| {
+                    let picker = gallery.read(cx).panel().read(cx).picker().expect("picker").clone();
                     picker.update(cx, |_, cx| cx.emit(cloudroom_app::emoji_picker::PickerEvent::Chosen("1f427".into())));
                 });
-                shoot(cx, format!("emoji_picked__{theme}")).await;
+                shots.take(cx, &format!("emoji_picked__{theme}"), 600).await;
 
                 // 변경사항 창: 최신 버전, 그리고 긴 버전을 맨 아래로 내려 안내를 띄운 모습.
                 scene(cx, T::System, false, &base);
-                let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| g.open_changelog(0, window, cx))));
-                shoot(cx, format!("changelog_dialog__{theme}")).await;
-                let _ = cx.update(|cx| {
-                    gallery.read(cx).changelog.clone().expect("changelog").update(cx, |c, cx| {
+                shots.window(cx, |window, cx| gallery.update(cx, |g, cx| g.open_changelog(0, window, cx)));
+                shots.take(cx, &format!("changelog_dialog__{theme}"), 600).await;
+                cx.update(|cx| {
+                    gallery.read(cx).changelog().update(cx, |c, cx| {
                         c.show(2, ScrollAnchor::Bottom, cx);
                         c.set_hint(Some(Direction::Down));
                     })
                 });
-                shoot(cx, format!("changelog_dialog_long_bottom__{theme}")).await;
-                let _ = cx.update(|cx| {
-                    gallery.read(cx).changelog.clone().expect("changelog").update(cx, |c, cx| {
+                shots.take(cx, &format!("changelog_dialog_long_bottom__{theme}"), 600).await;
+                cx.update(|cx| {
+                    gallery.read(cx).changelog().update(cx, |c, cx| {
                         c.show(4, ScrollAnchor::Top, cx);
                         c.set_hint(Some(Direction::Up));
                     })
                 });
-                shoot(cx, format!("changelog_dialog_tagline__{theme}")).await;
-                let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
+                shots.take(cx, &format!("changelog_dialog_tagline__{theme}"), 600).await;
+                cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.changelog = None;
                     cx.notify();
                 }));
             }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+        },
+    );
 }

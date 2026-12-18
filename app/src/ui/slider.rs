@@ -2,7 +2,7 @@
 use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::drag::follow_pointer;
+use crate::ui::drag::drag_layer;
 use crate::ui::style::Unit;
 use gpui::*;
 use std::cell::Cell;
@@ -54,11 +54,6 @@ pub fn x_to_value(x: f32, grab: f32, w: f32, min: f32, max: f32, step: f32) -> f
     snap(min + p * (max - min), min, max, step)
 }
 
-/// 트랙 채움 비율: css는 손잡이 보정 없이 --percent를 트랙 전체에 건다 (css L176).
-pub fn fill_ratio(p: f32) -> f32 {
-    p
-}
-
 /// 슬라이더가 알리는 일.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SliderEvent {
@@ -66,6 +61,16 @@ pub enum SliderEvent {
     Changed(f32),
     /// 마우스를 놓아 값이 확정됨.
     Committed(f32),
+}
+
+impl SliderEvent {
+    /// 값과, 그 값이 확정됐는지.
+    pub fn parts(self) -> (f32, bool) {
+        match self {
+            Self::Changed(v) => (v, false),
+            Self::Committed(v) => (v, true),
+        }
+    }
 }
 
 /// 슬라이더 엔티티.
@@ -77,7 +82,6 @@ pub struct Slider {
     theme: Theme,
     width: f32,
     value: f32,
-    tooltip: fn(f32) -> String,
     /// 따라다니는 말풍선을 그릴지.
     show_tip: bool,
     hovered: bool,
@@ -91,10 +95,6 @@ pub struct Slider {
 
 impl EventEmitter<SliderEvent> for Slider {}
 
-fn percent_text(v: f32) -> String {
-    format!("{}%", v.round() as i64)
-}
-
 impl Slider {
     /// 새 슬라이더. 값은 min에서 시작한다. 기본 가로는 244.
     pub fn new(min: f32, max: f32, step: f32, unit: Unit, theme: Theme) -> Self {
@@ -106,7 +106,6 @@ impl Slider {
             theme,
             width: 244.0,
             value: min,
-            tooltip: percent_text,
             show_tip: true,
             hovered: false,
             thumb_hovered: false,
@@ -124,15 +123,16 @@ impl Slider {
         self
     }
 
+    /// 처음 값을 정한다.
+    pub fn with_value(mut self, v: f32) -> Self {
+        self.value = snap(v, self.min, self.max, self.step);
+        self
+    }
+
     /// 말풍선 없이 쓴다 (값을 옆에 따로 적는 음소거 팝업).
     pub fn without_tooltip(mut self) -> Self {
         self.show_tip = false;
         self
-    }
-
-    /// 지금 값.
-    pub fn value(&self) -> f32 {
-        self.value
     }
 
     /// 값을 바깥에서 정한다. 이벤트는 내보내지 않는다.
@@ -141,16 +141,20 @@ impl Slider {
         cx.notify();
     }
 
-    /// 말풍선 글자를 만드는 함수를 바꾼다.
-    pub fn set_tooltip_text(&mut self, f: fn(f32) -> String, cx: &mut Context<Self>) {
-        self.tooltip = f;
-        cx.notify();
-    }
-
     /// 테마를 바꾼다.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// 값과 테마를 밖의 것에 맞춘다. 값은 달라졌을 때만 바꾼다.
+    pub fn sync(&mut self, value: f32, theme: Option<Theme>, cx: &mut Context<Self>) {
+        if self.value != value {
+            self.set_value(value, cx);
+        }
+        if let Some(theme) = theme {
+            self.set_theme(theme, cx);
+        }
     }
 
     /// 호버·끌기 상태를 강제로 정한다 (갤러리 캡처용).
@@ -161,26 +165,27 @@ impl Slider {
         cx.notify();
     }
 
-    fn tip_visible(&self) -> bool {
-        self.show_tip && (self.hovered || self.dragging)
-    }
-
     fn retarget(&mut self) {
         let now = Instant::now();
-        self.tip.set(if self.tip_visible() { 1.0 } else { 0.0 }, now);
+        self.tip.set(f32::from(self.show_tip && (self.hovered || self.dragging)), now);
         let s = if self.thumb_hovered || self.dragging { THUMB_HOVER_SCALE } else { 1.0 };
         self.thumb_scale.set(s, now);
     }
 
-    fn k(&self, window: &Window) -> f32 {
-        self.unit.k(window)
+    /// 포인터의 x (상자 왼쪽 기준, 디자인 단위).
+    fn pointer_x(&self, pos: Point<Pixels>, window: &Window) -> f32 {
+        f32::from(pos.x - self.bounds.get().origin.x) / self.unit.k(window)
+    }
+
+    /// 포인터가 손잡이 가운데에서 어긋난 거리. 손잡이 밖이면 None.
+    fn on_thumb(&self, pos: Point<Pixels>, window: &Window) -> Option<f32> {
+        let off = self.pointer_x(pos, window) - thumb_center(self.width, progress(self.value, self.min, self.max));
+        (off.abs() <= THUMB / 2.0).then_some(off)
     }
 
     /// 창 좌표의 포인터로 값을 갱신하고 바뀌었으면 알린다.
-    fn drag_to(&mut self, pos: Point<Pixels>, k: f32, cx: &mut Context<Self>) {
-        let b = self.bounds.get();
-        let x = f32::from(pos.x - b.origin.x) / k;
-        let v = x_to_value(x, self.grab, self.width, self.min, self.max, self.step);
+    fn drag_to(&mut self, pos: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let v = x_to_value(self.pointer_x(pos, window), self.grab, self.width, self.min, self.max, self.step);
         if v != self.value {
             self.value = v;
             cx.emit(SliderEvent::Changed(v));
@@ -191,7 +196,7 @@ impl Slider {
 
 impl Render for Slider {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let k = self.k(window);
+        let k = self.unit.k(window);
         let pal = self.theme.pal;
         let hl = self.theme.hl;
         let now = Instant::now();
@@ -205,38 +210,25 @@ impl Render for Slider {
         let cxp = thumb_center(w, p);
         let thumb = THUMB * s;
         let track_top = (BOX_H - TRACK_H) / 2.0;
-        let fill = fill_ratio(p);
 
-        let bounds_cell = self.bounds.clone();
-        let dragging = self.dragging;
-        let entity = cx.entity();
-        let paint_hooks = canvas(
-            move |b, _, _| bounds_cell.set(b),
-            move |_, _, window, _| {
-                // 끄는 동안에는 포인터가 상자를 벗어나도 창 단위로 따라간다.
-                if dragging {
-                    follow_pointer(
-                        window,
-                        &entity,
-                        |this, pos, window, cx| {
-                            if this.dragging {
-                                this.drag_to(pos, this.k(window), cx);
-                            }
-                        },
-                        |this, cx| {
-                            if this.dragging {
-                                this.dragging = false;
-                                this.retarget();
-                                cx.emit(SliderEvent::Committed(this.value));
-                                cx.notify();
-                            }
-                        },
-                    );
+        let paint_hooks = drag_layer(
+            cx.entity(),
+            self.bounds.clone(),
+            self.dragging,
+            |this: &mut Self, pos, window, cx| {
+                if this.dragging {
+                    this.drag_to(pos, window, cx);
                 }
             },
-        )
-        .absolute()
-        .size_full();
+            |this, cx| {
+                if this.dragging {
+                    this.dragging = false;
+                    this.retarget();
+                    cx.emit(SliderEvent::Committed(this.value));
+                    cx.notify();
+                }
+            },
+        );
 
         let tip_x = cxp * k;
         let mut tip_color = rgba(pal.volume_tooltip_bg);
@@ -268,10 +260,7 @@ impl Render for Slider {
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 // 손잡이 위에 있을 때만 커진다.
-                let k = this.k(window);
-                let b = this.bounds.get();
-                let x = f32::from(ev.position.x - b.origin.x) / k;
-                let hit = (x - thumb_center(this.width, progress(this.value, this.min, this.max))).abs() <= THUMB / 2.0;
+                let hit = this.on_thumb(ev.position, window).is_some();
                 if hit != this.thumb_hovered {
                     this.thumb_hovered = hit;
                     this.retarget();
@@ -279,15 +268,11 @@ impl Render for Slider {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                let k = this.k(window);
-                let b = this.bounds.get();
-                let x = f32::from(ev.position.x - b.origin.x) / k;
-                let c = thumb_center(this.width, progress(this.value, this.min, this.max));
                 // 손잡이를 잡았으면 잡은 자리를 유지하고, 트랙을 누르면 손잡이가 포인터로 온다.
-                this.grab = if (x - c).abs() <= THUMB / 2.0 { x - c } else { 0.0 };
+                this.grab = this.on_thumb(ev.position, window).unwrap_or(0.0);
                 this.dragging = true;
                 this.retarget();
-                this.drag_to(ev.position, k, cx);
+                this.drag_to(ev.position, window, cx);
             }))
             // 트랙
             .child(
@@ -298,7 +283,8 @@ impl Render for Slider {
                     .w(px(w * k))
                     .h(px(TRACK_H * k))
                     .rounded(px(3.0 * k))
-                    .bg(linear_gradient(90.0, linear_color_stop(hl, fill), linear_color_stop(rgba(pal.hl_pale_2), fill))),
+                    // css는 손잡이 보정 없이 --percent를 트랙 전체에 건다 (css L176).
+                    .bg(linear_gradient(90.0, linear_color_stop(hl, p), linear_color_stop(rgba(pal.hl_pale_2), p))),
             )
             // 손잡이: 가운데 기준으로 배율만큼 커진다.
             .child(
@@ -333,7 +319,7 @@ impl Render for Slider {
                             .line_height(px(20.0 * k))
                             .app_font()
                             .whitespace_nowrap()
-                            .child((self.tooltip)(self.value)),
+                            .child(format!("{}%", self.value.round() as i64)),
                     ),
             )
             .child(paint_hooks)

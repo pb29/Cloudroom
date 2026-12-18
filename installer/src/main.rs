@@ -10,8 +10,6 @@ fn main() {
 }
 
 #[cfg(windows)]
-mod install;
-#[cfg(windows)]
 mod payload;
 #[cfg(windows)]
 mod sys;
@@ -22,7 +20,7 @@ mod velopack;
 
 #[cfg(windows)]
 mod app {
-    use super::{install, payload, sys, uninstall};
+    use super::{payload, sys, uninstall, velopack};
     use std::{
         path::{Path, PathBuf},
         process::Command,
@@ -295,16 +293,20 @@ mod app {
         sys::delete_later(&files, &[data_dir.to_path_buf()]);
     }
 
+    fn progress_sender(proxy: &tao::event_loop::EventLoopProxy<UserEvent>) -> impl FnMut(f32) + use<> {
+        let proxy = proxy.clone();
+        move |percent| {
+            let _ = proxy.send_event(UserEvent::Js(format!("window.__progress({percent:.1})")));
+        }
+    }
+
     fn start_install(shared: Arc<Shared>, proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
         thread::spawn(move || {
             let (Some(payload), Some(dir)) = (shared.payload.as_ref(), shared.dir.as_ref()) else { return };
-            let settings = install::Settings { update: shared.mode == Mode::Update, system: !shared.args.no_system };
-            let progress_proxy = proxy.clone();
-            let mut progress = move |percent: f32| {
-                let _ = progress_proxy.send_event(UserEvent::Js(format!("window.__progress({percent:.1})")));
-            };
+            let settings = velopack::Settings { update: shared.mode == Mode::Update, system: !shared.args.no_system };
+            let mut progress = progress_sender(&proxy);
             progress(0.0);
-            match install::run(&shared.exe, payload, dir, &settings, &mut progress) {
+            match velopack::run(&shared.exe, payload, dir, &settings, &mut progress) {
                 Ok(app) => {
                     *shared.installed_app.lock().unwrap() = Some(app.clone());
                     shared.completed.store(true, Ordering::SeqCst);
@@ -339,18 +341,12 @@ mod app {
         thread::spawn(move || {
             let Some(dir) = shared.dir.as_ref() else { return };
             let settings = uninstall::Settings { delete_settings, system: !shared.args.no_system };
-            let progress_proxy = proxy.clone();
-            let mut progress = move |percent: f32| {
-                let _ = progress_proxy.send_event(UserEvent::Js(format!("window.__progress({percent:.1})")));
+            let mut progress = progress_sender(&proxy);
+            let script = match uninstall::run(dir, &settings, &mut progress) {
+                Ok(()) => "window.__done()".into(),
+                Err(message) => format!("window.__fail({})", js_string(&message)),
             };
-            match uninstall::run(dir, &settings, &mut progress) {
-                Ok(()) => {
-                    let _ = proxy.send_event(UserEvent::Js("window.__done()".into()));
-                }
-                Err(message) => {
-                    let _ = proxy.send_event(UserEvent::Js(format!("window.__fail({})", js_string(&message))));
-                }
-            }
+            let _ = proxy.send_event(UserEvent::Js(script));
         });
     }
 }

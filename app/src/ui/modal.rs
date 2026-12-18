@@ -3,8 +3,8 @@
 use crate::font::AppFont;
 use crate::theme::{self, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use crate::ui::style::{self, hover_progress, lerp_rgba, Unit};
+use crate::ui::button::{emitter, Button, ButtonSpec, Face, FaceFn};
+use crate::ui::style::{hover_progress, lerp_rgba, measure, Layout, Unit};
 use gpui::*;
 use std::rc::Rc;
 use std::time::Instant;
@@ -89,6 +89,53 @@ const FADE_MS: u64 = 140;
 const POP_MS: u64 = 160;
 const POP_DY: f32 = 6.0;
 
+/// 화면 전체를 덮는 창이 열리는 움직임: 뒤 배경이 서서히 나타나고 카드가 올라온다. 확인 창, 프로필, 변경사항 창이 함께 쓴다.
+pub struct Opening {
+    fade: Transition,
+    pop: Transition,
+}
+
+impl Opening {
+    /// animate가 거짓이면 다 열린 모습에서 시작한다.
+    pub fn new(animate: bool) -> Self {
+        let now = Instant::now();
+        let start = |ms| {
+            let mut t = Transition::new(f32::from(!animate), ms, Easing::EASE);
+            t.set(1.0, now);
+            t
+        };
+        Self { fade: start(FADE_MS), pop: start(POP_MS) }
+    }
+
+    /// 아직 움직이는 중인지.
+    pub fn running(&self, now: Instant) -> bool {
+        self.fade.running(now) || self.pop.running(now)
+    }
+
+    /// 다 열린 모습으로 건너뛴다.
+    pub fn settle(&mut self) {
+        self.fade.jump(1.0);
+        self.pop.jump(1.0);
+    }
+
+    /// 뒤 배경. 카드는 부르는 쪽이 넣는다.
+    pub fn backdrop(&self, id: &'static str, t: &Theme, now: Instant) -> Stateful<Div> {
+        let fade = self.fade.value(now);
+        // 뒤 화면이 호버·클릭을 받지 못하게 모든 마우스 입력을 막는다 (CSS의 fixed 배경과 같다).
+        let root = div().id(id).cover().centered().bg(theme::rgba(t.pal.scrim_modal)).occlude();
+        if fade < 1.0 { root.opacity(fade) } else { root }
+    }
+
+    /// 너비 w인 카드의 바탕.
+    pub fn card(&self, w: f32, t: &Theme, now: Instant) -> Div {
+        let pop = self.pop.value(now);
+        let card = div().relative().top(px(POP_DY * (1.0 - pop))).w(px(w)).rounded(px(14.0)).bg(t.surface).shadow(vec![theme::box_shadow(t.pal.card_shadow, 1.0)])
+            // 카드 안 클릭은 배경 클릭으로 새지 않게 한다.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if pop < 1.0 { card.opacity(pop) } else { card }
+    }
+}
+
 /// 카드 너비: min(기준, 창 너비 - 40).
 pub fn card_width(wide: bool, viewport_w: f32) -> f32 {
     (if wide { CARD_W_WIDE } else { CARD_W }).min(viewport_w - 2.0 * EDGE).max(0.0)
@@ -113,15 +160,15 @@ fn face(theme: Theme, kind: ModalKind, label: SharedString) -> FaceFn {
             ModalKind::Confirm => (lerp_rgba(theme.hl, theme.hl_dark, p), theme.on_accent),
             ModalKind::Cancel => (lerp_rgba(theme::rgba(theme.pal.hl_pale_2), theme::rgba(theme.pal.hl_soft), p), lerp_rgba(theme.hl_text, theme.on_accent, p)),
         };
-        div().size_full().flex().items_center().justify_center().rounded(px(10.0 * f.u)).bg(bg).text_color(fg)
+        div().size_full().centered().rounded(px(10.0 * f.u)).bg(bg).text_color(fg)
             .app_font().font_weight(FontWeight::BOLD).text_size(px(BTN_FONT * f.u)).line_height(px(BTN_FONT * f.u * 1.2))
             .child(label.clone()).into_any_element()
     })
 }
 
-/// 굵은 글자의 너비를 잰다.
-fn measure(window: &Window, text: &str, size: f32) -> f32 {
-    style::measure(window, text, size, FontWeight::BOLD)
+/// 낱말 사이 공백의 너비.
+pub fn space_width(window: &Window, size: f32, weight: FontWeight) -> f32 {
+    measure(window, "가 가", size, weight) - 2.0 * measure(window, "가", size, weight)
 }
 
 /// 메시지와 버튼이 있는 확인 카드. 소유 화면이 마지막 자식으로 그리고, 사건을 받으면 버린다.
@@ -129,8 +176,7 @@ pub struct Modal {
     spec: ModalSpec,
     buttons: Vec<Entity<Button>>,
     focus: FocusHandle,
-    fade: Transition,
-    pop: Transition,
+    opening: Opening,
     /// 낱말 사이 공백 너비.
     space_w: f32,
 }
@@ -140,32 +186,16 @@ impl EventEmitter<ModalEvent> for Modal {}
 impl Modal {
     /// 모달을 만들고 키보드 포커스를 가져온다.
     pub fn new(spec: ModalSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let now = Instant::now();
-        let mut fade = Transition::new(0.0, FADE_MS, Easing::EASE);
-        let mut pop = Transition::new(0.0, POP_MS, Easing::EASE);
-        if spec.animate {
-            fade.set(1.0, now);
-            pop.set(1.0, now);
-        } else {
-            fade.jump(1.0);
-            pop.jump(1.0);
-        }
+        let opening = Opening::new(spec.animate);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let me = cx.entity().downgrade();
         let buttons = spec.buttons.iter().map(|b| {
-            let w = button_width(measure(window, &b.label, BTN_FONT));
-            let id = b.id.clone();
-            let me = me.clone();
-            cx.new(|_| {
-                Button::new(ButtonSpec::centered(w, BTN_H, 1.04, 140, Unit::Fixed), face(spec.theme, b.kind, b.label.clone())).on_click(move |_, cx| {
-                    let id = id.clone();
-                    me.update(cx, |_, cx| cx.emit(ModalEvent::Chosen(id))).ok();
-                })
-            })
+            let w = button_width(measure(window, &b.label, BTN_FONT, FontWeight::BOLD));
+            let click = emitter(cx, ModalEvent::Chosen(b.id.clone()));
+            Button::entity(ButtonSpec::centered(w, BTN_H, 1.04, 140, Unit::Fixed), face(spec.theme, b.kind, b.label.clone()), click, cx)
         }).collect();
-        let space_w = measure(window, "가 가", MSG_SIZE) - 2.0 * measure(window, "가", MSG_SIZE);
-        Self { spec, buttons, focus, fade, pop, space_w }
+        let space_w = space_width(window, MSG_SIZE, FontWeight::BOLD);
+        Self { spec, buttons, focus, opening, space_w }
     }
 
     /// 키보드를 받는 곳. 위에 떴던 창이 닫힌 뒤 키보드를 돌려받을 때 쓴다.
@@ -188,12 +218,10 @@ impl Render for Modal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.spec.theme;
         let now = Instant::now();
-        let (fade, pop) = (self.fade.value(now), self.pop.value(now));
-        if self.fade.running(now) || self.pop.running(now) {
+        if self.opening.running(now) {
             window.request_animation_frame();
         }
-        let vw = f32::from(window.viewport_size().width);
-        let w = card_width(self.spec.wide, vw);
+        let w = card_width(self.spec.wide, f32::from(window.viewport_size().width));
 
         // 낱말마다 줄을 바꿀 수 없는 덩어리로 두고 flex-wrap으로 늘어놓는다 (keep-all).
         let lines = split_message(&self.spec.message).into_iter().map(|words| {
@@ -209,27 +237,12 @@ impl Render for Modal {
             .text_size(px(MSG_SIZE)).line_height(px(MSG_LINE)).text_color(t.hl_text).children(lines);
         let buttons = div().flex().flex_row().justify_center().gap(px(BTN_GAP)).children(self.buttons.iter().cloned());
 
-        let mut card = div()
-            .relative().top(px(POP_DY * (1.0 - pop)))
-            .w(px(w)).pt(px(PAD.0)).px(px(PAD.1)).pb(px(PAD.2))
-            .flex().flex_col().items_center()
-            .rounded(px(14.0)).bg(t.surface).shadow(vec![theme::box_shadow(t.pal.card_shadow, 1.0)])
-            // 카드 안 클릭은 배경 클릭으로 새지 않게 한다.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(message).child(buttons);
-        if pop < 1.0 {
-            card = card.opacity(pop);
-        }
+        let card = self.opening.card(w, &t, now).pt(px(PAD.0)).px(px(PAD.1)).pb(px(PAD.2)).flex().flex_col().items_center().child(message).child(buttons);
 
         let dismiss_backdrop = self.spec.dismiss_on_backdrop;
         let dismiss_esc = self.spec.dismiss_on_escape;
-        let mut root = div()
-            .id("modal")
-            .absolute().top_0().left_0().size_full()
-            .flex().items_center().justify_center().p(px(EDGE))
-            .bg(theme::rgba(t.pal.scrim_modal))
-            // 뒤 화면이 호버·클릭을 받지 못하게 모든 마우스 입력을 막는다 (CSS의 fixed 배경과 같다).
-            .occlude()
+        self.opening.backdrop("modal", &t, now)
+            .p(px(EDGE))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move |_, ev: &KeyDownEvent, _, cx| {
                 if dismiss_esc && ev.keystroke.key == "escape" {
@@ -242,11 +255,7 @@ impl Render for Modal {
                     cx.emit(ModalEvent::Dismissed);
                 }
             }))
-            .child(card);
-        if fade < 1.0 {
-            root = root.opacity(fade);
-        }
-        root
+            .child(card)
     }
 }
 

@@ -6,7 +6,7 @@
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::drag::follow_pointer;
-use crate::ui::style::{lerp_rgba, Unit};
+use crate::ui::style::{lerp_rgba, Layout, Unit};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -100,6 +100,19 @@ impl Smooth {
     }
 }
 
+/// 휠 입력(세로 px, 터치패드인지)을 받고 기본 스크롤은 막는다. 이 칸이 가려져 있으면 지나간다. 그릴 때(paint)마다 부른다.
+pub fn on_wheel(window: &mut Window, hitbox: Hitbox, f: impl Fn(f32, bool, &mut App) + 'static) {
+    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+            let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+            if dy != 0.0 {
+                f(dy, ev.delta.precise(), cx);
+                cx.stop_propagation();
+            }
+        }
+    });
+}
+
 /// 손잡이 높이 (main.js L1715). 길이는 모두 px.
 pub fn thumb_height(bar_h: f32, view_h: f32, content_h: f32, min: f32) -> f32 {
     (bar_h * view_h / content_h.max(1.0)).max(min)
@@ -149,8 +162,6 @@ impl ScrollSpec {
     pub const fn plain(unit: Unit) -> Self {
         Self { unit, bar_right: 0.0, bar_top: 0.0, bar_bottom: 0.0 }
     }
-    /// 채팅 입력 칸 (css L368).
-    pub const CHAT_INPUT: Self = Self { unit: Unit::Stage, bar_right: 4.0, bar_top: 8.0, bar_bottom: 8.0 };
 }
 
 /// 내용을 그리는 함수. 폭은 영역에 맞추고 높이는 내용이 정한다.
@@ -230,12 +241,6 @@ impl ScrollArea {
         self.fade_bottom = Some(bottom);
     }
 
-    /// 내용 함수를 바꾼다.
-    pub fn set_content(&mut self, content: ContentFn, cx: &mut Context<Self>) {
-        self.content = content;
-        cx.notify();
-    }
-
     /// 영역의 창 좌표 사각형. 한 프레임 늦다. 드롭다운이 위로 열지 정할 때 쓴다.
     pub fn viewport(&self) -> Rc<Cell<Bounds<Pixels>>> {
         self.view.clone()
@@ -294,19 +299,12 @@ impl ScrollArea {
     /// 스크롤바를 강제로 보이거나 숨긴다 (갤러리 캡처용).
     pub fn force_bar(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.hide_at = None;
-        self.shown.jump(if shown { 1.0 } else { 0.0 });
+        self.shown.jump(f32::from(shown));
         cx.notify();
     }
 
     fn set_shown(&mut self, shown: bool, now: Instant) {
-        let target = if shown { 1.0 } else { 0.0 };
-        if self.shown.target() == target {
-            return;
-        }
-        // 전환 시간이 방향마다 달라서 지금 값에서 새 전환을 만든다.
-        let mut t = Transition::new(self.shown.value(now), if shown { MS_SHOW } else { MS_HIDE }, Easing::EASE);
-        t.set(target, now);
-        self.shown = t;
+        self.shown.retarget(f32::from(shown), if shown { MS_SHOW } else { MS_HIDE }, Easing::EASE, now);
     }
 
     /// 스크롤바를 보이고 2초 뒤에 숨기도록 건다.
@@ -326,23 +324,16 @@ impl ScrollArea {
             loop {
                 let wait = this.update(cx, |t, cx| {
                     let now = Instant::now();
-                    match t.hide_at {
-                        Some(at) if now < at => Some(at - now),
-                        Some(_) => {
-                            t.hide_at = None;
-                            // 포인터가 올라와 있거나 끄는 중이면 그대로 둔다.
-                            if !t.bar_hovered && t.drag.is_none() {
-                                t.set_shown(false, now);
-                                cx.notify();
-                            }
-                            t.hide_loop = false;
-                            None
-                        }
-                        None => {
-                            t.hide_loop = false;
-                            None
-                        }
+                    if let Some(at) = t.hide_at.filter(|at| now < *at) {
+                        return Some(at - now);
                     }
+                    // 포인터가 올라와 있거나 끄는 중이면 그대로 둔다.
+                    if t.hide_at.take().is_some() && !t.bar_hovered && t.drag.is_none() {
+                        t.set_shown(false, now);
+                        cx.notify();
+                    }
+                    t.hide_loop = false;
+                    None
                 });
                 match wait {
                     Ok(Some(wait)) => cx.background_executor().timer(wait).await,
@@ -354,8 +345,7 @@ impl ScrollArea {
     }
 
     fn set_hot(&mut self) {
-        let hot = self.bar_hovered || self.drag.is_some();
-        self.hot.set(if hot { 1.0 } else { 0.0 }, Instant::now());
+        self.hot.set(f32::from(self.bar_hovered || self.drag.is_some()), Instant::now());
     }
 
     /// 스크롤바의 창 좌표 사각형.
@@ -431,11 +421,9 @@ impl Render for ScrollArea {
 
         // 페이드와 손잡이는 이번 프레임의 스크롤 범위로 그린다. 범위는 prepaint에서야 정해진다.
         let (handle, view, overflowing) = (self.handle.clone(), self.view.clone(), self.overflowing.clone());
-        let (spec, fade, bar, dragging) = (self.spec, self.fade, self.bar, self.drag.is_some());
-        let fade_bottom = self.fade_bottom;
+        let (spec, fade, fade_bottom, bar, dragging) = (self.spec, self.fade, self.fade_bottom, self.bar, self.drag.is_some());
         let entity = cx.entity();
-        let for_prepaint = entity.clone();
-        let for_wheel = entity.clone();
+        let (for_prepaint, for_wheel) = (entity.clone(), entity.clone());
         let overlay = canvas(
             move |b, window, _| {
                 view.set(b);
@@ -448,17 +436,7 @@ impl Render for ScrollArea {
             },
             move |b, (handle, hitbox), window, _| {
                 // 휠은 여기서 받아 부드럽게 옮기고, 기본 처리는 막는다. 이 칸이 눌려 있지 않으면 지나간다.
-                let wheel_target = for_wheel.clone();
-                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
-                        if dy != 0.0 {
-                            let precise = ev.delta.precise();
-                            wheel_target.update(cx, |this, cx| this.on_wheel(dy, precise, cx));
-                            cx.stop_propagation();
-                        }
-                    }
-                });
+                on_wheel(window, hitbox, move |dy, precise, cx| for_wheel.update(cx, |this, cx| this.on_wheel(dy, precise, cx)));
                 let max = scroll_range(&handle);
                 let top = (-f32::from(handle.offset().y)).clamp(0.0, max);
                 if let Some(c) = fade {
@@ -502,10 +480,7 @@ impl Render for ScrollArea {
                 }
             },
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        .cover();
 
         let mut root = div().relative().size_full().child(body).child(overlay);
         if self.bar {

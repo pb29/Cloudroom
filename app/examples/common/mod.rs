@@ -6,7 +6,7 @@ use cloudroom_core::shim::{AppHandle, CoreEvent};
 use gpui::*;
 use std::{
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
@@ -27,8 +27,13 @@ impl Global for Keep {}
 
 /// 기준 크기의 창 설정. 제목을 주면 제목 줄에 적는다.
 pub fn window_options(title: Option<&str>, cx: &App) -> WindowOptions {
+    sized_options(title, WINDOW, cx)
+}
+
+/// 크기를 정한 창 설정.
+pub fn sized_options(title: Option<&str>, (w, h): (f32, f32), cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),
         titlebar: title.map(|title| TitlebarOptions { title: Some(title.to_string().into()), ..Default::default() }),
         ..Default::default()
     }
@@ -83,6 +88,18 @@ impl Stage {
     }
 }
 
+/// 찍힌 BGRA8 이미지를 PNG로 저장한다.
+pub fn save_png(img: &BgraImage, path: &Path) {
+    let size = img.size();
+    let mut rgba = Vec::with_capacity(img.as_bytes().len());
+    for p in img.pixels() {
+        rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]); // BGRA -> RGBA
+    }
+    let raw = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba).expect("pixel buffer matches dimensions");
+    let mut file = std::fs::File::create(path).expect("save");
+    image::DynamicImage::ImageRgba8(raw).write_to(&mut file, image::ImageFormat::Png).expect("save");
+}
+
 /// 창을 다시 그려 PNG로 저장한다. 숨은 창은 저절로 다시 그리지 않으므로 찍기 전에 두 번 그린다.
 pub fn capture(cx: &mut AsyncApp, handle: AnyWindowHandle, path: &Path) -> bool {
     let image = cx
@@ -96,7 +113,7 @@ pub fn capture(cx: &mut AsyncApp, handle: AnyWindowHandle, path: &Path) -> bool 
         .and_then(|result| result);
     match image {
         Ok(image) => {
-            image.save(path).expect("save");
+            save_png(&image, path);
             true
         }
         Err(error) => {
@@ -104,6 +121,51 @@ pub fn capture(cx: &mut AsyncApp, handle: AnyWindowHandle, path: &Path) -> bool 
             false
         }
     }
+}
+
+/// 갤러리의 창과 그림을 저장할 폴더.
+pub struct Shots {
+    pub handle: AnyWindowHandle,
+    dir: PathBuf,
+}
+
+impl Shots {
+    /// 조금 기다렸다가 창을 찍어 `<name>.png`로 저장한다.
+    pub async fn take(&self, cx: &mut AsyncApp, name: &str, wait_ms: u64) {
+        wait(cx, wait_ms).await;
+        let path = self.dir.join(format!("{name}.png"));
+        if capture(cx, self.handle, &path) {
+            println!("saved {}", path.display());
+        }
+    }
+
+    /// 창에서 할 일을 한다. 장면을 준비할 때 쓴다.
+    pub fn window<R>(&self, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) {
+        let _ = cx.update(|cx| cx.update_window(self.handle, |_, window, cx| f(window, cx)));
+    }
+}
+
+/// 갤러리를 띄운다. 첫 인자로 폴더를 주면 `shoot`이 장면을 찍은 뒤 끝내고, 없으면 창을 닫을 때까지 둔다.
+pub fn gallery<V: Render + 'static>(
+    options: impl FnOnce(&App) -> WindowOptions + 'static,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    shoot: impl AsyncFnOnce(&mut AsyncApp, &Shots, Entity<V>) + 'static,
+) {
+    let out = std::env::args().nth(1).map(PathBuf::from);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
+        cloudroom_app::font::init(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = options(cx);
+        let (handle, view) = cloudroom_app::open_window(options, cx, build).expect("window");
+        let Some(dir) = out else { return };
+        cx.spawn(async move |cx| {
+            std::fs::create_dir_all(&dir).ok();
+            shoot(cx, &Shots { handle, dir }, view).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
 }
 
 /// 정해진 시간만큼 기다린다. 사라지는 것, 일어나지 않아야 하는 것, 애니메이션이 끝나기를 볼 때만 쓴다.

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! 한 번만 보여주는 안내의 기록을 파일에 남긴다.
 
 use std::path::PathBuf;

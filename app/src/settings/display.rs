@@ -1,13 +1,14 @@
 //! 설정의 디스플레이 탭: 테마 고르기와 채팅 글자 크기 (main.js L1603-1630, chatSampleMarkup).
-use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT, WIDE_W};
-use crate::ui::dropdown::BUTTON_H;
+use super::rows::{edit_on_select, sync_dropdown, Toggle, Ui, ROW_LEFT, WIDE_W};
 use super::{Choices, Model, TabEvent};
 use crate::emoji;
+use crate::font;
+use crate::home::clock_now;
 use crate::theme::ThemeId;
-use crate::ui::style::Unit;
-use crate::ui::dropdown::{Dropdown, DropdownEvent};
+use crate::ui::dropdown::{Dropdown, BUTTON_H};
 use crate::ui::slider::{Slider, SliderEvent};
-use cloudroom_logic::format::{format_clock, local_time, LocalDateTime};
+use crate::ui::style::Unit;
+use cloudroom_logic::format::format_clock;
 use cloudroom_logic::layout::{chat_percent, chat_zoom, CHAT_SCALE_MAX, CHAT_SCALE_MIN};
 use cloudroom_logic::settings::Settings;
 use gpui::*;
@@ -25,12 +26,6 @@ pub fn light_choice(saved: &str) -> ThemeId {
 
 fn choices(ids: &[ThemeId]) -> Choices {
     ids.iter().map(|id| (id.setting().into(), id.name().into())).collect()
-}
-
-/// 지금의 로컬 시각. 채팅 예시의 시계에 쓴다.
-fn clock_now() -> LocalDateTime {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    local_time(secs, cloudroom_core::local_utc_offset_seconds())
 }
 
 /// 디스플레이 탭.
@@ -51,13 +46,7 @@ impl DisplayTab {
         let sync = Toggle::new(&model, |s| s.system_theme, |s, v| s.system_theme = v, cx);
         let mut dropdown = |ids: &[ThemeId], selected: ThemeId, set: fn(&mut Settings, String)| {
             let d = cx.new(|cx| Dropdown::new(Unit::Stage, theme, choices(ids), cx).with_selected(selected.setting()).with_clip(clip.clone()));
-            cx.subscribe(&d, move |_, _, ev: &DropdownEvent, cx| {
-                if let DropdownEvent::Selected(id) = ev {
-                    let id = id.to_string();
-                    cx.emit(TabEvent::edit(move |s| set(s, id.clone())));
-                }
-            })
-            .detach();
+            edit_on_select(&d, move |s, id| set(s, id.to_owned()), cx);
             d
         };
         let s = &model.settings;
@@ -67,37 +56,21 @@ impl DisplayTab {
             dropdown(&[ThemeId::Darkcloud], ThemeId::Darkcloud, |s, id| s.dark_theme = id),
         ];
         let percent = chat_percent(s.chat_scale);
-        let chat_scale = cx.new(|cx| {
-            let mut slider = Slider::new(CHAT_SCALE_MIN, CHAT_SCALE_MAX, 1.0, Unit::Stage, theme);
-            slider.set_value(percent, cx);
-            slider
-        });
+        let chat_scale = cx.new(|_| Slider::new(CHAT_SCALE_MIN, CHAT_SCALE_MAX, 1.0, Unit::Stage, theme).with_value(percent));
         // 끄는 동안에는 예시만 따라가고, 놓을 때 저장한다.
-        cx.subscribe(&chat_scale, |_, _, ev: &SliderEvent, cx| {
-            cx.emit(match *ev {
-                SliderEvent::Changed(v) => TabEvent::drag(move |s| s.chat_scale = v as u32),
-                SliderEvent::Committed(v) => TabEvent::edit(move |s| s.chat_scale = v as u32),
-            });
-        })
-        .detach();
-        let installed = crate::font::installed();
-        let items: Choices = crate::font::CHOICES.iter().map(|c| (c.id.into(), c.label.into())).collect();
-        let missing = crate::font::CHOICES.iter().filter(|c| !crate::font::is_installed(c, installed)).map(|c| c.id.into()).collect();
-        let selected = crate::font::effective_choice(s.font.as_deref(), installed);
+        cx.subscribe(&chat_scale, |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, |s, v| s.chat_scale = v as u32))).detach();
+        let installed = font::installed();
+        let items: Choices = font::CHOICES.iter().map(|c| (c.id.into(), c.label.into())).collect();
+        let missing = font::CHOICES.iter().filter(|c| !font::is_installed(c, installed)).map(|c| c.id.into()).collect();
+        let selected = font::effective_choice(s.font.as_deref(), installed);
         let font = cx.new(|cx| {
-            let mut d = Dropdown::new(Unit::Stage, theme, items, cx).with_clip(clip.clone()).with_unavailable(missing, "설치되어 있지 않습니다");
-            if let Some(id) = selected {
-                d = d.with_selected(id);
+            let d = Dropdown::new(Unit::Stage, theme, items, cx).with_clip(clip.clone()).with_unavailable(missing, "설치되어 있지 않습니다");
+            match selected {
+                Some(id) => d.with_selected(id),
+                None => d,
             }
-            d
         });
-        cx.subscribe(&font, |_, _, ev: &DropdownEvent, cx| {
-            if let DropdownEvent::Selected(id) = ev {
-                let id = id.to_string();
-                cx.emit(TabEvent::edit(move |s| s.font = Some(id.clone())));
-            }
-        })
-        .detach();
+        edit_on_select(&font, |s, id| s.font = Some(id.to_owned()), cx);
         Self { model, sync, themes, chat_scale, font }
     }
 
@@ -111,18 +84,10 @@ impl DisplayTab {
         for (d, id) in self.themes.iter().zip(selected) {
             sync_dropdown(d, id.setting(), theme, cx);
         }
-        if let Some(id) = crate::font::effective_choice(s.font.as_deref(), crate::font::installed()) {
+        if let Some(id) = font::effective_choice(s.font.as_deref(), font::installed()) {
             sync_dropdown(&self.font, id, theme, cx);
         }
-        let percent = chat_percent(s.chat_scale);
-        self.chat_scale.update(cx, |slider, cx| {
-            if slider.value() != percent {
-                slider.set_value(percent, cx);
-            }
-            if let Some(theme) = theme {
-                slider.set_theme(theme, cx);
-            }
-        });
+        self.chat_scale.update(cx, |slider, cx| slider.sync(chat_percent(s.chat_scale), theme, cx));
         cx.notify();
     }
 
@@ -161,13 +126,7 @@ impl Render for DisplayTab {
             .child(div().flex_none().mt(ui.u(14.0)).ml(ui.u(ROW_LEFT)).child("채팅 메시지 크기"))
             .child(div().flex_none().mt(ui.u(8.0)).ml(ui.u(ROW_LEFT)).child(self.chat_scale.clone()))
             .child(
-                ui.row(25.0, WIDE_W, BUTTON_H).items_start()
-                    .child(
-                        div().flex().flex_col()
-                            .child(div().line_height(ui.u(BUTTON_H)).child("글꼴"))
-                            .child(div().mt(ui.u(-8.0)).text_color(ui.t.hl_text_soft).text_size(ui.u(14.0)).line_height(ui.u(20.0)).child("Cloudroom에서 사용할 글꼴을 선택합니다.")),
-                    )
-                    .child(self.font.clone()),
+                ui.hinted_row(25.0, WIDE_W, BUTTON_H, "글꼴", "Cloudroom에서 사용할 글꼴을 선택합니다.").child(self.font.clone()),
             )
     }
 }

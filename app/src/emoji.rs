@@ -23,8 +23,11 @@ fn raster_for(size: f32) -> u32 {
     (wanted.div_ceil(RASTER_STEP) * RASTER_STEP).max(RASTER_MIN)
 }
 
+/// 이름과 래스터 크기로 찾는 이모지 그림 캐시.
+type EmojiCache = HashMap<(String, u32), Option<Arc<Image>>>;
+
 thread_local! {
-    static CACHE: RefCell<HashMap<(String, u32), Option<Arc<Image>>>> = RefCell::default();
+    static CACHE: RefCell<EmojiCache> = RefCell::default();
 }
 
 /// 태그 안에서 `name="..."` 또는 `name='...'` 속성을 지운다. `stroke-width`처럼 이름이 이어진 것은 건드리지 않는다.
@@ -59,12 +62,17 @@ pub fn sized_svg(source: &str, raster: u32) -> String {
     format!("{}<svg width=\"{raster}\" height=\"{raster}\"{tag}{}", &source[..start], &source[start + len..])
 }
 
+/// 폴더 하나에서 이모지의 파일을 찾는다.
+fn file(folder: &str, id: &str, ext: &str) -> Option<&'static [u8]> {
+    embedded::find(embedded::emoji_folder(folder), &format!("{id}.{ext}"))
+}
+
 /// 이모지의 SVG 원본. 알림 아이콘을 만들 때 쓴다.
 pub fn svg_source(id: &str) -> Option<&'static str> {
     if !valid_id(id) {
         return None;
     }
-    FOLDERS.iter().find_map(|folder| embedded::find(embedded::emoji_folder(folder), &format!("{id}.svg"))).and_then(|bytes| std::str::from_utf8(bytes).ok())
+    FOLDERS.iter().find_map(|folder| file(folder, id, "svg")).and_then(|bytes| std::str::from_utf8(bytes).ok())
 }
 
 /// id가 파일 이름으로만 쓰이게 한다.
@@ -77,14 +85,13 @@ fn load(id: &str, raster: u32) -> Option<Arc<Image>> {
         return None;
     }
     for folder in FOLDERS {
-        let table = embedded::emoji_folder(folder);
-        if let Some(text) = embedded::find(table, &format!("{id}.svg")).and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+        if let Some(text) = file(folder, id, "svg").and_then(|bytes| std::str::from_utf8(bytes).ok()) {
             // SVG는 필요한 크기로 바로 그린다. 확대·축소 없이 벡터에서 곱게 그려진다.
             let png = crate::chat_icons::svg_to_png(text, raster)?;
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+            return Some(Arc::new(Image::from_bytes(ImageFormat::PNG, png)));
         }
-        if let Some(bytes) = embedded::find(table, &format!("{id}.png")) {
-            return Some(Arc::new(Image::from_bytes(ImageFormat::Png, shrunk_png(bytes, raster))));
+        if let Some(bytes) = file(folder, id, "png") {
+            return Some(Arc::new(Image::from_bytes(ImageFormat::PNG, shrunk_png(bytes, raster))));
         }
     }
     None
@@ -124,9 +131,10 @@ fn folder_ids(folder: &str) -> Vec<String> {
 }
 
 /// 고르는 창의 순서: 프로필 이모지 다음에 직접 만든 이모지 (emojiIds, main.js L23).
-pub fn picker_order(profile: Vec<String>, custom: Vec<String>) -> Vec<String> {
-    let custom: Vec<String> = custom.into_iter().filter(|id| !profile.contains(id)).collect();
-    profile.into_iter().chain(custom).collect()
+fn picker_order(mut ids: Vec<String>, mut custom: Vec<String>) -> Vec<String> {
+    custom.retain(|id| !ids.contains(id));
+    ids.append(&mut custom);
+    ids
 }
 
 /// 고르는 창에 나오는 이모지 id.

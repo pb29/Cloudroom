@@ -2,6 +2,7 @@
 // 채팅은 서버 소켓을 읽는 Rust가 직접 기록하므로 창이 숨겨져 있거나 WebView가 잠들어 있어도 빠지지 않는다.
 // 화면(JS)은 구름에 들어갈 때 입장 응답(joined)에 실려 오는 기록(history)만 받는다.
 // 텍스트 편집기로 열어도 내용을 알아볼 수 없게 바이트를 뒤섞어 저장한다. 암호화가 아니라 단순히 가리는 용도다.
+use crate::{lock, read_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
@@ -41,11 +42,11 @@ static ACTIVE: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// 채팅 기록의 주인을 알린다. None이면 로그인하지 않은 상태라 기록을 남기지도, 보여 주지도 않는다.
 pub fn set_owner(owner: Option<String>) {
-    *OWNER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = owner;
+    *lock(&OWNER) = owner;
 }
 
 fn owner() -> Option<String> {
-    OWNER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    lock(&OWNER).clone()
 }
 
 // 저장 키. 주인이 다르면 같은 구름 코드라도 기록이 섞이지 않는다.
@@ -85,7 +86,7 @@ fn save(store: &Store) -> Result<(), String> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
     let mut bytes = serde_json::to_vec(store).map_err(|e| e.to_string())?;
     scramble(&mut bytes);
-    if fs::read(&path).map(|current| current == bytes).unwrap_or(false) { return Ok(()); }
+    if fs::read(&path).is_ok_and(|current| current == bytes) { return Ok(()); }
     let temp = path.with_extension("tmp");
     fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
     fs::rename(&temp, &path).map_err(|e| e.to_string())
@@ -98,7 +99,7 @@ fn save_logged(store: &Store) {
 /// 나간 지 보관 시간이 지난 구름의 기록을 지운다. 들어와 있는 구름(나간 시각이 없는 구름)은 건드리지 않는다. 지운 구름이 있으면 true.
 fn expire(store: &mut Store, now: u64) -> bool {
     let before = store.rooms.len();
-    store.rooms.retain(|_, room| room.left_at.map(|left| now.saturating_sub(left) <= CHAT_TTL_MS).unwrap_or(true));
+    store.rooms.retain(|_, room| room.left_at.is_none_or(|left| now.saturating_sub(left) <= CHAT_TTL_MS));
     store.rooms.len() != before
 }
 
@@ -145,39 +146,22 @@ fn push_unique(log: &mut Vec<Value>, entry: Value) {
     if !log.iter().any(|existing| same_entry(existing, &entry)) { log.push(entry); }
 }
 
-// 예전 방식(WebView localStorage)으로 저장된 구름별 기록({구름 코드: {log, leftAt}})에서 보관 시간이 지나지 않은 구름만 합친다. 이미 있는 구름은 같은 채팅을 건너뛰고 시간순으로 이어 붙인다.
-fn merge_rooms(store: &mut Store, legacy: serde_json::Map<String, Value>, now: u64) {
-    for (code, item) in legacy {
-        let Some(entries) = item.get("log").and_then(Value::as_array) else { continue };
-        if entries.is_empty() { continue; }
-        // 보관 시간이 지난 구름은 가져오지 않는다.
-        if item.get("leftAt").and_then(Value::as_u64).map(|left| now.saturating_sub(left) > CHAT_TTL_MS).unwrap_or(false) { continue; }
-        let is_new = !store.rooms.contains_key(&code);
-        let room = store.rooms.entry(code).or_default();
-        if is_new { room.left_at = Some(item.get("leftAt").and_then(Value::as_u64).unwrap_or(now)); }
-        for entry in entries { push_unique(&mut room.log, entry.clone()); }
-        room.log.sort_by_key(|entry| entry.get("time").and_then(Value::as_u64).unwrap_or(0));
-        trim(&mut room.log);
-    }
-}
-
 // 서버가 자리를 맡아 두는 시간. src/seat-returns.js의 LEFT_GRACE_MS와 같아야 한다.
 const LEFT_GRACE_MS: u64 = 5 * 60 * 1000;
 
 fn modified_within(path: &std::path::Path, now: u64, limit: u64) -> bool {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|elapsed| now.saturating_sub(elapsed.as_millis() as u64) <= limit)
-        .unwrap_or(false)
+        .is_some_and(|elapsed| now.saturating_sub(elapsed.as_millis() as u64) <= limit)
 }
 
 // 예전 session.json에서 아직 유효한 값만 남긴다. 재입장 키는 나간 뒤 LEFT_GRACE_MS 안에서만, 복귀 정보는 만료 전까지만, 입장권은 파일이 보관 시간 안에 저장된 경우에만 쓴다.
 fn valid_session(session: Value, now: u64, ticket_fresh: bool) -> Value {
     let Value::Object(mut map) = session else { return Value::Null };
-    let resumable = map.get("leftAt").and_then(Value::as_u64).map(|left| now.saturating_sub(left) < LEFT_GRACE_MS).unwrap_or(false);
+    let resumable = map.get("leftAt").and_then(Value::as_u64).is_some_and(|left| now.saturating_sub(left) < LEFT_GRACE_MS);
     if !resumable { for key in ["resumeCode", "resumeKey", "leftAt"] { map.remove(key); } }
     if let Some(Value::Array(seats)) = map.get_mut("seatReturns") {
-        seats.retain(|seat| seat.get("expiresAt").and_then(Value::as_u64).map(|expires| expires > now).unwrap_or(false));
+        seats.retain(|seat| seat.get("expiresAt").and_then(Value::as_u64).is_some_and(|expires| expires > now));
     }
     if !ticket_fresh { map.remove("roomTicket"); }
     Value::Object(map)
@@ -188,30 +172,28 @@ fn migrate_legacy(store: &mut Store) -> Vec<PathBuf> {
     let mut obsolete = Vec::new();
     let now = now_ms();
     if let Ok(path) = crate::session_path() {
-        if let Some(session) = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) {
-            if !store.session.is_object() { store.session = valid_session(session, now, modified_within(&path, now, CHAT_TTL_MS)); }
-        }
+        if let Some(session) = read_json(&path)
+            && !store.session.is_object() { store.session = valid_session(session, now, modified_within(&path, now, CHAT_TTL_MS)); }
         if path.is_file() { obsolete.push(path); }
     }
     let mut pending_paths: Vec<PathBuf> = crate::pending_saved_path().into_iter().collect();
     if let Some(parent) = crate::cache_dir().and_then(|dir| dir.parent().map(PathBuf::from)) { pending_paths.push(parent.join("pending-messages.json")); }
     for path in pending_paths {
-        let Some(saved) = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { continue };
+        let Some(saved) = read_json(&path) else { continue };
         for item in saved.get("chats").and_then(Value::as_array).into_iter().flatten() {
             let (Some(code), Some(text)) = (item.get("code").and_then(Value::as_str), item.get("text").and_then(Value::as_str)) else { continue };
             let Some(entry) = entry_from_message(text) else { continue };
             // 보관 시간이 지난 채팅은 가져오지 않는다.
-            if entry.get("time").and_then(Value::as_u64).map(|time| now.saturating_sub(time) > CHAT_TTL_MS).unwrap_or(true) { continue; }
+            if entry.get("time").and_then(Value::as_u64).is_none_or(|time| now.saturating_sub(time) > CHAT_TTL_MS) { continue; }
             let room = store.rooms.entry(code.to_owned()).or_default();
             push_unique(&mut room.log, entry);
             room.log.sort_by_key(|entry| entry.get("time").and_then(Value::as_u64).unwrap_or(0));
             trim(&mut room.log);
         }
-        if modified_within(&path, now, CHAT_TTL_MS) {
-            if let Some(ticket) = saved.get("ticket").and_then(|item| item.get("text")).and_then(Value::as_str).and_then(|text| serde_json::from_str::<Value>(text).ok()) {
+        if modified_within(&path, now, CHAT_TTL_MS)
+            && let Some(ticket) = saved.get("ticket").and_then(|item| item.get("text")).and_then(Value::as_str).and_then(|text| serde_json::from_str::<Value>(text).ok()) {
                 set_ticket(store, &ticket);
             }
-        }
         obsolete.push(path);
     }
     obsolete
@@ -228,7 +210,7 @@ fn set_ticket(store: &mut Store, message: &Value) {
 fn mark_unfinished_rooms_as_left(store: &mut Store, now: u64) {
     let closed_at = if store.last_alive > 0 { store.last_alive.min(now) } else { now };
     for room in store.rooms.values_mut() {
-        if room.left_at.is_none() { room.left_at = Some(closed_at); }
+        room.left_at.get_or_insert(closed_at);
     }
     store.last_alive = now;
 }
@@ -241,16 +223,15 @@ fn load() -> Store {
     let now = now_ms();
     let obsolete = migrate_legacy(&mut store);
     mark_unfinished_rooms_as_left(&mut store, now);
-    if !obsolete.is_empty() {
-        // 새 파일에 저장된 것을 확인한 뒤에만 예전 파일을 지운다.
-        if save(&store).is_ok() { for path in obsolete { let _ = fs::remove_file(path); } }
+    // 새 파일에 저장된 것을 확인한 뒤에만 예전 파일을 지운다.
+    if !obsolete.is_empty() && save(&store).is_ok() {
+        for path in obsolete { let _ = fs::remove_file(path); }
     }
     store
 }
 
 fn with<R>(action: impl FnOnce(&mut Store) -> R) -> R {
-    let mut guard = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    action(guard.get_or_insert_with(load))
+    action(lock(&STORE).get_or_insert_with(load))
 }
 
 pub(crate) fn session_values() -> Value {
@@ -281,9 +262,8 @@ pub(crate) fn record_chat(room: &str, text: &str) {
 
 // 지금 들어와 있는 구름이면 들어올 때 정한 키를, 아니면 현재 주인의 키를 돌려준다. 주인이 없으면 None.
 fn key_for(code: &str) -> Option<String> {
-    if let Some((active_code, key)) = ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
-        if active_code == code { return Some(key.clone()); }
-    }
+    if let Some((active_code, key)) = lock(&ACTIVE).as_ref()
+        && active_code == code { return Some(key.clone()); }
     owner().map(|owner| room_key(&owner, code))
 }
 
@@ -294,7 +274,7 @@ pub(crate) fn attach_history(text: &str) -> String {
     if message.get("t").and_then(Value::as_str) != Some("joined") { return text.to_owned(); }
     let Some(code) = message.get("code").and_then(Value::as_str).map(str::to_owned) else { return text.to_owned() };
     let key = owner().map(|owner| room_key(&owner, &code));
-    *ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = key.clone().map(|key| (code.clone(), key));
+    *lock(&ACTIVE) = key.clone().map(|key| (code.clone(), key));
     let history = match key {
         Some(key) => with(|store| {
             claim_legacy(store, &key, &code);
@@ -315,23 +295,13 @@ pub(crate) fn mark_left(room: &str) {
     if room.is_empty() { return; }
     let Some(key) = key_for(room) else { return };
     {
-        let mut active = ACTIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = lock(&ACTIVE);
         if active.as_ref().is_some_and(|(code, _)| code == room) { *active = None; }
     }
     with(|store| {
         if let Some(room) = store.rooms.get_mut(&key) {
             room.left_at = Some(now_ms());
         }
-        save_logged(store);
-    });
-}
-
-// 예전 버전이 WebView 저장소(localStorage)에 남긴 채팅 기록을 한 번 옮겨 담는다.
-pub fn import_chat_cache(cache: String) {
-    let Ok(Value::Object(legacy)) = serde_json::from_str::<Value>(&cache) else { return };
-    with(|store| {
-        let now = now_ms();
-        merge_rooms(store, legacy, now);
         save_logged(store);
     });
 }
@@ -357,22 +327,6 @@ mod tests {
         assert_eq!(entry["time"], 1700000000000u64);
         assert!(entry_from_message(r#"{"t":"chat","text":""}"#).is_none());
         assert!(entry_from_message(r#"{"t":"members"}"#).is_none());
-    }
-
-    #[test]
-    fn legacy_rooms_merge_without_duplicates_in_time_order() {
-        let mut store = Store::default();
-        store.rooms.insert("ABCD".into(), Room { log: vec![json!({"time": 20, "cid": "a", "text": "second"})], left_at: None });
-        let legacy = json!({
-            "ABCD": { "log": [{"time": 10, "cid": "a", "text": "first"}, {"time": 20, "cid": "a", "text": "second"}], "leftAt": 5 },
-            "WXYZ": { "log": [{"time": 1, "cid": "b", "text": "other"}], "leftAt": 7 },
-        });
-        let Value::Object(legacy) = legacy else { unreachable!() };
-        merge_rooms(&mut store, legacy, 100);
-        let texts: Vec<&str> = store.rooms["ABCD"].log.iter().map(|entry| entry["text"].as_str().unwrap()).collect();
-        assert_eq!(texts, ["first", "second"]);
-        assert_eq!(store.rooms["ABCD"].left_at, None);
-        assert_eq!(store.rooms["WXYZ"].left_at, Some(7));
     }
 
     fn room(left_at: Option<u64>) -> Room {

@@ -5,7 +5,6 @@ use cloudroom_app::home::Home;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use gpui::*;
-use std::path::PathBuf;
 
 mod common;
 
@@ -70,10 +69,7 @@ impl Render for Gallery {
                     "2" => this.open(Dialog::Leave, window, cx),
                     "3" => this.open(Dialog::Logout, window, cx),
                     "4" => this.open(Dialog::Guest, window, cx),
-                    "t" => {
-                        let next = common::next_theme(this.theme);
-                        this.set_theme(next, cx);
-                    }
+                    "t" => this.set_theme(common::next_theme(this.theme), cx),
                     _ => {}
                 }
             }))
@@ -84,34 +80,24 @@ impl Render for Gallery {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        let options = common::window_options(Some("gallery_modal"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| {
+    common::gallery(
+        |cx| common::window_options(Some("gallery_modal"), cx),
+        |window, cx| cx.new(|cx| {
             let home = cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx));
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             Gallery { home, modal: None, theme: ThemeId::Cloudroom, focus }
-        })).expect("window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        }),
+        async |cx, shots, gallery| {
             for (tname, id) in common::themes() {
                 for (name, d) in Dialog::ALL {
-                    let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| {
+                    shots.window(cx, |window, cx| gallery.update(cx, |g, cx| {
                         g.set_theme(id, cx);
                         g.open(d, window, cx);
-                    })));
-                    common::wait(cx, 700).await;
-                    // 가려진 창은 스스로 다시 그리지 않으므로 직접 한 번 그린 뒤 찍는다.
-                    let p = dir.join(format!("{name}__{tname}.png"));
-                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                    }));
+                    shots.take(cx, &format!("{name}__{tname}"), 700).await;
                 }
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }

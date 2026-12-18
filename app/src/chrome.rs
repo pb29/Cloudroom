@@ -4,8 +4,9 @@
 //! 화면들은 무대 위치를 `home::Stage::fit(window.viewport_size())`로 구하기만 하면 된다.
 use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
+use crate::ui::style::Layout;
 use cloudroom_logic::layout;
-use gpui::*;
+use gpui::{prelude::FluentBuilder as _, *};
 
 /// 표시줄 높이(px). Windows 밖에서는 기본 제목 표시줄을 쓰므로 0이다.
 pub const fn height() -> f32 {
@@ -29,30 +30,23 @@ pub fn titlebar_options(title: &'static str) -> TitlebarOptions {
 const BUTTON_W: f32 = 46.0;
 
 /// 제목 표시줄. Windows가 아니면 아무것도 그리지 않는다.
-pub fn bar(theme: &Theme, window: &Window) -> AnyElement {
+pub fn bar(theme: &Theme) -> AnyElement {
     if !cfg!(windows) {
         return div().into_any_element();
     }
     // 하늘색 바탕에서는 흰 글씨, 먹구름에서는 본문 글자색이다.
     let fg = if theme.pal.dark { theme.hl_text } else { theme.on_accent };
-    let hover = Rgba { a: if theme.pal.dark { 0.12 } else { 0.22 }, ..rgba(layout_white()) };
-    let glyph_font = "Segoe MDL2 Assets";
-    let _ = window;
+    let hover = Rgba { a: if theme.pal.dark { 0.12 } else { 0.22 }, ..rgba(cloudroom_logic::palette::WHITE) };
     // 최대화 단추는 흐리게만 보인다. 지금의 Cloudroom은 최대화를 지원하지 않아서 눌러도 아무 일이 없다.
     let control = |id: &'static str, area: Option<WindowControlArea>, glyph: &'static str, hover_bg: Rgba, hover_fg: Option<Rgba>| {
         let enabled = area.is_some();
-        let base = div().id(id);
-        let base = match area {
-            Some(area) => base.window_control_area(area),
-            None => base,
-        };
-        base
+        div()
+            .id(id)
+            .when_some(area, |d, area| d.window_control_area(area))
             .w(px(BUTTON_W))
             .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(glyph_font)
+            .centered()
+            .font_family("Segoe MDL2 Assets")
             .text_size(px(10.0))
             .text_color(if enabled { fg } else { Rgba { a: 0.4, ..fg } })
             .hover(move |s| {
@@ -98,8 +92,4 @@ pub fn bar(theme: &Theme, window: &Window) -> AnyElement {
         .child(control("tb-max", None, "\u{E922}", hover, None))
         .child(control("tb-close", Some(WindowControlArea::Close), "\u{E8BB}", close_bg, Some(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })))
         .into_any_element()
-}
-
-fn layout_white() -> cloudroom_logic::palette::Rgba {
-    cloudroom_logic::palette::WHITE
 }

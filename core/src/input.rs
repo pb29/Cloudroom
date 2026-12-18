@@ -1,7 +1,7 @@
 #[cfg(not(windows))]
 use rdev::{Button, EventType, Key};
 use serde::Serialize;
-use std::{collections::{HashMap, HashSet}, sync::Mutex};
+use std::{collections::{HashMap, HashSet}, sync::{LazyLock, Mutex}};
 #[cfg(not(windows))]
 use std::{sync::Arc, time::{Duration, Instant}};
 use crate::shim::{AppHandle, Emitter};
@@ -20,37 +20,31 @@ const HOLD_AFTER_MS: u64 = 150;
 type ClickEmit = std::sync::Arc<dyn Fn(u8) + Send + Sync>;
 
 // 버튼 번호 -> (누른 순번, hold 소리를 이미 냈는지)
-fn clicks() -> &'static Mutex<HashMap<u8, (u64, bool)>> {
-    static CLICKS: std::sync::OnceLock<Mutex<HashMap<u8, (u64, bool)>>> = std::sync::OnceLock::new();
-    CLICKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
+static CLICKS: LazyLock<Mutex<HashMap<u8, (u64, bool)>>> = LazyLock::new(Default::default);
 
 // 일반·hold·release 소리가 모두 있는 입력의 일반 소리 번호. 프런트엔드가 선택한 사운드팩에 맞춰 알려 준다.
 // 여기에 없는 입력은 기다리지 않고 누르는 즉시 일반 소리를 내고, 뗄 때는 소리를 내지 않는다.
-fn split_clicks() -> &'static Mutex<HashSet<u8>> {
-    static SPLIT: std::sync::OnceLock<Mutex<HashSet<u8>>> = std::sync::OnceLock::new();
-    SPLIT.get_or_init(|| Mutex::new(HashSet::new()))
-}
+static SPLIT_CLICKS: LazyLock<Mutex<HashSet<u8>>> = LazyLock::new(Default::default);
 
 pub fn set_split_clicks(kinds: Vec<u8>) {
-    if let Ok(mut set) = split_clicks().lock() {
+    if let Ok(mut set) = SPLIT_CLICKS.lock() {
         *set = kinds.into_iter().collect();
     }
 }
 
 fn click_press(button: u8, click_kind: u8, hold_kind: u8, emit: ClickEmit) {
-    if !split_clicks().lock().map(|set| set.contains(&click_kind)).unwrap_or(false) {
+    if !SPLIT_CLICKS.lock().is_ok_and(|set| set.contains(&click_kind)) {
         emit(click_kind);
         return;
     }
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let Ok(mut map) = clicks().lock() else { return };
+    let Ok(mut map) = CLICKS.lock() else { return };
     map.insert(button, (seq, false));
     drop(map);
     let _ = std::thread::Builder::new().name("cloudroom-mouse-hold".into()).spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(HOLD_AFTER_MS));
-        let Ok(mut map) = clicks().lock() else { return };
+        let Ok(mut map) = CLICKS.lock() else { return };
         if map.get(&button) == Some(&(seq, false)) {
             map.insert(button, (seq, true));
             drop(map);
@@ -60,7 +54,7 @@ fn click_press(button: u8, click_kind: u8, hold_kind: u8, emit: ClickEmit) {
 }
 
 fn click_release(button: u8, click_kind: u8, release_kind: u8, emit: ClickEmit) {
-    let state = clicks().lock().ok().and_then(|mut map| map.remove(&button));
+    let state = CLICKS.lock().ok().and_then(|mut map| map.remove(&button));
     match state {
         Some((_, true)) => emit(release_kind),
         Some((_, false)) => emit(click_kind),
@@ -91,6 +85,10 @@ struct PenContact {
 static PEN_DEVICE_STATE: OnceLock<Mutex<PenDeviceState>> = OnceLock::new();
 
 #[cfg(windows)]
+/// Registers keyboard, mouse, and digitizer pen devices so Windows delivers raw input to `hwnd`.
+///
+/// # Safety
+/// `hwnd` must be a valid window handle owned by this process; the registration lasts for the life of the process and every WM_INPUT for the registered usages is delivered to that window.
 pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app: AppHandle) {
     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
 
@@ -127,6 +125,10 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
 }
 
 #[cfg(windows)]
+/// Handles one WM_INPUT message for the devices registered by `register_raw_input`.
+///
+/// # Safety
+/// `lparam` must come from a WM_INPUT message sent to the window that registered via `register_raw_input`, and the raw input handle it carries must still be valid.
 pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
     use windows_sys::Win32::{
         Devices::HumanInterfaceDevice::{HidP_GetUsages, HidP_GetUsageValue, HidP_Input},
@@ -186,24 +188,21 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
                 } else if key.VKey == 0x09 && state.injected_ctrl {
                     Some(2) // 가로 휠: 일반 휠과 같은 소리
                 } else {
-                    raw_key_down_kind(key.VKey).filter(|kind| *kind != 49)
+                    Some(raw_key_down_kind(key.VKey)).filter(|kind| *kind != 49)
                 }
             } else if released {
                 if !state.pressed_keys.remove(&key_identity) { return; }
                 if let Some((click_kind, release_kind)) = modifier_kinds(key.VKey) {
                     // Shift/Ctrl/Alt: 짧게 눌렀다 뗐으면 일반 소리 하나, 오래 눌렀으면 release 소리를 낸다.
                     click_release((key.VKey as u8) ^ 0x80, click_kind, release_kind, key_click_emit(&state.app));
-                    None
-                } else {
-                    raw_key_release_kind(key.VKey)
                 }
+                None
             } else if state.pressed_keys.insert(key_identity) {
                 if let Some((click_kind, _)) = modifier_kinds(key.VKey) {
-                    let hold_kind = raw_key_down_kind(key.VKey).unwrap_or(49);
-                    click_press((key.VKey as u8) ^ 0x80, click_kind, hold_kind, key_click_emit(&state.app));
+                    click_press((key.VKey as u8) ^ 0x80, click_kind, raw_key_down_kind(key.VKey), key_click_emit(&state.app));
                     None
                 } else {
-                    raw_key_down_kind(key.VKey)
+                    Some(raw_key_down_kind(key.VKey))
                 }
             } else {
                 None
@@ -229,8 +228,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let flags = buttons.usButtonFlags;
         let mut kinds = Vec::with_capacity(4);
         let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
-        let click_app = state.app.clone();
-        let click_emit: ClickEmit = std::sync::Arc::new(move |kind| { emit_input(&click_app, kind); });
+        let click_emit = key_click_emit(&state.app);
         for (button, down_flag, up_flag, click_kind, hold_kind, release_kind) in [
             (0u16, 0x0001u16, 0x0002u16, 0u8, 11u8, 8u8), // left
             (1, 0x0010, 0x0020, 1, 12, 9), // middle
@@ -245,7 +243,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         }
         if flags & 0x0040 != 0 { kinds.push(4); } // XBUTTON1/back
         if flags & 0x0100 != 0 { kinds.push(5); } // XBUTTON2/forward
-        if flags & 0x0400 != 0 || flags & 0x0800 != 0 { kinds.push(2); } // wheel
+        if flags & (0x0400 | 0x0800) != 0 { kinds.push(2); } // wheel
         let app = state.app.clone();
         drop(state);
         for kind in kinds {
@@ -264,7 +262,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         Ok(state) => state,
         Err(_) => return,
     };
-    if !state.preparsed.contains_key(&device_id) {
+    if let std::collections::hash_map::Entry::Vacant(e) = state.preparsed.entry(device_id) {
         let mut size = 0u32;
         let queried = unsafe {
             GetRawInputDeviceInfoW(raw.header.hDevice, RIDI_PREPARSEDDATA, std::ptr::null_mut(), &mut size)
@@ -284,7 +282,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         if read == u32::MAX {
             return;
         }
-        state.preparsed.insert(device_id, preparsed);
+        e.insert(preparsed);
         crate::diagnostic_log("Windows pen Raw Input device descriptor loaded");
     }
     let preparsed = match state.preparsed.get(&device_id) {
@@ -336,35 +334,22 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
             };
             (status == 0).then_some(value)
         };
-        let position = match (read_position(0x0D, 0x30), read_position(0x0D, 0x31)) {
-            (Some(x), Some(y)) => Some((x, y)),
-            _ => match (read_position(0x01, 0x30), read_position(0x01, 0x31)) {
-                (Some(x), Some(y)) => Some((x, y)),
-                _ => None,
-            },
-        };
+        let read_point = |page: u16| read_position(page, 0x30).zip(read_position(page, 0x31));
+        let position = read_point(0x0D).or_else(|| read_point(0x01));
         let mut emitted_kind = None;
-        {
-            let contact = state.contacts.entry(device_id).or_default();
-            if touching && !contact.touching {
-                contact.touching = true;
-                contact.stroke_emitted = false;
-                contact.position = position;
-                emitted_kind = Some(32);
-            } else if touching {
-                let moved = position.zip(contact.position).is_some_and(|(current, previous)| current != previous);
-                if moved && !contact.stroke_emitted {
-                    contact.stroke_emitted = true;
-                    emitted_kind = Some(33);
-                }
-                if position.is_some() {
-                    contact.position = position;
-                }
-            } else if contact.touching {
-                contact.touching = false;
-                contact.stroke_emitted = false;
-                contact.position = None;
+        let contact = state.contacts.entry(device_id).or_default();
+        if !touching {
+            *contact = PenContact::default();
+        } else if !contact.touching {
+            *contact = PenContact { touching: true, stroke_emitted: false, position };
+            emitted_kind = Some(32);
+        } else {
+            let moved = position.zip(contact.position).is_some_and(|(current, previous)| current != previous);
+            if moved && !contact.stroke_emitted {
+                contact.stroke_emitted = true;
+                emitted_kind = Some(33);
             }
+            contact.position = position.or(contact.position);
         }
         if let Some(kind) = emitted_kind {
             emitted_kinds.push(kind);
@@ -401,11 +386,11 @@ fn is_alpha_vk(vk: u16) -> bool {
 }
 
 #[cfg(windows)]
-fn raw_key_down_kind(vk: u16) -> Option<u8> {
+fn raw_key_down_kind(vk: u16) -> u8 {
     if !random_alpha_rows_enabled() && is_alpha_vk(vk) {
-        return Some(random_alpha_kind());
+        return random_alpha_kind();
     }
-    Some(match vk {
+    match vk {
         0x09 => 17, // Tab
         0x14 => 18, // Caps Lock
         0x10 | 0xA0 | 0xA1 => 19, // Shift
@@ -420,7 +405,7 @@ fn raw_key_down_kind(vk: u16) -> Option<u8> {
         0x51 | 0x57 | 0x45 | 0x52 | 0x54 | 0x59 | 0x55 | 0x49 | 0x4F | 0x50 | 0xDB | 0xDD => 42,
         0x30..=0x39 | 0xBB | 0xBD => 43,
         _ => 49,
-    })
+    }
 }
 
 // Shift/Ctrl/Alt의 (일반 소리, release 소리). 이 키가 아니면 None.
@@ -440,27 +425,9 @@ fn key_click_emit(app: &AppHandle) -> ClickEmit {
     std::sync::Arc::new(move |kind| { emit_input(&app, kind); })
 }
 
-#[cfg(windows)]
-fn raw_key_release_kind(vk: u16) -> Option<u8> {
-    match vk {
-        0x10 | 0xA0 | 0xA1 => Some(46),
-        0x11 | 0xA2 | 0xA3 => Some(47),
-        0x12 | 0xA4 | 0xA5 => Some(48),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(windows, allow(dead_code))]
-struct InputEvent {
-    kind: u8,
-    velocity: u8,
-}
-
 // JS(WebView)로 보내는 입력 이벤트. 소리 재생과 서버 전송은 Rust가 먼저 처리하고,
 // 처리한 항목은 표시해서 JS가 화면 갱신만 하게 한다. (Rust가 아직 못 맡는 상황이면 표시가 꺼져 있어 JS가 예전처럼 처리한다)
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OutgoingInput {
     kind: u8,
@@ -482,7 +449,7 @@ fn emit_input(app: &AppHandle, kind: u8) {
 
 #[cfg(not(windows))]
 enum HookOutput {
-    Input(InputEvent),
+    Input(u8),
     Log(String),
 }
 
@@ -503,9 +470,7 @@ pub fn start(app: AppHandle) {
         .spawn(move || {
             while let Ok(output) = output_rx.recv() {
                 match output {
-                    HookOutput::Input(input) => {
-                        emit_input(&dispatch_app, input.kind);
-                    }
+                    HookOutput::Input(kind) => emit_input(&dispatch_app, kind),
                     HookOutput::Log(message) => crate::input_log(message),
                 }
             }
@@ -579,7 +544,7 @@ pub fn start(app: AppHandle) {
                                 last_logged.insert(label, now);
                                 let _ = output_tx.send(HookOutput::Log(format!("input hook recognized {} as sound kind {kind}", event_class(&event.event_type))));
                             }
-                            let _ = output_tx.send(HookOutput::Input(InputEvent { kind, velocity: 255 }));
+                            let _ = output_tx.send(HookOutput::Input(kind));
                         }
                     }
                 } else if interesting_event {
@@ -727,7 +692,7 @@ fn mouse_hold_index(button: Button) -> u8 {
 #[cfg(not(windows))]
 fn click_emit(output_tx: &mpsc::Sender<HookOutput>) -> ClickEmit {
     let tx = Mutex::new(output_tx.clone());
-    Arc::new(move |kind| { if let Ok(tx) = tx.lock() { let _ = tx.send(HookOutput::Input(InputEvent { kind, velocity: 255 })); } })
+    Arc::new(move |kind| { if let Ok(tx) = tx.lock() { let _ = tx.send(HookOutput::Input(kind)); } })
 }
 
 #[cfg(not(windows))]

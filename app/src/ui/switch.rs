@@ -1,8 +1,7 @@
 //! 켜고 끄는 스위치. 세션 더보기의 `.switch`와 설정의 `.toggle-row input` 두 모양을 한 부품으로 그린다.
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::style::Unit;
-use crate::ui::style::lerp_rgba as lerp;
+use crate::ui::style::{lerp_rgba as lerp, Unit};
 use gpui::*;
 use std::time::Instant;
 
@@ -83,7 +82,6 @@ pub struct Switch {
     unit: Unit,
     theme: Theme,
     checked: bool,
-    pinned: bool,
     enabled: bool,
     /// 누를 수는 있지만 꺼진 것처럼 흐리게 그린다.
     dimmed: bool,
@@ -105,7 +103,6 @@ impl Switch {
             unit,
             theme,
             checked: false,
-            pinned: false,
             enabled: true,
             dimmed: false,
             controlled: false,
@@ -126,7 +123,7 @@ impl Switch {
     pub fn set_dimmed(&mut self, dimmed: bool, cx: &mut Context<Self>) {
         if self.dimmed != dimmed {
             self.dimmed = dimmed;
-            self.hover.set(if self.hover_visible() { 1.0 } else { 0.0 }, Instant::now());
+            self.retarget_hover();
             cx.notify();
         }
     }
@@ -134,11 +131,6 @@ impl Switch {
     /// 켜짐 여부.
     pub fn checked(&self) -> bool {
         self.checked
-    }
-
-    /// 포인터가 올라와 있는지.
-    pub fn hovered(&self) -> bool {
-        self.hovered
     }
 
     /// 테마를 바꾼다.
@@ -150,19 +142,17 @@ impl Switch {
     /// 상태를 바꾼다. animate가 거짓이면 전환 없이 바로 바뀐다.
     pub fn set_checked(&mut self, checked: bool, animate: bool, cx: &mut Context<Self>) {
         self.checked = checked;
-        let target = if checked { 1.0 } else { 0.0 };
         if animate {
-            self.on.set(target, Instant::now());
+            self.on.set(f32::from(checked), Instant::now());
         } else {
-            self.on.jump(target);
+            self.on.jump(f32::from(checked));
         }
         cx.notify();
     }
 
     /// 손잡이에 고정 표시를 켜거나 끈다.
     pub fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
-        self.pinned = pinned;
-        self.pin.set(if pinned { 1.0 } else { 0.0 }, Instant::now());
+        self.pin.set(f32::from(pinned), Instant::now());
         cx.notify();
     }
 
@@ -176,15 +166,16 @@ impl Switch {
     pub fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.hovered != hovered {
             self.hovered = hovered;
-            self.hover.set(if self.hover_visible() { 1.0 } else { 0.0 }, Instant::now());
+            self.retarget_hover();
             cx.emit(SwitchEvent::Hover(hovered));
             cx.notify();
         }
     }
 
-    /// 호버 덮개를 보일지. 세션 모양은 비활성이면 없다 (css L488).
-    fn hover_visible(&self) -> bool {
-        self.hovered && !(self.variant == SwitchVariant::Session && (!self.enabled || self.dimmed))
+    /// 호버 덮개. 세션 모양은 비활성이면 없다 (css L488).
+    fn retarget_hover(&mut self) {
+        let visible = self.hovered && !(self.variant == SwitchVariant::Session && (!self.enabled || self.dimmed));
+        self.hover.set(f32::from(visible), Instant::now());
     }
 }
 
@@ -226,7 +217,6 @@ impl Render for Switch {
 
         let pin_w = pin_width(pin) * k * pin;
         let pin_cx = pin_center_x(t, m.knob);
-        let enabled = self.enabled;
 
         let mut root = div()
             .id("switch")
@@ -274,7 +264,7 @@ impl Render for Switch {
             );
         }
         // 꺼진 스위치는 반투명 (css L148)
-        if enabled { root.cursor_pointer() } else { root }
+        if self.enabled { root.cursor_pointer() } else { root }
     }
 }
 

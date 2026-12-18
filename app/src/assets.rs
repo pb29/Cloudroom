@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! 자원 폴더 찾기와 소리 카탈로그, 패치노트, 소리 상태 변환.
 
 use std::path::{Path, PathBuf};
@@ -31,41 +30,23 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::R
     Ok(())
 }
 
-/// 실행 파일에 든 소리로 카탈로그를 만든다.
-fn embedded_catalog() -> anyhow::Result<sounds::SoundCatalog> {
-    let owned: Vec<(String, Option<&[u8]>)> = crate::embedded::SOUNDS
-        .iter()
-        .filter_map(|(rel, bytes)| {
-            let name = rel.rsplit('/').next().unwrap_or("");
-            let content = if name.eq_ignore_ascii_case("pack.json") { Some(*bytes) } else if rel.ends_with(".wav") { None } else { return None };
-            Some((format!("sounds/{rel}"), content))
-        })
-        .collect();
-    Ok(sounds::SoundCatalog::build(owned.iter().map(|(path, content)| (path.as_str(), *content)))?)
+/// 폴더(비어 있으면 실행 파일)에 든 소리로 카탈로그를 만든다. 쓰지 않는 파일은 카탈로그가 거른다.
+fn try_load_catalog(resources: &Path) -> anyhow::Result<sounds::SoundCatalog> {
+    let owned: Vec<(String, Option<Vec<u8>>)> = if resources.as_os_str().is_empty() {
+        crate::embedded::SOUNDS.iter().map(|(rel, bytes)| (format!("sounds/{rel}"), is_manifest(rel).then(|| bytes.to_vec()))).collect()
+    } else {
+        let root = resources.join("sounds");
+        let mut files = Vec::new();
+        walk(&root, &root, &mut files)?;
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files.into_iter().map(|(rel, path)| Ok((format!("sounds/{rel}"), is_manifest(&rel).then(|| std::fs::read(&path)).transpose()?))).collect::<std::io::Result<_>>()?
+    };
+    Ok(sounds::SoundCatalog::build(owned.iter().map(|(path, content)| (path.as_str(), content.as_deref())))?)
 }
 
-fn try_load_catalog(resources: &Path) -> anyhow::Result<sounds::SoundCatalog> {
-    if resources.as_os_str().is_empty() {
-        return embedded_catalog();
-    }
-    let root = resources.join("sounds");
-    let mut files = Vec::new();
-    walk(&root, &root, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut owned: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-    for (rel, path) in files {
-        let name = rel.rsplit('/').next().unwrap_or("");
-        let content = if name.eq_ignore_ascii_case("pack.json") {
-            Some(std::fs::read(&path)?)
-        } else if rel.ends_with(".wav") {
-            None
-        } else {
-            continue;
-        };
-        owned.push((format!("sounds/{rel}"), content));
-    }
-    let assets = owned.iter().map(|(path, content)| (path.as_str(), content.as_deref()));
-    Ok(sounds::SoundCatalog::build(assets)?)
+/// 내용까지 읽어야 하는 파일(pack.json)인지.
+fn is_manifest(rel: &str) -> bool {
+    rel.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case("pack.json"))
 }
 
 /// `<resources>/sounds`를 훑어 소리 카탈로그를 만든다. 실패하면 알리고 빈 카탈로그를 돌려준다.
@@ -98,16 +79,16 @@ pub fn audio_settings(settings: &Settings) -> AudioSettings {
     audio
 }
 
+// 아래 둘은 core와 logic의 타입이 모양이 같아 JSON으로 옮긴다.
+
 /// 코어 소리 엔진에 넘길 카탈로그.
 pub fn core_catalog(catalog: &sounds::SoundCatalog) -> Result<cloudroom_core::soundcore::CatalogInput, String> {
-    let value = serde_json::to_value(&catalog.payload().catalog).map_err(|e| e.to_string())?;
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    serde_json::to_value(catalog.payload().catalog).and_then(serde_json::from_value).map_err(|e| e.to_string())
 }
 
 /// 코어 소리 엔진에 넘길 상태.
 pub fn core_sound_state(audio: &AudioSettings, room: &RoomState) -> Result<cloudroom_core::soundcore::SoundState, String> {
-    let value = serde_json::to_value(&build_sound_state(audio, room).state).map_err(|e| e.to_string())?;
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    serde_json::to_value(build_sound_state(audio, room).state).and_then(serde_json::from_value).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -116,6 +97,10 @@ mod tests {
 
     fn real() -> sounds::SoundCatalog {
         load_sound_catalog(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"))
+    }
+
+    fn files(catalog: &sounds::SoundCatalog) -> Vec<sounds::CatalogFilePayload> {
+        catalog.payload().catalog.files
     }
 
     #[test]
@@ -132,15 +117,15 @@ mod tests {
     #[test]
     fn embedded_catalog_matches_the_folder() {
         let (disk, embedded) = (real(), load_sound_catalog(Path::new("")));
-        assert_eq!(embedded.files().len(), disk.files().len());
-        assert!(!embedded.files().is_empty());
+        assert_eq!(files(&embedded).len(), files(&disk).len());
+        assert!(!files(&embedded).is_empty());
         assert_eq!(embedded.default_pack(Category::Key), disk.default_pack(Category::Key));
         assert_eq!(embedded.notifications().len(), disk.notifications().len());
     }
 
     #[test]
     fn missing_resources_give_default() {
-        assert!(load_sound_catalog(Path::new("/nonexistent/cloudroom")).files().is_empty());
+        assert!(files(&load_sound_catalog(Path::new("/nonexistent/cloudroom"))).is_empty());
     }
 
     #[test]
@@ -159,7 +144,7 @@ mod tests {
     fn core_round_trips() {
         let c = real();
         let input = core_catalog(&c).unwrap();
-        assert_eq!(input.files.len(), c.files().len());
+        assert_eq!(input.files.len(), files(&c).len());
         assert_eq!(input.defaults.get("Key").map(String::as_str), Some("plastic"));
         let audio = audio_settings(&Settings::default());
         let state = core_sound_state(&audio, &RoomState::new()).unwrap();

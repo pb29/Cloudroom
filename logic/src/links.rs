@@ -57,13 +57,10 @@ pub fn trim_url_end(url: &str) -> &str {
             ']' => '[',
             _ => break,
         };
-        let closes = url.chars().filter(|&c| c == end).count();
-        let opens = url.chars().filter(|&c| c == opener).count();
-        if closes > opens {
-            url = &url[..url.len() - 1];
-            continue;
+        if url.matches(end).count() <= url.matches(opener).count() {
+            break;
         }
-        break;
+        url = &url[..url.len() - 1];
     }
     url
 }
@@ -71,65 +68,39 @@ pub fn trim_url_end(url: &str) -> &str {
 /// `new URL(url).protocol === "https:" && url.length > 8` 근사. 호스트/포트만 WHATWG 규칙으로 검사한다.
 /// 근사 한계: IDNA(퓨니코드) 오류와 퍼센트 디코딩 결과가 잘못된 UTF-8인 경우는 반영하지 않는다.
 pub fn is_valid_https_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    if url.len() <= 8 {
-        return false;
-    }
+    let Some(rest) = url.strip_prefix("https://") else { return false };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let host_port = match authority.rfind('@') {
-        Some(i) => &authority[i + 1..],
-        None => authority,
-    };
-    let (host, port) = match host_port.find(':') {
-        Some(i) => (&host_port[..i], Some(&host_port[i + 1..])),
-        None => (host_port, None),
-    };
-    if host.is_empty() {
-        return false;
-    }
-    if let Some(port) = port {
-        if !port.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        let digits = port.trim_start_matches('0');
-        if digits.len() > 5 || digits.parse::<u32>().is_ok_and(|n| n > 65535) {
-            return false;
-        }
-    }
-    host_ok(host)
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+    let digits = port.trim_start_matches('0');
+    let port_ok = port.bytes().all(|b| b.is_ascii_digit()) && digits.len() <= 5 && digits.parse::<u32>().unwrap_or(0) <= 65535;
+    port_ok && host_ok(host)
 }
 
 /// 퍼센트 디코딩. 결과가 올바른 UTF-8이 아니면 None (JS는 URL 파싱 실패).
-fn percent_decode(host: &str) -> Option<String> {
-    let b = host.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+pub(crate) fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < b.len() {
-        let pair = if b[i] == b'%' && i + 2 < b.len() {
-            let hi = (b[i + 1] as char).to_digit(16);
-            let lo = (b[i + 2] as char).to_digit(16);
-            hi.zip(lo)
-        } else {
-            None
-        };
-        if let Some((hi, lo)) = pair {
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
+    while let Some(&b) = bytes.get(i) {
+        let hex = |k: usize| bytes.get(i + k).and_then(|&c| char::from(c).to_digit(16));
+        match (b, hex(1), hex(2)) {
+            (b'%', Some(hi), Some(lo)) => {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
         }
     }
     String::from_utf8(out).ok()
 }
 
 fn host_ok(host: &str) -> bool {
-    let Some(decoded) = percent_decode(host) else {
-        return false;
-    };
+    let Some(decoded) = percent_decode(host) else { return false };
     let forbidden = |c: char| {
         matches!(c, '\u{0}'..='\u{1f}' | ' ' | '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|' | '%' | '\u{7f}')
     };
@@ -140,7 +111,7 @@ fn host_ok(host: &str) -> bool {
     if ascii.split('.').any(|label| label.starts_with("xn--") && !punycode_label_ok(&label[4..])) {
         return false;
     }
-    if ends_in_number(&ascii) { ipv4_parse(&ascii) } else { true }
+    !ends_in_number(&ascii) || ipv4_parse(&ascii)
 }
 
 /// `xn--` 뒤 퓨니코드(RFC 3492)가 해독되고 결과에 ASCII 외 문자가 있는지 본다. IDNA 변환 실패 근사.
@@ -211,17 +182,8 @@ fn is_hex_number(s: &str) -> bool {
 }
 
 fn ends_in_number(host: &str) -> bool {
-    let mut parts: Vec<&str> = host.split('.').collect();
-    if parts.last() == Some(&"") {
-        if parts.len() == 1 {
-            return false;
-        }
-        parts.pop();
-    }
-    match parts.last() {
-        Some(last) => (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || is_hex_number(last),
-        None => false,
-    }
+    let last = host.strip_suffix('.').unwrap_or(host).rsplit('.').next().unwrap_or("");
+    (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || is_hex_number(last)
 }
 
 fn ipv4_number(part: &str) -> Option<u128> {
@@ -246,27 +208,10 @@ fn ipv4_number(part: &str) -> Option<u128> {
 }
 
 fn ipv4_parse(host: &str) -> bool {
-    let mut parts: Vec<&str> = host.split('.').collect();
-    if parts.last() == Some(&"") && parts.len() > 1 {
-        parts.pop();
-    }
-    if parts.len() > 4 {
-        return false;
-    }
-    let mut nums = Vec::new();
-    for p in &parts {
-        match ipv4_number(p) {
-            Some(n) => nums.push(n),
-            None => return false,
-        }
-    }
-    let Some((last, init)) = nums.split_last() else {
-        return false;
-    };
-    if init.iter().any(|&n| n > 255) {
-        return false;
-    }
-    *last < 256u128.pow((5 - nums.len()) as u32)
+    let nums: Option<Vec<u128>> = host.strip_suffix('.').unwrap_or(host).split('.').map(ipv4_number).collect();
+    let Some(nums) = nums.filter(|nums| nums.len() <= 4) else { return false };
+    let Some((last, init)) = nums.split_last() else { return false };
+    init.iter().all(|&n| n <= 255) && *last < 256u128.pow((5 - nums.len()) as u32)
 }
 
 /// 채팅 텍스트를 텍스트/링크 조각으로 나눈다 (chatTextMarkup).

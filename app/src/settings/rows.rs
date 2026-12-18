@@ -3,9 +3,9 @@
 use super::{Model, TabEvent};
 use crate::font::AppFont;
 use crate::theme::Theme;
-use crate::ui::button::{Button, ButtonSpec, Face};
-use crate::ui::dropdown::Dropdown;
-use crate::ui::style::{hover_progress, lerp_rgba, Unit};
+use crate::ui::button::{accent_face, Button, ButtonSpec, Face, ACCENT_HOVER};
+use crate::ui::dropdown::{Dropdown, DropdownEvent, BUTTON_H};
+use crate::ui::style::Unit;
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use cloudroom_logic::layout;
 use cloudroom_logic::settings::Settings;
@@ -23,10 +23,8 @@ pub const WIDE_W: f32 = 515.0;
 /// 줄 글자 크기와 이름표 줄 높이 (css L172).
 pub const ROW_FONT: f32 = 18.0;
 pub const LABEL_LINE: f32 = 26.0;
-/// 강조색 버튼의 높이와 호버 (css L223, L473).
-pub const ACTION_H: f32 = 38.0;
-const ACTION_HOVER: f32 = 1.03;
-const ACTION_MS: u64 = 140;
+/// 강조색 버튼의 높이 (css L223).
+const ACTION_H: f32 = 38.0;
 
 /// 한 번 그리는 동안 쓰는 배율과 테마.
 #[derive(Clone, Copy)]
@@ -78,7 +76,21 @@ impl Ui {
 
     /// 이름과 드롭다운이 있는 줄 (.volume-label + .dropdown).
     pub fn dropdown_row(&self, gap: f32, label: &'static str, dropdown: &Entity<Dropdown>) -> Div {
-        self.row(gap, WIDE_W, crate::ui::dropdown::BUTTON_H).child(label).child(dropdown.clone())
+        self.row(gap, WIDE_W, BUTTON_H).child(label).child(dropdown.clone())
+    }
+
+    /// 이름 아래에 작은 설명이 붙는 줄 (css L402-405). h는 이름의 줄 높이이고, 컨트롤은 첫 줄에 맞춘다.
+    pub fn hinted_row(&self, gap: f32, w: f32, h: f32, label: &'static str, hint: &'static str) -> Div {
+        self.row(gap, w, h).items_start().child(
+            div().flex().flex_col()
+                .child(div().line_height(self.u(h)).child(label))
+                .child(div().mt(self.u(-8.0)).text_color(self.t.hl_text_soft).text_size(self.u(14.0)).line_height(self.u(20.0)).child(hint)),
+        )
+    }
+
+    /// 설명이 붙은 켜고 끄는 줄.
+    pub fn hinted_toggle_row(&self, gap: f32, label: &'static str, hint: &'static str, toggle: &Toggle) -> Div {
+        self.hinted_row(gap, ROW_W, ROW_H, label, hint).child(div().mt(self.u(5.0)).child(toggle.switch.clone()))
     }
 
     /// 오른쪽 끝에 버튼을 두는 줄. right는 내용 오른쪽 끝에서 띄우는 거리다.
@@ -90,7 +102,7 @@ impl Ui {
 /// 설정 값 하나에 묶인 스위치.
 pub struct Toggle {
     switch: Entity<Switch>,
-    get: Rc<dyn Fn(&Settings) -> bool>,
+    get: Box<dyn Fn(&Settings) -> bool>,
 }
 
 impl Toggle {
@@ -107,7 +119,7 @@ impl Toggle {
             s.set_checked(on, false, cx);
             s
         });
-        let set: Rc<dyn Fn(&mut Settings, bool)> = Rc::new(set);
+        let set = Rc::new(set);
         cx.subscribe(&switch, move |_, _, ev: &SwitchEvent, cx| {
             if let SwitchEvent::Toggled(on) = *ev {
                 let set = set.clone();
@@ -115,7 +127,7 @@ impl Toggle {
             }
         })
         .detach();
-        Self { switch, get: Rc::new(get) }
+        Self { switch, get: Box::new(get) }
     }
 
     /// 스위치 요소. 줄을 직접 짜는 탭이 쓴다.
@@ -139,14 +151,20 @@ impl Toggle {
 
 /// 강조색 버튼 (.account-buttons button, .logout-button, .reset-settings, .open-logs).
 /// 호버하면 조금 커지고 진해진다. 테마는 `look`으로 따라간다.
-pub fn action_button(w: f32, font: f32, label: &'static str, look: Rc<Cell<Theme>>, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
-    Button::new(ButtonSpec::centered(w, ACTION_H, ACTION_HOVER, ACTION_MS, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-        let t = look.get();
-        div().size_full().flex().items_center().justify_center().rounded(px(8.0 * f.u))
-            .bg(lerp_rgba(t.hl, t.hl_dark, hover_progress(f.scale, ACTION_HOVER))).text_color(t.on_accent)
-            .app_font().text_size(px(font * f.u)).line_height(px(font * f.u * 1.2)).child(label).into_any_element()
-    }))
-    .on_click(on_click)
+pub fn action_button(w: f32, font: f32, label: &'static str, look: Rc<Cell<Theme>>, on_click: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) -> Entity<Button> {
+    let face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| accent_face(&look.get(), f, 8.0, (font, font * 1.2, FontWeight::NORMAL), label));
+    Button::entity(ButtonSpec::centered(w, ACTION_H, ACCENT_HOVER, 140, Unit::Stage), face, on_click, cx)
+}
+
+/// 드롭다운에서 고르면 `set`으로 설정을 고치는 `TabEvent::Edit`을 내보내게 한다.
+pub fn edit_on_select<V: EventEmitter<TabEvent> + 'static>(dropdown: &Entity<Dropdown>, set: impl Fn(&mut Settings, &str) + Clone + 'static, cx: &mut Context<V>) {
+    cx.subscribe(dropdown, move |_, _, ev: &DropdownEvent, cx| {
+        if let DropdownEvent::Selected(id) = ev {
+            let (set, id) = (set.clone(), id.clone());
+            cx.emit(TabEvent::edit(move |s| set(s, &id)));
+        }
+    })
+    .detach();
 }
 
 /// 드롭다운의 고른 값을 설정에 맞춘다. 테마는 바뀌었을 때만 넘긴다 (넘기면 바탕색 전환이 끊긴다).

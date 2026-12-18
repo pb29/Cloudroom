@@ -43,11 +43,6 @@ impl Rgba {
     pub const fn hexa(v: u32) -> Self {
         Self::new((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, (v & 0xff) as f32 / 255.0)
     }
-    /// 가장 가까운 정수 채널 [r, g, b, a]로 반올림한다.
-    pub fn to_u8(self) -> [u8; 4] {
-        let c = |v: f32, max: f32| (v.clamp(0.0, max) / max * 255.0).round() as u8;
-        [c(self.r, 255.0), c(self.g, 255.0), c(self.b, 255.0), c(self.a, 1.0)]
-    }
 }
 
 /// 흰색. css `white`/`#fff`.
@@ -55,25 +50,15 @@ pub const WHITE: Rgba = Rgba::new(255, 255, 255, 1.0);
 /// `transparent` = rgba(0,0,0,0).
 pub const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0.0);
 
-/// CSS Color 5 `color-mix(in srgb, a pa%, b pb%)`. 알파 미리곱 보간, 합이 100% 미만이면 알파에 합/100을 곱한다.
-pub fn color_mix_srgb_p(a: Rgba, pa: f32, b: Rgba, pb: f32) -> Rgba {
-    let sum = pa + pb;
-    if sum <= 0.0 {
+/// CSS Color 5 `color-mix(in srgb, a pa%, b)`: 알파 미리곱 보간. 두 번째 색의 비율은 생략되어 100 - pa.
+pub fn color_mix_srgb(a: Rgba, pa: f32, b: Rgba) -> Rgba {
+    let (wa, wb) = (pa / 100.0, (100.0 - pa) / 100.0);
+    let alpha = a.a * wa + b.a * wb;
+    if alpha <= 0.0 {
         return TRANSPARENT;
     }
-    let (wa, wb) = (pa / sum, pb / sum); // 합이 100이 아니면 정규화
-    let alpha = a.a * wa + b.a * wb;
-    let mult = (sum / 100.0).min(1.0); // 합 < 100%면 최종 알파에 곱한다
-    if alpha <= 0.0 {
-        return Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-    }
     let ch = |ca: f32, cb: f32| (ca * a.a * wa + cb * b.a * wb) / alpha; // 미리곱 평균 후 알파로 나눔
-    Rgba { r: ch(a.r, b.r), g: ch(a.g, b.g), b: ch(a.b, b.b), a: alpha * mult }
-}
-
-/// `color-mix(in srgb, a pa%, b)` — 두 번째 색의 비율은 생략되어 100 - pa. 소스의 모든 호출이 이 형태다.
-pub fn color_mix_srgb(a: Rgba, pa: f32, b: Rgba) -> Rgba {
-    color_mix_srgb_p(a, pa, b, 100.0 - pa)
+    Rgba { r: ch(a.r, b.r), g: ch(a.g, b.g), b: ch(a.b, b.b), a: alpha }
 }
 
 /// box-shadow 한 겹(spread 없음).
@@ -138,22 +123,14 @@ pub struct Palette {
     pub cloud_low: Rgba,
     /// `--cloud-foot`. css L4 / L21.
     pub cloud_foot: Rgba,
-    /// `--cloud-glow`(소스에서 쓰이지 않음). css L4 / L22.
-    pub cloud_glow: Rgba,
-    /// `--cloud-glow-opacity`(쓰이지 않음). css L4 / L22.
-    pub cloud_glow_opacity: f32,
     /// `--cloud-shadow-rgb`를 알파 1로 푼 색. 구름 그림자 색(drawCloud, main.js L267). css L4 / L22.
     pub cloud_shadow_rgb: Rgba,
-    /// `--session-cloud-dy`(px). css L4.
-    pub session_cloud_dy: f32,
     /// `--popup-shadow`. css L490. 테마와 무관.
     pub popup_shadow: Shadow,
 
     // ---- 아래는 CSS 변수가 아니라 규칙에 박힌 색(테마별 최종 계산 값) ----
     /// 카드류(setup-card, update-popup, toast, modal-card, dd-list) 그림자. 라이트 popup-shadow(css L491), 다크 0 12px 38px #0005(L443).
     pub card_shadow: Shadow,
-    /// `.pill` 바탕. 라이트 rgba(243,248,254,.96)(css L118), 다크 surface(L443).
-    pub pill_bg: Rgba,
     /// 설정 구름 채움. 라이트 rgba(247,252,255,.98)(css L156), 다크 surface(L444).
     pub settings_cloud_fill: Rgba,
     /// 모달 뒤 가림막 rgba(54,86,105,.34). css L208.
@@ -194,8 +171,6 @@ pub struct Palette {
     pub slider_thumb_fill: Rgba,
     /// 홈 인사말 색. 라이트 #ffffff(css L32), 다크 hl-text-dark(L442).
     pub greeting_color: Rgba,
-    /// 홈 인사말 그림자 0 2 8 rgba(118,177,208,.18). 다크는 없음(css L442 `text-shadow:none`).
-    pub greeting_shadow: Option<Shadow>,
     /// 코드 입력 placeholder·입장·찾기 버튼 기본 글자. 라이트 rgba(255,255,255,.85)(css L67-68, L71), 다크 hl-text-soft(L447-448).
     pub home_idle_fg: Rgba,
     /// 코드 입력 글자. 라이트 on-accent(css L66), 다크 hl-text(L446).
@@ -208,8 +183,6 @@ pub struct Palette {
     pub setup_hint: Rgba,
     /// 흐린 안내(버전, 해시, 표시 안내) #8a94a0. css L224, L227, L229, L231.
     pub muted_note: Rgba,
-    /// 채팅 크기 예시 상자 = mix(hl 10%, transparent). css L341.
-    pub chat_sample_bg: Rgba,
     /// 오프라인 멤버 이름 = mix(hl-text 50%, transparent). css L389.
     pub member_offline_name: Rgba,
     /// 켜진 `.switch` 트랙 덮개 = mix(hl 60%, transparent). 다크만(css L464).
@@ -256,13 +229,9 @@ fn light(hl: Rgba) -> Palette {
         cloud_mid: Rgba::hex(0xf3f8fe),
         cloud_low: Rgba::hex(0xf1f8ff),
         cloud_foot: Rgba::hex(0xe0eefb),
-        cloud_glow: Rgba::hex(0x9cc9f2),
-        cloud_glow_opacity: 0.5,
         cloud_shadow_rgb: Rgba::new(79, 123, 153, 1.0),
-        session_cloud_dy: 33.0,
         popup_shadow: POPUP_SHADOW,
         card_shadow: POPUP_SHADOW,
-        pill_bg: Rgba::new(243, 248, 254, 0.96),
         settings_cloud_fill: Rgba::new(247, 252, 255, 0.98),
         scrim_modal: Rgba::new(54, 86, 105, 0.34),
         scrim_emoji: Rgba::new(54, 86, 105, 0.28),
@@ -283,14 +252,12 @@ fn light(hl: Rgba) -> Palette {
         volume_tooltip_fg: WHITE,
         slider_thumb_fill: surface,
         greeting_color: Rgba::hex(0xffffff),
-        greeting_shadow: Some(shadow(0.0, 2.0, 8.0, Rgba::new(118, 177, 208, 0.18))),
         home_idle_fg: Rgba::new(255, 255, 255, 0.85),
         code_input_color: WHITE, // on-accent
         enter_hover_bg: color_mix_srgb(Rgba::hex(0xbbe1fd), 40.0, WHITE),
         enter_hover_fg: hl_text,
         setup_hint: Rgba::hex(0x94b8ca),
         muted_note: Rgba::hex(0x8a94a0),
-        chat_sample_bg: color_mix_srgb(hl, 10.0, TRANSPARENT),
         member_offline_name: color_mix_srgb(hl_text, 50.0, TRANSPARENT),
         switch_on_overlay: None,
         session_cloud_shadow: shadow(0.0, 6.0, 18.0, Rgba::new(47, 111, 153, 0.14)),
@@ -300,7 +267,6 @@ fn light(hl: Rgba) -> Palette {
 
 /// 먹구름 팔레트. css L12-L24의 명시 값과 L441-L464, L496의 선택자 덮어쓰기를 반영한다.
 fn darkcloud() -> Palette {
-    let base = light(Rgba::hex(0x4d7fab));
     let hl = Rgba::hex(0x4d7fab);
     let hl_text = Rgba::hex(0xd0dfed);
     let hl_text_soft = Rgba::hex(0xa0b4c9);
@@ -316,7 +282,7 @@ fn darkcloud() -> Palette {
         scrim_modal: Rgba::new(0, 0, 0, 0.45),
         scrim_emoji: Rgba::new(0, 0, 0, 0.38),
         // 볼륨 노브에 올렸을 때 뜨는 % 팝업
-        volume_tooltip_bg: Rgba::hex(0x4d7fab),
+        volume_tooltip_bg: hl,
         sky: Rgba::hex(0x101925),
         surface,
         on_accent,
@@ -339,11 +305,8 @@ fn darkcloud() -> Palette {
         cloud_mid: cloud,
         cloud_low: cloud,
         cloud_foot: cloud,
-        cloud_glow: cloud,
-        cloud_glow_opacity: 0.0,
         cloud_shadow_rgb: Rgba::new(0, 0, 0, 1.0),
         card_shadow: shadow(0.0, 12.0, 38.0, dark_shadow),
-        pill_bg: surface,
         settings_cloud_fill: surface,
         fab_bg: cloud, // cloud-base
         switch_off_bg: hl_pale_2,
@@ -354,16 +317,14 @@ fn darkcloud() -> Palette {
         switch_knob_shadow: shadow(0.0, 1.0, 3.0, dark_shadow),
         slider_thumb_fill: hl_text_dark,
         greeting_color: hl_text_dark,
-        greeting_shadow: None,
         home_idle_fg: hl_text_soft,
         code_input_color: hl_text,
         enter_hover_bg: hl_soft,
         enter_hover_fg: hl_text_dark,
         setup_hint: hl_text_soft,
-        chat_sample_bg: color_mix_srgb(hl, 10.0, TRANSPARENT),
         member_offline_name: color_mix_srgb(hl_text, 50.0, TRANSPARENT),
         switch_on_overlay: Some(color_mix_srgb(hl, 60.0, TRANSPARENT)),
-        ..base
+        ..light(hl)
     }
 }
 
@@ -375,35 +336,6 @@ pub fn palette(theme: Theme) -> Palette {
         Theme::Darkcloud => darkcloud(),
     }
 }
-
-/// 먹구름 선택자 덮어쓰기 (선택자, 속성, 값). css L441-L464, L496. 위 팔레트 필드에 이미 반영된 것도 있고,
-// 네이티브 UI가 컴포넌트별로 따로 적용해야 하는 것(::after 화살표, 호버 등)도 있다. 값의 `var()`는 먹구름 팔레트 기준이다.
-pub const DARK_THEME_OVERRIDES: &[(&str, &str, &str)] = &[
-    (".subheading", "color", "var(--hl-text-dark)"),                                             // L441
-    (".greeting", "color", "var(--hl-text-dark)"),                                               // L442
-    (".greeting", "text-shadow", "none"),                                                        // L442
-    (".setup-card, .update-popup, .toast, .modal-card, .dd-list, .pill", "background", "var(--surface)"), // L443
-    (".setup-card, .update-popup, .toast, .modal-card, .dd-list, .pill", "box-shadow", "0 12px 38px #0005"), // L443
-    (".settings-cloud path", "fill", "var(--surface)"),                                          // L444
-    (".code-entry input", "color", "var(--hl-text)"),                                            // L446
-    (".code-entry input::placeholder", "color", "var(--hl-text-soft)"),                          // L447
-    (".enter-button, .search-button", "color", "var(--hl-text-soft)"),                           // L448
-    (".enter-button:hover", "background", "var(--hl-soft)"),                                     // L449
-    (".enter-button:hover", "color", "var(--hl-text-dark)"),                                     // L449
-    (".search-button:hover, .search-button.returning, .search-button.returning:hover", "color", "var(--on-accent)"), // L450
-    (".chat-input, .chat-input::placeholder", "color", "var(--hl-text)"),                        // L451-452
-    (".setup-hint", "color", "var(--hl-text-soft)"),                                             // L453
-    (".switch input, .toggle-row input", "background", "var(--hl-pale-2)"),                      // L454
-    (".switch input:checked, .toggle-row input:checked", "background", "var(--hl)"),             // L455
-    (".switch input::after, .toggle-row input::after", "background", "var(--hl-text-soft)"),     // L456-457
-    (".switch input::after, .toggle-row input::after", "box-shadow", "0 1px 3px #0005"),         // L457
-    (".switch input:checked::after, .toggle-row input:checked::after", "background", "var(--on-accent)"), // L458-459
-    (".volume-slider::-webkit-slider-thumb, .menu-volume input::-webkit-slider-thumb", "background", "var(--hl-text-dark)"), // L460-461
-    (".dd-button", "background-image", "none (흰 화살표 SVG 제거)"),                              // L462
-    (".dd-button::after", "content", "\"\" (오른쪽 15px, 위 12px, 9x9, 오른쪽·아래 2px currentColor 테두리, rotate(45deg) 화살표)"), // L463
-    (".switch input:checked::before", "background", "color-mix(in srgb, var(--hl) 60%, transparent)"), // L464
-    (".session-fab", "background", "var(--cloud-base)"),                                         // L496
-];
 
 #[cfg(test)]
 mod tests {
@@ -427,15 +359,12 @@ mod tests {
         // 20% hl + 80% transparent: alpha = 1*.2 + 0*.8 = .2, 미리곱 rgb = hl*.2, 나누면 hl 그대로
         let t = color_mix_srgb(Rgba::hex(0x66ccff), 20.0, TRANSPARENT);
         chk("tint", t, [102.0, 204.0, 255.0, 0.2]);
-        // 합이 100% 미만이면 알파에 곱한다: 30% red + 30% blue -> 정규화 50/50, 알파 0.6
-        let m = color_mix_srgb_p(Rgba::hex(0xff0000), 30.0, Rgba::hex(0x0000ff), 30.0);
-        chk("under100", m, [127.5, 0.0, 127.5, 0.6]);
         // 알파가 서로 다르면 미리곱: (255,0,0,1) 50% + (0,0,255,.5) 50%: a = .75, r = 255*.5/.75 = 170, b = 255*.25/.75 = 85
         let m = color_mix_srgb(Rgba::hex(0xff0000), 50.0, Rgba::new(0, 0, 255, 0.5));
         chk("premul", m, [170.0, 0.0, 85.0, 0.75]);
         // 둘 다 투명이면 투명
         assert_eq!(color_mix_srgb(TRANSPARENT, 50.0, TRANSPARENT).a, 0.0);
-        assert_eq!(Rgba::hexa(0x4d7fab30).to_u8(), [77, 127, 171, 48]);
+        chk("hexa", Rgba::hexa(0x4d7fab30), [77.0, 127.0, 171.0, 48.0 / 255.0]);
     }
 
     #[test]
@@ -467,7 +396,6 @@ mod tests {
         chk("error_text", p.error_text, [223.0, 115.0, 115.0, 1.0]); // 대체값 #df7373
         // enter_hover_bg = 40% entry + 60% white: 187*.4+153 = 74.8+153 = 227.8; 225*.4+153 = 243; 253*.4+153 = 254.2
         chk("enter_hover_bg", p.enter_hover_bg, [227.8, 243.0, 254.2, 1.0]);
-        chk("chat_sample_bg", p.chat_sample_bg, [102.0, 204.0, 255.0, 0.1]);
         chk("member_offline", p.member_offline_name, [102.0, 204.0, 255.0, 0.5]);
         // #608ba355: 0x60 = 96, 0x8b = 139, 0xa3 = 163, 0x55/255 = 85/255 = 0.3333
         chk("knob_shadow", p.toggle_knob_shadow.color, [96.0, 139.0, 163.0, 85.0 / 255.0]);
@@ -496,13 +424,9 @@ mod tests {
         // hl_mid = 55% + 45% white (114.75): 97.35 -> 212.1; 119.9 -> 234.65; 139.15 -> 253.9
         chk("hl_mid", p.hl_mid, [212.1, 234.65, 253.9, 1.0]);
         chk("hl_tint", p.hl_tint, [177.0, 218.0, 253.0, 0.2]);
-        chk("chat_sample_bg", p.chat_sample_bg, [177.0, 218.0, 253.0, 0.1]);
         // 구름색은 라이트와 같다.
         chk("cloud_mid", p.cloud_mid, [243.0, 248.0, 254.0, 1.0]); // #f3f8fe
         chk("cloud_low", p.cloud_low, [241.0, 248.0, 255.0, 1.0]); // #f1f8ff
-        chk("cloud_glow", p.cloud_glow, [156.0, 201.0, 242.0, 1.0]); // #9cc9f2
-        assert_eq!(p.cloud_glow_opacity, 0.5);
-        chk("pill_bg", p.pill_bg, [243.0, 248.0, 254.0, 0.96]);
         chk("scrim_modal", p.scrim_modal, [54.0, 86.0, 105.0, 0.34]);
         assert_eq!(p.card_shadow, p.popup_shadow);
     }
@@ -531,19 +455,15 @@ mod tests {
         chk("cloud_top", p.cloud_top, [39.0, 55.0, 76.0, 1.0]); // 단색 #27374c
         chk("cloud_foot", p.cloud_foot, [39.0, 55.0, 76.0, 1.0]);
         chk("cloud_shadow_rgb", p.cloud_shadow_rgb, [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(p.cloud_glow_opacity, 0.0);
         // 선택자 덮어쓰기로 정해지는 값
         chk("fab_bg", p.fab_bg, [39.0, 55.0, 76.0, 1.0]); // css L496 cloud-base
-        chk("pill_bg", p.pill_bg, [35.0, 49.0, 69.0, 1.0]); // L443 surface
         assert_eq!(p.card_shadow.dy, 12.0);
         assert_eq!(p.card_shadow.blur, 38.0);
         chk("card_shadow", p.card_shadow.color, [0.0, 0.0, 0.0, 85.0 / 255.0]); // #0005 = 0x55/255
         chk("toggle_knob", p.toggle_knob, [160.0, 180.0, 201.0, 1.0]); // hl-text-soft
         chk("toggle_off", p.toggle_off_bg, [52.0, 74.0, 99.0, 1.0]); // hl-pale-2
         chk("greeting", p.greeting_color, [236.0, 243.0, 250.0, 1.0]); // hl-text-dark
-        assert!(p.greeting_shadow.is_none());
         chk("home_idle_fg", p.home_idle_fg, [160.0, 180.0, 201.0, 1.0]);
-        chk("chat_sample_bg", p.chat_sample_bg, [77.0, 127.0, 171.0, 0.1]);
         chk("member_offline", p.member_offline_name, [208.0, 223.0, 237.0, 0.5]);
         chk("switch_on_overlay", p.switch_on_overlay.unwrap_or(TRANSPARENT), [77.0, 127.0, 171.0, 0.6]);
         // 테마와 무관한 하드코딩 색은 그대로
@@ -552,12 +472,5 @@ mod tests {
         chk("scrim_modal", p.scrim_modal, [0.0, 0.0, 0.0, 0.45]);
         chk("scrim_emoji", p.scrim_emoji, [0.0, 0.0, 0.0, 0.38]);
         chk("fab_mute_bg", p.fab_mute_bg, [250.0, 84.0, 98.0, 1.0]); // #fa5462
-        assert_eq!(p.session_cloud_dy, 33.0);
-    }
-
-    #[test]
-    fn override_table_is_populated() {
-        assert!(DARK_THEME_OVERRIDES.len() >= 20);
-        assert!(DARK_THEME_OVERRIDES.iter().any(|(sel, prop, _)| *sel == ".greeting" && *prop == "text-shadow"));
     }
 }

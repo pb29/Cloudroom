@@ -1,7 +1,7 @@
 //! 채팅 입력 규칙: 로컬 전송 제한, "진정하세요" 말풍선 상태, 입력창 규칙, 닉네임 말줄임.
 //! (main.js CHAT_* 상수, sendChat, noteChatBlocked, setCalm, resetChatCooldown, chat_blocked 처리, autosizeChatInput, fitChatNicks 대응)
 
-use crate::fields::{clamp_utf16, js_trim, js_trim_end};
+use crate::fields::{js_trim, js_trim_end};
 
 /// 차단 시 기본 쿨다운 (ms).
 pub const CHAT_COOLDOWN_MS: i64 = 5000;
@@ -11,10 +11,6 @@ pub const CHAT_BURST_COUNT: usize = 10;
 pub const CHAT_WINDOW_MS: i64 = 10_000;
 /// 입력창 maxlength (UTF-16 유닛, textarea는 줄바꿈을 1로 센다).
 pub const CHAT_MAX_LEN: usize = 200;
-/// 한 줄일 때 입력창 높이 (px) = 줄 높이 22 + 위아래 여백 20.
-pub const CHAT_INPUT_MIN: i32 = 42;
-/// 최대 높이 (px) = 22 * 5줄 + 20. 넘치면 입력창 안에서 스크롤된다.
-pub const CHAT_INPUT_MAX: i32 = 130;
 /// 입력창 줄 높이 (px, style.css `.chat-input`).
 pub const CHAT_LINE_HEIGHT: i32 = 22;
 /// 입력창 위아래 여백 합 (px, padding 10 + 10).
@@ -36,31 +32,9 @@ pub fn prepare_send_text(raw: &str) -> Option<&str> {
     if t.is_empty() { None } else { Some(t) }
 }
 
-/// 입력창 maxlength 적용 (UTF-16 유닛 200).
-pub fn clamp_chat_input(raw: &str) -> &str {
-    clamp_utf16(raw, CHAT_MAX_LEN)
-}
-
 /// 초안이 비었는지 (`!draft.trim()`, "chat-empty" 클래스 기준).
 pub fn is_draft_empty(draft: &str) -> bool {
     js_trim(draft).is_empty()
-}
-
-/// 입력창 레이아웃. `multi`가 true면 버튼이 입력칸 밖 아래로 나가고 글자가 전체 폭을 쓴다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ComposeLayout {
-    /// 두 줄 이상 모드.
-    pub multi: bool,
-    /// 입력창 높이 (px).
-    pub height: i32,
-}
-
-/// 측정한 scrollHeight(px)로 레이아웃을 정한다. 줄 수는 규칙이 아니라 렌더 측정값이다 (autosizeChatInput).
-/// 한 줄 폭에서 `scrollHeight > 42`면 multi, 높이는 42~130으로 자른다.
-pub fn compose_layout(scroll_height: i32) -> ComposeLayout {
-    let multi = scroll_height > CHAT_INPUT_MIN;
-    let height = if multi { scroll_height.clamp(CHAT_INPUT_MIN, CHAT_INPUT_MAX) } else { CHAT_INPUT_MIN };
-    ComposeLayout { multi, height }
 }
 
 /// 보이는 줄 수에 대한 높이 (px). 1~5줄로 자른다. (CSS 값에서 유도한 보조 함수, JS에는 없음)
@@ -130,9 +104,7 @@ impl ChatLimiter {
 
     /// 방에 (재)입장할 때 전부 초기화 (resetChatCooldown). 마지막 보낸 글(`lastChatText`)은 JS도 유지한다.
     pub fn reset(&mut self) {
-        let last = std::mem::take(&mut self.last_text);
-        *self = Self::new();
-        self.last_text = last;
+        *self = Self { last_text: std::mem::take(&mut self.last_text), ..Self::new() };
     }
 
     /// 말풍선 리셋 타이머 만료 처리: 말풍선 끄고 느낌표 3개로, 로컬 차단 횟수 0.
@@ -155,11 +127,6 @@ impl ChatLimiter {
     /// 말풍선 표시 여부. 먼저 `tick`을 호출해야 최신이다.
     pub fn calm_on(&self) -> bool {
         self.calm_on
-    }
-
-    /// 말풍선 느낌표 개수.
-    pub fn calm_exclamations(&self) -> u32 {
-        self.calm_exclamations
     }
 
     /// 말풍선 문구: `진정하세요 ! ! !` (느낌표는 공백으로 이어 붙인다).
@@ -261,11 +228,9 @@ mod tests {
         assert_eq!(CHAT_COOLDOWN_MS, 5000);
         assert_eq!(CHAT_BURST_COUNT, 10);
         assert_eq!(CHAT_WINDOW_MS, 10_000);
-        assert_eq!(CHAT_INPUT_MIN, 42);
-        assert_eq!(CHAT_INPUT_MAX, 130);
         assert_eq!(CHAT_MAX_LEN, 200);
-        assert_eq!(height_for_lines(1), CHAT_INPUT_MIN);
-        assert_eq!(height_for_lines(5), CHAT_INPUT_MAX);
+        assert_eq!(height_for_lines(1), 42);
+        assert_eq!(height_for_lines(5), 130);
     }
 
     #[test]
@@ -283,7 +248,7 @@ mod tests {
         send_n(&mut l, 10, 1000, 100);
         assert_eq!(l.try_send(2000, "hi"), SendDecision::Blocked("hi"));
         assert!(l.calm_on());
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
         assert_eq!(l.calm_text(), "진정하세요 ! ! !");
         assert!(l.in_cooldown(2000));
         assert!(l.in_cooldown(2000 + 4849));
@@ -319,9 +284,9 @@ mod tests {
         let mut l = ChatLimiter::new();
         send_n(&mut l, 10, 0, 10);
         assert!(matches!(l.try_send(1000, "x"), SendDecision::Blocked(_)));
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
         assert!(matches!(l.try_send(1500, "x"), SendDecision::Blocked(_)));
-        assert_eq!(l.calm_exclamations(), 4);
+        assert_eq!(l.calm_exclamations, 4);
         assert_eq!(l.calm_text(), "진정하세요 ! ! ! !");
         // 쿨다운이 새 시도 시점부터 다시 5초
         assert!(l.in_cooldown(1500 + 4849));
@@ -335,7 +300,7 @@ mod tests {
         for i in 0..40 {
             l.try_send(100 + i, "x");
         }
-        assert_eq!(l.calm_exclamations(), 20);
+        assert_eq!(l.calm_exclamations, 20);
         assert_eq!(l.calm_text().matches('!').count(), 20);
     }
 
@@ -345,13 +310,13 @@ mod tests {
         send_n(&mut l, 10, 0, 1);
         l.try_send(100, "x");
         l.try_send(200, "x");
-        assert_eq!(l.calm_exclamations(), 4);
+        assert_eq!(l.calm_exclamations, 4);
         // 마지막 차단(200) + 5000 + 1000 = 6200에 꺼진다
         l.tick(6199);
         assert!(l.calm_on());
         l.tick(6200);
         assert!(!l.calm_on());
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
     }
 
     #[test]
@@ -388,13 +353,13 @@ mod tests {
         let mut l = ChatLimiter::new();
         send_n(&mut l, 10, 0, 1);
         assert!(matches!(l.try_send(100, "x"), SendDecision::Blocked(_)));
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
         // 로컬 차단에 대한 서버 응답: 느낌표는 더 늘지 않고 효과도 없다
         assert_eq!(l.on_server_blocked(150, 5000), ServerBlockedAction::Silent);
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
         // 이어지는 순수 서버 차단은 효과가 있고 느낌표가 는다
         assert_eq!(l.on_server_blocked(300, 5000), ServerBlockedAction::ShakeAndRestore);
-        assert_eq!(l.calm_exclamations(), 4);
+        assert_eq!(l.calm_exclamations, 4);
     }
 
     #[test]
@@ -424,7 +389,7 @@ mod tests {
         l.try_send(20, "again");
         l.reset();
         assert!(!l.calm_on());
-        assert_eq!(l.calm_exclamations(), 3);
+        assert_eq!(l.calm_exclamations, 3);
         assert!(!l.in_cooldown(21));
         assert_eq!(l.last_text(), "hi");
         send_n(&mut l, 10, 30, 1);
@@ -448,20 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_layout_rules() {
-        assert_eq!(compose_layout(0), ComposeLayout { multi: false, height: 42 });
-        assert_eq!(compose_layout(42), ComposeLayout { multi: false, height: 42 });
-        assert_eq!(compose_layout(43), ComposeLayout { multi: true, height: 43 });
-        assert_eq!(compose_layout(64), ComposeLayout { multi: true, height: 64 });
-        assert_eq!(compose_layout(130), ComposeLayout { multi: true, height: 130 });
-        assert_eq!(compose_layout(400), ComposeLayout { multi: true, height: 130 });
-    }
-
-    #[test]
     fn input_helpers() {
-        assert_eq!(clamp_chat_input(&"가".repeat(250)).chars().count(), 200);
-        assert_eq!(clamp_chat_input(&"😀".repeat(150)).chars().count(), 100);
-        assert_eq!(clamp_chat_input("short"), "short");
         assert!(is_draft_empty(" \n "));
         assert!(!is_draft_empty(" a "));
         assert_eq!(prepare_send_text("\n"), None);

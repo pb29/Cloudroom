@@ -13,7 +13,7 @@ pub struct CoreEvent {
 struct Shared {
     sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
-    resources: Mutex<PathBuf>,
+    resources: PathBuf,
     main_thread: Mutex<Option<MainThreadDispatcher>>,
 }
 
@@ -21,11 +21,13 @@ type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
+type EmbeddedLookup = fn(&str) -> Option<&'static [u8]>;
+
 /// 실행 파일에 든 소리를 찾는 함수. 자원 폴더를 따로 주지 않았을 때 쓴다.
-static EMBEDDED: OnceLock<fn(&str) -> Option<&'static [u8]>> = OnceLock::new();
+static EMBEDDED: OnceLock<EmbeddedLookup> = OnceLock::new();
 
 /// UI가 실행 파일에 넣어 둔 소리 파일을 찾는 함수를 등록한다. 한 번만 먹힌다.
-pub fn set_embedded_assets(lookup: fn(&str) -> Option<&'static [u8]>) {
+pub fn set_embedded_assets(lookup: EmbeddedLookup) {
     let _ = EMBEDDED.set(lookup);
 }
 
@@ -37,7 +39,7 @@ pub struct AppHandle {
 /// 백엔드를 초기화하고 UI가 받을 이벤트 수신기를 돌려준다. 한 번만 부른다.
 pub fn init(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedReceiver<CoreEvent>) {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let shared = Arc::new(Shared { sender, states: Mutex::new(HashMap::new()), resources: Mutex::new(resources), main_thread: Mutex::new(None) });
+    let shared = Arc::new(Shared { sender, states: Mutex::new(HashMap::new()), resources, main_thread: Mutex::new(None) });
     let _ = SHARED.set(shared.clone());
     (AppHandle { shared }, receiver)
 }
@@ -49,7 +51,7 @@ pub fn current() -> Option<AppHandle> {
 
 /// UI가 메인 스레드에서 작업을 실행해 주는 함수를 등록한다. macOS 권한 요청처럼 메인 스레드가 필요한 곳에서 쓴다. `init` 뒤에 부른다.
 pub fn set_main_thread_dispatcher(f: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static) {
-    if let Some(shared) = SHARED.get() { if let Ok(mut slot) = shared.main_thread.lock() { *slot = Some(Arc::new(f)); } }
+    if let Some(shared) = SHARED.get() && let Ok(mut slot) = shared.main_thread.lock() { *slot = Some(Arc::new(f)); }
 }
 
 pub trait Emitter {
@@ -60,22 +62,6 @@ impl Emitter for AppHandle {
     fn emit<S: Serialize>(&self, name: &str, payload: S) -> Result<(), String> {
         let payload = serde_json::to_value(payload).map_err(|e| e.to_string())?;
         self.shared.sender.send(CoreEvent { name: name.to_owned(), payload }).map_err(|e| e.to_string())
-    }
-}
-
-pub struct Asset { pub bytes: Vec<u8> }
-pub struct AssetResolver { root: PathBuf }
-
-impl AssetResolver {
-    /// `snd:<resources/sounds 기준 경로>` 형식 주소에 해당하는 파일을 읽는다.
-    /// 자원 폴더가 비어 있으면 실행 파일에 든 것을, 아니면 그 폴더의 파일을 쓴다.
-    pub fn get(&self, key: String) -> Option<Asset> {
-        let rel = key.strip_prefix("snd:")?;
-        if !safe_relative(rel) { return None; }
-        if self.root.as_os_str().is_empty() {
-            return EMBEDDED.get().and_then(|lookup| lookup(&key)).map(|bytes| Asset { bytes: bytes.to_vec() });
-        }
-        std::fs::read(self.root.join("sounds").join(rel)).ok().map(|bytes| Asset { bytes })
     }
 }
 
@@ -105,18 +91,22 @@ impl AppHandle {
         let any = self.shared.states.lock().ok().and_then(|states| states.get(&TypeId::of::<T>()).cloned()).expect("state not managed");
         any.downcast::<T>().expect("state type mismatch")
     }
-    pub fn asset_resolver(&self) -> AssetResolver {
-        AssetResolver { root: self.shared.resources.lock().map(|p| p.clone()).unwrap_or_default() }
+    /// `snd:<resources/sounds 기준 경로>` 형식 주소에 해당하는 파일을 읽는다.
+    /// 자원 폴더가 비어 있으면 실행 파일에 든 것을, 아니면 그 폴더의 파일을 쓴다.
+    pub fn asset(&self, key: &str) -> Option<Vec<u8>> {
+        let rel = key.strip_prefix("snd:").filter(|rel| safe_relative(rel))?;
+        if self.shared.resources.as_os_str().is_empty() {
+            return EMBEDDED.get()?(key).map(<[u8]>::to_vec);
+        }
+        std::fs::read(self.shared.resources.join("sounds").join(rel)).ok()
     }
-    pub fn resources_dir(&self) -> PathBuf { self.shared.resources.lock().map(|p| p.clone()).unwrap_or_default() }
+    pub fn resources_dir(&self) -> PathBuf { self.shared.resources.clone() }
     /// 메인 스레드에서 실행하도록 UI에 맡긴다. 등록된 dispatcher가 없으면 Err.
     pub fn run_on_main_thread(&self, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
         let dispatcher = self.shared.main_thread.lock().ok().and_then(|slot| slot.clone()).ok_or_else(|| "no_main_thread_dispatcher".to_owned())?;
         dispatcher(Box::new(f));
         Ok(())
     }
-    /// 앱 종료 요청. UI가 처리하도록 이벤트로 알린다.
-    pub fn exit(&self, _code: i32) { let _ = self.emit("exit", serde_json::Value::Null); }
 }
 
 pub mod async_runtime {

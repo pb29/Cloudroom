@@ -1,5 +1,7 @@
 //! 패치노트: 간이 YAML 파서, 버전 비교와 선택, 끝에서 스크롤해 버전을 넘기는 상태 로직.
 
+use crate::fields::{is_js_whitespace, js_trim};
+
 // ---- 간이 YAML ----
 
 /// 간이 YAML 파서가 만드는 값. 숫자는 문자열로 남는다.
@@ -74,11 +76,6 @@ struct Parser {
     pos: usize,
 }
 
-/// JS의 trim/\s와 같은 공백 기준.
-fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
-}
-
 /// JS 정규식의 `.`가 받지 않는 줄 끝 문자인지 확인한다.
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -102,11 +99,8 @@ fn key_of(text: &str) -> Option<(&str, Option<&str>)> {
     if tail.is_empty() {
         return Some((key, None));
     }
-    if !tail.starts_with(is_js_space) {
-        return None;
-    }
-    let rest = tail.trim_start_matches(is_js_space);
-    if rest.chars().any(is_line_terminator) {
+    let rest = tail.trim_start_matches(is_js_whitespace);
+    if rest.len() == tail.len() || rest.chars().any(is_line_terminator) {
         return None;
     }
     Some((key, Some(rest)))
@@ -130,7 +124,7 @@ fn strip_comment(text: &str) -> &str {
     let mut prev_space = false;
     let mut run_start = 0;
     for (i, c) in text.char_indices() {
-        if is_js_space(c) {
+        if is_js_whitespace(c) {
             if !prev_space {
                 run_start = i;
             }
@@ -147,7 +141,7 @@ fn strip_comment(text: &str) -> &str {
 
 /// 한 줄짜리 값을 읽는다.
 fn scalar(value: &str) -> Yaml {
-    let text = value.trim_matches(is_js_space);
+    let text = js_trim(value);
     if text.starts_with('"') {
         return Yaml::Str(double_quoted(text));
     }
@@ -172,17 +166,9 @@ impl Parser {
         if depth > MAX_DEPTH {
             return Err(YamlError::TooDeep);
         }
-        match self.lines.get(self.pos) {
-            None => Ok(Yaml::Null),
-            Some(line) if is_item(&line.text) => {
-                let indent = line.indent;
-                self.parse_list(indent, depth)
-            }
-            Some(line) => {
-                let indent = line.indent;
-                self.parse_map(indent, depth)
-            }
-        }
+        let Some(line) = self.lines.get(self.pos) else { return Ok(Yaml::Null) };
+        let indent = line.indent;
+        if is_item(&line.text) { self.parse_list(indent, depth) } else { self.parse_map(indent, depth) }
     }
 
     /// 같은 들여쓰기의 `key: value` 줄들을 맵으로 읽는다.
@@ -220,7 +206,7 @@ impl Parser {
                 break;
             }
             let text = line.text.clone();
-            let content = text.get(1..).unwrap_or("").trim_matches(is_js_space).to_string();
+            let content = js_trim(text.get(1..).unwrap_or("")).to_string();
             self.pos += 1;
             if content.is_empty() {
                 let nested = matches!(self.lines.get(self.pos), Some(next) if next.indent > indent);
@@ -249,7 +235,7 @@ pub fn parse_yaml_lite(text: &str) -> Result<Yaml, YamlError> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        let trimmed = raw.trim_matches(is_js_space);
+        let trimmed = js_trim(raw);
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
@@ -263,7 +249,7 @@ pub fn parse_yaml_lite(text: &str) -> Result<Yaml, YamlError> {
 
 /// JS의 Number(text)와 같은 문자열 → 숫자 변환. 읽을 수 없으면 NaN.
 fn js_number(text: &str) -> f64 {
-    let t = text.trim_matches(is_js_space);
+    let t = js_trim(text);
     if t.is_empty() {
         return 0.0;
     }
@@ -283,35 +269,8 @@ fn js_number(text: &str) -> f64 {
     if body == "Infinity" {
         return if negative { f64::NEG_INFINITY } else { f64::INFINITY };
     }
-    // 숫자[.숫자][e[+-]숫자] 또는 .숫자 형태만 허용한다.
-    let bytes = body.as_bytes();
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while bytes.get(*i).is_some_and(u8::is_ascii_digit) {
-            *i += 1;
-        }
-        *i - start
-    };
-    let mut i = 0;
-    let int = digits(&mut i);
-    let mut frac = 0;
-    if bytes.get(i) == Some(&b'.') {
-        i += 1;
-        frac = digits(&mut i);
-    }
-    if int + frac == 0 {
-        return f64::NAN;
-    }
-    if matches!(bytes.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        if matches!(bytes.get(i), Some(b'+' | b'-')) {
-            i += 1;
-        }
-        if digits(&mut i) == 0 {
-            return f64::NAN;
-        }
-    }
-    if i != bytes.len() {
+    // Rust는 부호가 하나 더 있거나 inf, nan인 글자도 숫자로 읽는다.
+    if body.starts_with(['+', '-']) || !body.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) {
         return f64::NAN;
     }
     body.parse::<f64>().map_or(f64::NAN, |v| if negative { -v } else { v })
@@ -342,14 +301,14 @@ fn js_number_string(n: f64) -> String {
 /// 버전 문자열을 비교용 키로 바꾼다. 앞의 v와 뒤의 `.0`을 떼고 각 부분을 숫자로 읽는다.
 pub fn version_key(value: &str) -> String {
     let stripped = match value.chars().next() {
-        Some('v' | 'V') => value[1..].trim_start_matches(is_js_space),
+        Some('v' | 'V') => value[1..].trim_start_matches(is_js_whitespace),
         _ => value,
     };
     let joined = stripped
         .split('.')
         .map(|part| {
             let n = js_number(part);
-            js_number_string(if n.is_nan() || n == 0.0 { 0.0 } else { n })
+            js_number_string(if n.is_nan() { 0.0 } else { n })
         })
         .collect::<Vec<_>>()
         .join(".");
@@ -422,15 +381,6 @@ pub fn load_changelog(raw: &str) -> Vec<ChangelogEntry> {
     }
 }
 
-/// 실행 중인 버전과 같고 실행 직후 표시 플래그가 켜진 항목들.
-pub fn launch_changelog_entries<'a>(entries: &'a [ChangelogEntry], version: &str) -> Vec<&'a ChangelogEntry> {
-    let wanted = version_key(version);
-    entries
-        .iter()
-        .filter(|entry| entry.show_after_launch && entry.version.as_deref().is_some_and(|v| version_key(v) == wanted))
-        .collect()
-}
-
 /// 실행 시 패치노트 처리 결과.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchPlan {
@@ -444,19 +394,10 @@ pub struct LaunchPlan {
 /// `has_account`는 닉네임(공백 제외)이나 토큰이 있는지 여부로, 기록이 없는 첫 실행과 업데이트를 가른다.
 pub fn plan_launch(entries: &[ChangelogEntry], app_version: &str, last_seen: Option<&str>, has_account: bool) -> LaunchPlan {
     let seen = last_seen.filter(|s| !s.is_empty());
-    let updated = match seen {
-        Some(seen) => seen != app_version,
-        None => has_account,
-    };
-    let dialog_index = if updated {
-        let wanted = version_key(app_version);
-        entries
-            .iter()
-            .position(|entry| entry.show_after_launch && entry.version.as_deref().is_some_and(|v| version_key(v) == wanted))
-    } else {
-        None
-    };
-    LaunchPlan { save_seen_version: seen != Some(app_version), dialog_index }
+    let updated = seen.map_or(has_account, |seen| seen != app_version);
+    let wanted = version_key(app_version);
+    let noted = |entry: &ChangelogEntry| entry.show_after_launch && entry.version.as_deref().is_some_and(|v| version_key(v) == wanted);
+    LaunchPlan { save_seen_version: seen != Some(app_version), dialog_index: entries.iter().position(noted).filter(|_| updated) }
 }
 
 // ---- 끝에서 스크롤해 버전 넘기기 ----
@@ -473,8 +414,6 @@ pub const HINT_AT: u32 = 5;
 pub const SWITCH_AFTER: u32 = 5;
 /// 안내 애니메이션 시간(ms).
 pub const HINT_ANIM: f64 = 200.0;
-/// 이 시간(ms) 동안 스크롤이 없으면 센 횟수를 지운다.
-pub const IDLE_RESET: f64 = 1800.0;
 /// 버전이 바뀐 직후 남은 스크롤 이벤트를 무시하는 시간(ms).
 pub const SWITCH_COOLDOWN: f64 = 500.0;
 
@@ -570,8 +509,6 @@ pub enum DeltaMode {
     Pixel,
     /// 줄 단위(1).
     Line,
-    /// 쪽 단위(2).
-    Page,
 }
 
 /// 버전을 바꾼 뒤 스크롤을 둘 위치.
@@ -597,7 +534,7 @@ pub struct PageSwitch {
 pub enum IdleTimer {
     /// 걸려 있던 타이머를 지우기만 한다.
     Clear,
-    /// 걸려 있던 타이머를 지우고 IDLE_RESET 뒤 `idle_reset`을 부르도록 다시 건다.
+    /// 걸려 있던 타이머를 지우고, 스크롤이 한동안 없으면 `idle_reset`을 부르도록 다시 건다.
     Arm,
 }
 
@@ -632,15 +569,10 @@ impl ChangelogPager {
         self.index
     }
 
-    /// 센 횟수 상태.
-    pub fn counter(&self) -> &Overscroll {
-        &self.counter
-    }
-
     /// 항목을 직접 바꿔 보여 준다. 센 횟수는 지운다.
     pub fn show(&mut self, index: usize) {
         self.index = index;
-        self.counter = Overscroll::default();
+        self.idle_reset();
     }
 
     /// 안내 지연 타이머가 끝났을 때 센 횟수를 지운다.
@@ -664,11 +596,10 @@ impl ChangelogPager {
             Direction::Down => (self.index + 1 < self.len, at_bottom),
             Direction::Up => (self.index > 0, at_top),
         };
-        // 줄/쪽 단위로 들어오는 값은 픽셀로 바꿔서 센다.
+        // 줄 단위로 들어오는 값은 픽셀로 바꿔서 센다.
         let delta = match mode {
             DeltaMode::Pixel => delta_y,
             DeltaMode::Line => delta_y * 33.0,
-            DeltaMode::Page => delta_y * 600.0,
         };
         let result = overscroll_step(&mut self.counter, Some(direction), now, can_go, at_edge, delta);
         if result.hint.is_none() && result.go.is_none() && self.counter.count == 0 && self.counter.after == 0 {
@@ -721,8 +652,9 @@ mod tests {
             entry(Some("v0.1.4"), false),
             ChangelogEntry { tagline: Some("No version".into()), show_after_launch: true, ..ChangelogEntry::default() },
         ];
-        assert_eq!(launch_changelog_entries(&entries, "0.1.4"), vec![&entries[1]]);
-        assert!(launch_changelog_entries(&entries, "0.1.3").is_empty());
+        assert_eq!(plan_launch(&entries, "0.1.4", Some("0.1.2"), false).dialog_index, Some(1));
+        assert_eq!(plan_launch(&entries[2..], "0.1.4", Some("0.1.2"), false).dialog_index, None);
+        assert_eq!(plan_launch(&entries, "0.1.3", Some("0.1.2"), false).dialog_index, None);
     }
 
     #[test]
@@ -849,6 +781,8 @@ mod tests {
         assert_eq!(version_key("1.-3"), "1.-3");
         assert_eq!(version_key(""), "0");
         assert_eq!(version_key("1e21"), "1e+21");
+        // JS가 숫자로 읽지 않는 것은 0이다.
+        assert_eq!(version_key("2.+-3.inf.nan.1e.5e+1"), "2.0.0.0.0.50");
     }
 
     #[test]
@@ -898,7 +832,7 @@ mod tests {
         let mut now = 0.0;
         let mut last = None;
         for _ in 0..(HINT_AT + SWITCH_AFTER) {
-            now += if pager.counter().shown_at.is_some() && last.is_none() { HINT_ANIM + 200.0 } else { 200.0 };
+            now += if pager.counter.shown_at.is_some() && last.is_none() { HINT_ANIM + 200.0 } else { 200.0 };
             last = pager.wheel(now, 100.0, DeltaMode::Pixel, false, true).and_then(|o| o.switch).or(last);
         }
         assert_eq!(last, Some(PageSwitch { index: 1, anchor: ScrollAnchor::Top }));

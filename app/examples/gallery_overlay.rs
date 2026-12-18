@@ -6,7 +6,6 @@ use cloudroom_app::overlay::{DevBadge, UpdateEvent, UpdatePopup};
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_logic::startup::UpdatePopupView;
 use gpui::*;
-use std::path::PathBuf;
 
 mod common;
 
@@ -45,11 +44,7 @@ impl Render for Gallery {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let badge = this.badge.is_some();
                 match ev.keystroke.key.as_str() {
-                    "0" => this.show(None, badge, window, cx),
-                    "1" => this.show(Some(0), badge, window, cx),
-                    "2" => this.show(Some(1), badge, window, cx),
-                    "3" => this.show(Some(2), badge, window, cx),
-                    "4" => this.show(Some(3), badge, window, cx),
+                    n @ ("0" | "1" | "2" | "3" | "4") => this.show(n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)), badge, window, cx),
                     "b" => this.show(this.scene, !badge, window, cx),
                     "t" => {
                         this.theme = common::next_theme(this.theme);
@@ -65,12 +60,9 @@ impl Render for Gallery {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        let options = common::window_options(Some("gallery_overlay"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| {
+    common::gallery(
+        |cx| common::window_options(Some("gallery_overlay"), cx),
+        |window, cx| cx.new(|cx| {
             let theme = Theme::get(ThemeId::Cloudroom);
             let home = cx.new(|cx| Home::new(theme, "게스트".into(), window, cx));
             let popup = cx.new(|_| UpdatePopup::new(theme));
@@ -80,29 +72,22 @@ fn main() {
             let mut gallery = Gallery { home, popup, badge: None, scene: None, theme: ThemeId::Cloudroom, focus };
             gallery.show(Some(0), false, window, cx);
             gallery
-        })).expect("window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        }),
+        async |cx, shots, gallery| {
             for (tname, id) in common::themes() {
                 // 팝업 네 가지와, 팝업 없이 개발 빌드 표시의 말풍선.
                 for n in 0..=SCENES.len() {
                     let name = SCENES.get(n).map_or("dev_badge_tip", |s| s.0);
-                    let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| {
+                    shots.window(cx, |window, cx| gallery.update(cx, |g, cx| {
                         g.theme = id;
                         g.show((n < SCENES.len()).then_some(n), n == SCENES.len(), window, cx);
                         if let Some(badge) = &g.badge {
                             badge.update(cx, |b, cx| b.force_tip(cx));
                         }
-                    })));
-                    common::wait(cx, 300).await;
-                    // 가려진 창은 스스로 다시 그리지 않으므로 직접 한 번 그린 뒤 찍는다.
-                    let p = dir.join(format!("{name}__{tname}.png"));
-                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                    }));
+                    shots.take(cx, &format!("{name}__{tname}"), 300).await;
                 }
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }

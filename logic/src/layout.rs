@@ -11,12 +11,6 @@
 pub const W: f32 = 951.0;
 /// 설계 높이. main.js L11.
 pub const H: f32 = 692.0;
-/// 창이 이 배율보다 작아지지 않게 하는 최소 창 배율. main.js L390.
-pub const MIN_FIT: f32 = 0.75;
-/// 최소 창 폭의 하한(px). main.js L392.
-pub const MIN_WINDOW_WIDTH_FLOOR: f32 = 517.0;
-/// 최소 창 높이의 하한(px). main.js L393.
-pub const MIN_WINDOW_HEIGHT_FLOOR: f32 = 450.0;
 
 /// 사각형(좌표계는 문맥에 따른다).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,34 +67,11 @@ impl Stage {
     pub fn y(&self, y: f32) -> f32 {
         self.oy + y * self.k
     }
-    /// 설계 길이를 화면 길이로.
-    pub fn len(&self, v: f32) -> f32 {
-        v * self.k
-    }
-    /// 창 x를 설계 x로.
-    pub fn design_x(&self, wx: f32) -> f32 {
-        (wx - self.ox) / self.k
-    }
-    /// 창 y를 설계 y로.
-    pub fn design_y(&self, wy: f32) -> f32 {
-        (wy - self.oy) / self.k
-    }
-    /// 설계 사각형을 창 사각형으로.
-    pub fn rect_to_window(&self, r: Rect) -> Rect {
-        Rect { x: self.x(r.x), y: self.y(r.y), w: r.w * self.k, h: r.h * self.k }
-    }
     /// 잘리고 남아 창에 실제로 보이는 설계 좌표 범위. main.js L368-373 (visLeft/visRight/visTop/visBottom).
     pub fn visible_design_rect(&self) -> Rect {
         let (vis_w, vis_h) = (self.win_w / self.k, self.win_h / self.k);
         Rect { x: W / 2.0 - vis_w / 2.0, y: H / 2.0 - vis_h / 2.0, w: vis_w, h: vis_h }
     }
-}
-
-/// 최소 창 크기(폭, 높이). main.js L392-393: `max(517, ceil(W*MIN_FIT))`, `max(450, ceil(H*MIN_FIT))`.
-pub fn min_window_size() -> (u32, u32) {
-    let w = MIN_WINDOW_WIDTH_FLOOR.max((W * MIN_FIT).ceil());
-    let h = MIN_WINDOW_HEIGHT_FLOOR.max((H * MIN_FIT).ceil());
-    (w as u32, h as u32)
 }
 
 // ---------------------------------------------------------------------------
@@ -159,10 +130,6 @@ pub const MEMBER_CARD_HEIGHT: f32 = 47.0;
 pub const CHAT_INPUT_HEIGHT: f32 = 42.0;
 /// 채팅 목록과 입력창 사이 간격. css L339 `calc(100% - 10px - input - row)`.
 pub const CHAT_AREA_INPUT_GAP: f32 = 10.0;
-/// 채팅 목록 안쪽 여백 위/오른쪽/아래/왼쪽. css L351 `24px 21px 24px 17px`.
-pub const CHAT_LIST_PADDING: [f32; 4] = [24.0, 21.0, 24.0, 17.0];
-/// 채팅 메시지 사이 간격. css L351.
-pub const CHAT_LIST_GAP: f32 = 14.0;
 /// 채팅 메시지 크기 설정의 최소(%). main.js L30.
 pub const CHAT_SCALE_MIN: f32 = 80.0;
 /// 채팅 메시지 크기 설정의 최대(%). main.js L31.
@@ -285,7 +252,7 @@ impl SessionFrame {
             stage,
             vars,
             members: if chat { vars.members_rect_single(&stage) } else { vars.members_rect(&stage) },
-            chat: if chat { Some(vars.chat_rect(&stage)) } else { None },
+            chat: chat.then(|| vars.chat_rect(&stage)),
             rows,
             members_pad_top: members_pad_top(vars.m_ih, rows),
         }
@@ -305,10 +272,6 @@ pub const SESSION_CLOUD_RECT: (f32, f32, f32, f32) = (150.0, 300.0, 710.0, 285.0
 pub const SESSION_CLOUD_GRADIENT_Y: (f32, f32) = (0.0, 585.0);
 /// 세션 구름 그라데이션 정지점(offset). 색은 위부터 cloud-top, cloud-mid, cloud-low, cloud-foot. main.js L767.
 pub const SESSION_CLOUD_GRADIENT_STOPS: [f32; 4] = [0.0, 0.42, 0.8, 1.0];
-/// 세션 구름 그림자(box-shadow) 오프셋 y. css L97 `0 6px 18px`.
-pub const SESSION_CLOUD_SHADOW_DY: f32 = 6.0;
-/// 세션 구름 그림자 blur. css L97.
-pub const SESSION_CLOUD_SHADOW_BLUR: f32 = 18.0;
 
 // ---------------------------------------------------------------------------
 // 배경 구름 캔버스 (paintSky / drawCloud)
@@ -345,16 +308,10 @@ pub const MAIN_CLOUD: CloudPaint = CloudPaint { x: 306.33, y: 295.56, scale: 1.3
 pub const SHADOW_BLUR_PER_SIGMA: f32 = 3.0;
 /// 그림자 y 오프셋. 캔버스 변환(scale)의 영향을 받지 않는다. main.js L269.
 pub const SHADOW_OFFSET_Y: f32 = 6.0;
-/// 본체 그라데이션 세로 범위(구름 지역 좌표, 구름 배율 적용). main.js L274 `createLinearGradient(0, 8, 0, 318)`.
-pub const CLOUD_GRADIENT_Y: (f32, f32) = (8.0, 318.0);
-/// 캔버스 폭·높이는 W x H. main.js L133, L303 (canvas.width = W).
-pub const SKY_CANVAS_SIZE: (f32, f32) = (W, H);
 /// 구름 그림 캔버스 왼쪽(스테이지 x). main.js L307, css L61 `left:-80px`.
 pub const CLOUD_ART_LEFT: f32 = -80.0;
 /// 구름 그림 캔버스 위쪽(스테이지 y). main.js L308, css L56/L61 `.create-cloud top 318 + .cloud-art top -248`.
 pub const CLOUD_ART_TOP: f32 = 70.0;
-/// 구름 그림 캔버스 크기. main.js L310-311, css L61-62.
-pub const CLOUD_ART_SIZE: (f32, f32) = (600.0, 420.0);
 
 /// 첫 구름(왼쪽 작은 구름)을 y에 그리는 인자.
 pub const fn first_cloud(y: f32) -> CloudPaint {
@@ -371,29 +328,16 @@ pub const CLOUD_ART_CLOUDS: [CloudPaint; 1] =
 /// 구름 그림 캔버스 안에서 첫 구름의 x. main.js L312 `-66.0667 - CLOUD_ART_LEFT`.
 pub const CLOUD_ART_CLOUD_X: f32 = FIRST_CLOUD_X - CLOUD_ART_LEFT;
 
-/// 캔버스 shadowBlur를 가우시안 sigma로 바꾼다(HTML 명세: sigma = blur / 2, 원본 소스 밖의 규칙).
-pub fn canvas_shadow_gaussian_sigma(cloud: &CloudPaint) -> f32 {
-    cloud.sigma * SHADOW_BLUR_PER_SIGMA / 2.0
-}
-
 // ---------------------------------------------------------------------------
 // 설정 오버레이
 // ---------------------------------------------------------------------------
 
 /// 설정 내용 아래 여백. main.js L127.
 pub const SETTINGS_BOTTOM_PAD: f32 = 25.0;
-/// 첫 줄의 top. main.js L128.
-pub const ROW_TOP: f32 = 76.0;
-/// 기본 줄 간격. main.js L129.
-pub const ROW_STEP: f32 = 44.0;
-/// 디스플레이 탭의 줄 간격(지역 변수 rowStep). main.js L1611.
-pub const DISPLAY_ROW_STEP: f32 = 52.0;
 /// 제목(h2)의 top. main.js L1627 등 `top:25px`.
 pub const HEADING_TOP: f32 = 25.0;
 /// 왼쪽 탭 버튼의 top 목록(소리, 디스플레이, 알림, 시스템, 계정). main.js L1580.
 pub const SETTINGS_TAB_TOPS: [f32; 5] = [309.5, 355.5, 401.5, 447.5, 493.5];
-/// 오버레이 크기. css L154.
-pub const SETTINGS_OVERLAY_SIZE: (f32, f32) = (951.0, 692.0);
 /// 설정 구름 사각형 (left, top, w, h). css L155. viewBox는 496x330, preserveAspectRatio none, 좌우 반전.
 pub const SETTINGS_CLOUD_RECT: Rect = Rect { x: 15.0, y: -35.0, w: 1091.0, h: 733.0 };
 /// 설정 구름 viewBox. main.js L1582.
@@ -418,72 +362,8 @@ pub const SUBHEADING_LEFT: f32 = 12.0;
 pub const SUBHEADING_FONT: f32 = 21.0;
 /// 소제목 줄 높이. css L188.
 pub const SUBHEADING_LINE: f32 = 28.0;
-/// 라벨 left, 폭, 높이, 글자. css L172.
-pub const VOLUME_LABEL: (f32, f32, f32, f32) = (16.0, 300.0, 26.0, 18.0);
-/// 드롭다운 left, 폭, 높이. css L178.
-pub const DROPDOWN_BOX: (f32, f32, f32) = (285.0, 246.0, 38.0);
-/// 드롭다운 라벨 top 오프셋(드롭다운 top 기준). main.js L1604 `top + 5`.
-pub const DROPDOWN_LABEL_DY: f32 = 5.0;
-/// 드롭다운 버튼 top 오프셋. main.js L1604 `top - 1`.
-pub const DROPDOWN_BUTTON_DY: f32 = -1.0;
-/// 드롭다운 목록 top(버튼 기준). css L182.
-pub const DD_LIST_TOP: f32 = 44.0;
-/// 드롭다운 목록 최대 높이. css L182.
-pub const DD_LIST_MAX_HEIGHT: f32 = 224.0;
-/// 토글 줄 left, 폭, 높이, 글자. css L189.
-pub const TOGGLE_ROW: (f32, f32, f32, f32) = (16.0, 505.0, 36.0, 18.0);
-/// 토글 스위치 폭, 높이. css L190.
-pub const TOGGLE_SWITCH: (f32, f32) = (50.0, 26.0);
-/// 토글 손잡이 지름, 안쪽 여백 3, 켜졌을 때 left 27. css L191-193.
-pub const TOGGLE_KNOB: (f32, f32, f32) = (20.0, 3.0, 27.0);
-/// 슬라이더 left, 폭, 높이. css L175.
-pub const VOLUME_SLIDER: (f32, f32, f32) = (16.0, 244.0, 14.0);
-/// 스크롤 가장자리 페이드 길이. css L530.
-pub const SETTINGS_EDGE_FADE: f32 = 27.0;
 /// 버전 버튼 (left, top, w). css L227.
 pub const VERSION_BOX: (f32, f32, f32) = (103.0, 624.0, 172.0);
-
-/// 디스플레이 탭의 요소 top 목록. main.js L1603-1629.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DisplayTab {
-    /// "시스템 연동" 토글 top.
-    pub sync_toggle: f32,
-    /// 첫 번째 드롭다운(일반/라이트 테마) top.
-    pub dropdown1: f32,
-    /// 두 번째 드롭다운(다크 테마) top. 연동이 꺼지면 None.
-    pub dropdown2: Option<f32>,
-    /// "채팅" 제목 top(screenHead).
-    pub chat_heading: f32,
-    /// 채팅 크기 블록 top(chatTop).
-    pub chat_block: f32,
-}
-
-/// 디스플레이 탭 배치. `sync`는 시스템 연동 여부.
-pub fn display_tab(sync: bool) -> DisplayTab {
-    let screen_head = ROW_TOP + DISPLAY_ROW_STEP * if sync { 2.0 } else { 1.0 } + 62.0;
-    DisplayTab {
-        sync_toggle: ROW_TOP,
-        dropdown1: ROW_TOP + DISPLAY_ROW_STEP,
-        dropdown2: if sync { Some(ROW_TOP + DISPLAY_ROW_STEP * 2.0) } else { None },
-        chat_heading: screen_head,
-        chat_block: screen_head + ROW_TOP - 25.0,
-    }
-}
-
-/// 알림 탭의 "알림음" 제목 top. main.js L1634 `ROW_TOP + ROW_STEP * (IS_MAC ? 1 : 2) + 40`.
-pub fn notify_sounds_top(is_mac: bool) -> f32 {
-    ROW_TOP + ROW_STEP * if is_mac { 1.0 } else { 2.0 } + 40.0
-}
-
-/// 알림 탭 알림음 목록의 i번째 줄 top. main.js L1639.
-pub fn notify_sound_row_top(is_mac: bool, index: u32) -> f32 {
-    notify_sounds_top(is_mac) + ROW_TOP - 25.0 + index as f32 * ROW_STEP
-}
-
-/// 시스템 탭의 아래 구역을 내리는 양 `shift`. main.js L1644 (음수가 내려감).
-pub fn system_tab_shift(extra_row: bool) -> f32 {
-    (if extra_row { -ROW_STEP } else { 0.0 }) - ROW_STEP
-}
 
 #[cfg(test)]
 mod tests {
@@ -534,7 +414,6 @@ mod tests {
         let v = s.visible_design_rect();
         near_rect(v, 0.0, 346.0 - 450.0 * 951.0 / 1400.0, 951.0, 900.0 * 951.0 / 1400.0);
         near(v.y, 40.3214);
-        near(s.design_y(0.0), 40.3214);
         // 잘린 창(좁고 높음) 600x1000: k = max(0.63091, 1.44509) = 1.44509 (1000/692)
         // visW = 600/k = 415.2, x = 475.5 - 207.6 = 267.9
         let s = Stage::fit(600.0, 1000.0);
@@ -543,12 +422,6 @@ mod tests {
         near(s.visible_design_rect().w, 415.2);
         // 0 크기 입력은 1px로 취급해 NaN이 나오지 않는다.
         assert!(Stage::fit(0.0, 0.0).k.is_finite());
-    }
-
-    #[test]
-    fn min_size() {
-        // 폭: max(517, ceil(951*0.75 = 713.25)) = 714, 높이: max(450, ceil(692*0.75 = 519)) = 519
-        assert_eq!(min_window_size(), (714, 519));
     }
 
     #[test]
@@ -732,30 +605,5 @@ mod tests {
         // 구름 그림 캔버스: x = -66.0667 + 80 = 13.9333, y = 100.9 - 70 = 30.9
         near(CLOUD_ART_CLOUD_X, 13.9333);
         near(CLOUD_ART_CLOUDS[0].y, 30.9);
-        // 가우시안 sigma: 큰 구름 6*3/2 = 9, 작은 구름 3.742*3/2 = 5.613
-        near(canvas_shadow_gaussian_sigma(&MAIN_CLOUD), 9.0);
-        near(canvas_shadow_gaussian_sigma(&first_cloud(0.0)), 5.613);
-    }
-
-    #[test]
-    fn settings_rows() {
-        // 디스플레이 탭, 연동 꺼짐: dropdown1 = 76+52 = 128, screenHead = 76+52+62 = 190, chatTop = 190+76-25 = 241
-        let d = display_tab(false);
-        near(d.dropdown1, 128.0);
-        assert!(d.dropdown2.is_none());
-        near(d.chat_heading, 190.0);
-        near(d.chat_block, 241.0);
-        // 연동 켜짐: dropdown2 = 76+104 = 180, screenHead = 76+104+62 = 242, chatTop = 293
-        let d = display_tab(true);
-        assert_eq!(d.dropdown2, Some(180.0));
-        near(d.chat_heading, 242.0);
-        near(d.chat_block, 293.0);
-        // 알림음: 비 mac 76+88+40 = 204, mac 76+44+40 = 160; 첫 줄 = 204+51 = 255
-        near(notify_sounds_top(false), 204.0);
-        near(notify_sounds_top(true), 160.0);
-        near(notify_sound_row_top(false, 2), 204.0 + 51.0 + 88.0);
-        // 시스템 탭: shift = -44 (기본), -88 (mac + 트레이)
-        near(system_tab_shift(false), -44.0);
-        near(system_tab_shift(true), -88.0);
     }
 }

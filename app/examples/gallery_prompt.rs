@@ -9,7 +9,7 @@ use cloudroom_logic::fields::PromptStep;
 use cloudroom_logic::settings::Settings;
 use gpui::*;
 use serde_json::{json, Value};
-use std::{collections::VecDeque, path::PathBuf};
+use std::collections::VecDeque;
 
 mod common;
 
@@ -154,7 +154,7 @@ impl Render for Gallery {
                 match ev.keystroke.key.as_str() {
                     "n" => this.load(this.idx + 1, window, cx),
                     "p" => this.load(this.idx + SCENARIOS.len() - 1, window, cx),
-                    "t" => { let n = common::next_theme(this.theme); this.set_theme(n, cx); }
+                    "t" => this.set_theme(common::next_theme(this.theme), cx),
                     _ => {}
                 }
             }))
@@ -164,34 +164,22 @@ impl Render for Gallery {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        let options = common::app_window_options(Some("gallery_prompt"), cx);
-        let capture = out.is_some();
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| {
+    common::gallery(
+        |cx| common::app_window_options(Some("gallery_prompt"), cx),
+        |window, cx| cx.new(|cx| {
             let card = cx.new(|cx| PromptCard::new(Theme::get(ThemeId::Cloudroom), window, cx));
             cx.subscribe_in(&card, window, |this: &mut Gallery, _, ev: &PromptEvent, window, cx| this.on_event(ev, window, cx)).detach();
             let mut g = Gallery { card, drv: Drv::new(), idx: 0, theme: ThemeId::Cloudroom, focus: cx.focus_handle() };
             g.load(0, window, cx);
             g
-        })).expect("window");
-        let _ = capture;
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        }),
+        async |cx, shots, gallery| {
             for (tname, id) in common::themes() {
                 for (i, (name, _)) in SCENARIOS.iter().enumerate() {
-                    let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| gallery.update(cx, |g, cx| { g.set_theme(id, cx); g.load(i, window, cx); })));
-                    common::wait(cx, 250).await;
-                    // 가려진 창은 스스로 다시 그리지 않으므로 직접 한 번 그린 뒤 찍는다.
-                    let p = dir.join(format!("{name}__{tname}.png"));
-                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                    shots.window(cx, |window, cx| gallery.update(cx, |g, cx| { g.set_theme(id, cx); g.load(i, window, cx); }));
+                    shots.take(cx, &format!("{name}__{tname}"), 250).await;
                 }
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }

@@ -75,6 +75,9 @@ enum ResumeWaiter {
     Account(u64),
 }
 
+/// 채팅 줄 그리기 캐시.
+type CachedChatLines = ((u64, bool, i64), Rc<Vec<chat_view::Line>>);
+
 /// 리듀서와 설정을 들고 효과를 실행한다.
 pub struct Host {
     backend: Rc<dyn Backend>,
@@ -109,7 +112,7 @@ pub struct Host {
     /// core에 마지막으로 알린 채팅 기록의 주인. 아직 알리지 않았으면 None.
     chat_owner_sent: Option<Option<String>>,
     /// 그릴 모양으로 바꿔 둔 채팅 줄과 그때의 (번호, 24시간제, 날짜).
-    chat_lines: Option<((u64, bool, i64), Rc<Vec<chat_view::Line>>)>,
+    chat_lines: Option<CachedChatLines>,
     /// 창에 포커스가 있는지와 창이 보이는지. 둘 다 참이어야 채팅을 읽은 것으로 친다 (isClientActive).
     window_active: bool,
     window_visible: bool,
@@ -130,18 +133,18 @@ pub struct Host {
     _tasks: Vec<Task<()>>,
 }
 
-/// JSON에서 문자열 필드를 꺼낸다.
-/// 창이 숨겨진 뒤 메모리를 돌려주기까지 기다리는 시간. 환경변수 CLOUDROOM_TRIM_DELAY_MS로 바꿔 측정할 수 있다.
 /// 숨겨 둔 동안 메모리를 다시 돌려주는 간격.
 const TRIM_REPEAT: Duration = Duration::from_secs(600);
 /// 보이는 동안 켠 뒤 첫 정리까지.
 const TRIM_VISIBLE_FIRST: Duration = Duration::from_secs(60);
 
+/// 창이 숨겨진 뒤 메모리를 돌려주기까지 기다리는 시간. 환경변수 CLOUDROOM_TRIM_DELAY_MS로 바꿔 측정할 수 있다.
 fn trim_delay() -> Duration {
     let ms = std::env::var("CLOUDROOM_TRIM_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
     Duration::from_millis(ms)
 }
 
+/// JSON에서 문자열 필드를 꺼낸다.
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -232,11 +235,7 @@ impl Host {
         let weak = host.downgrade();
         window
             .observe_window_visibility(move |visibility, _, cx| {
-                let _ = weak.update(cx, |host, cx| {
-                    host.window_visible = visibility.is_visible();
-                    host.backend.set_window_shown(host.window_visible);
-                    host.schedule_trim(cx);
-                });
+                let _ = weak.update(cx, |host, cx| host.set_window_visible(visibility.is_visible(), cx));
             })
             .detach();
     }
@@ -273,8 +272,7 @@ impl Host {
     fn schedule_trim(&mut self, cx: &mut Context<Self>) {
         self.trim_gen += 1;
         let generation = self.trim_gen;
-        let visible = self.window_visible;
-        let (first, repeat) = if visible { (TRIM_VISIBLE_FIRST, None) } else { (trim_delay(), Some(TRIM_REPEAT)) };
+        let (first, repeat) = if self.window_visible { (TRIM_VISIBLE_FIRST, None) } else { (trim_delay(), Some(TRIM_REPEAT)) };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(first).await;
             loop {
@@ -418,12 +416,8 @@ impl Host {
     // ----- 실행 도우미 -----
 
     /// 백엔드의 답을 기다렸다가 결과를 입력으로 넣는다.
-    fn call<T: 'static>(&self, cx: &mut Context<Self>, reply: Reply<T>, done: impl FnOnce(Result<T, String>) -> Option<Msg> + 'static) {
-        self.after(cx, reply, move |host, result, cx| {
-            if let Some(msg) = done(result) {
-                host.send(msg, cx);
-            }
-        });
+    fn call<T: 'static>(&self, cx: &mut Context<Self>, reply: Reply<T>, done: impl FnOnce(Result<T, String>) -> Msg + 'static) {
+        self.after(cx, reply, move |host, result, cx| host.send(done(result), cx));
     }
 
     /// 백엔드의 답을 기다렸다가 호스트에서 할 일을 한다.
@@ -435,16 +429,12 @@ impl Host {
         .detach();
     }
 
-    /// 소리 하나를 낸다. 음량이 0이면 내지 않는다.
-    fn play(&self, url: String, gain: f32) {
-        if gain > 0.0 {
-            self.backend.play_sound(url, gain);
+    /// 소리 하나를 스피커 음량으로 낸다. 소리가 없거나 음량이 0이면 내지 않는다.
+    fn play(&self, url: Option<&str>) {
+        let gain = (f32::from(self.settings.volume) / 100.0).clamp(0.0, 1.0);
+        if let Some(url) = url.filter(|_| gain > 0.0) {
+            self.backend.play_sound(url.to_owned(), gain);
         }
-    }
-
-    /// 스피커 음량(0~1).
-    fn speaker_gain(&self) -> f32 {
-        (f32::from(self.settings.volume) / 100.0).clamp(0.0, 1.0)
     }
 
     /// 타이머를 건다. 같은 이름이 있으면 바꾼다.
@@ -539,12 +529,8 @@ impl Host {
             ToggleAction::Ignore => SwitchClick::Done,
             ToggleAction::Blocked(message) => SwitchClick::Blocked(message),
             ToggleAction::OpenNotice(kind) => SwitchClick::Ask(kind),
-            ToggleAction::SetPublic(on) => {
-                self.set_room_public(on, cx);
-                SwitchClick::Done
-            }
-            ToggleAction::SetChat(on) => {
-                self.set_room_chat(on, cx);
+            ToggleAction::SetPublic(on) | ToggleAction::SetChat(on) => {
+                self.set_switch(kind, on, cx);
                 SwitchClick::Done
             }
         }
@@ -553,10 +539,8 @@ impl Host {
     /// 처음 켤 때의 안내에 답했다. 켜기로 했으면 서버에 보내고, 다시 묻지 않게 적어 둔다 (main.js L1287-1326).
     /// 기본값 고정 안내를 지금 보여 줘야 하면 true (noticeAnswered, main.js L1328).
     pub fn answer_notice(&mut self, kind: SwitchKind, confirmed: bool, cx: &mut Context<Self>) -> bool {
-        match (confirmed, kind) {
-            (true, SwitchKind::Chat) => self.set_room_chat(true, cx),
-            (true, SwitchKind::Public) => self.set_room_public(true, cx),
-            _ => {}
+        if confirmed {
+            self.set_switch(kind, true, cx);
         }
         self.notices.answered(if kind == SwitchKind::Chat { startup::Notice::Chat } else { startup::Notice::Public })
     }
@@ -566,15 +550,13 @@ impl Host {
         self.room.leave_dialog()
     }
 
-    /// 공개 구름을 켜거나 끈다 (setRoomPublic, main.js L1341). 스위치는 서버가 알려 준 뒤에 넘어간다.
-    fn set_room_public(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.send_room_text(room::visibility_message(on), Some(room::TOAST_PUBLIC_FAILED), cx);
-    }
-
-    /// 채팅을 켜거나 끈다 (sendChatEnabled, main.js L1308).
-    fn set_room_chat(&mut self, on: bool, cx: &mut Context<Self>) {
-        let fail = if on { room::TOAST_CHAT_ENABLE_FAILED } else { room::TOAST_CHAT_DISABLE_FAILED };
-        self.send_room_text(room::chat_enabled_message(on).to_owned(), Some(fail), cx);
+    /// 공개 구름이나 채팅을 켜거나 끈다 (setRoomPublic, sendChatEnabled, main.js L1308-1341). 스위치는 서버가 알려 준 뒤에 넘어간다.
+    fn set_switch(&self, kind: SwitchKind, on: bool, cx: &mut Context<Self>) {
+        let (message, fail) = match kind {
+            SwitchKind::Public => (room::visibility_message(on), room::TOAST_PUBLIC_FAILED),
+            SwitchKind::Chat => (room::chat_enabled_message(on).to_owned(), if on { room::TOAST_CHAT_ENABLE_FAILED } else { room::TOAST_CHAT_DISABLE_FAILED }),
+        };
+        self.send_room_text(message, Some(fail), cx);
     }
 
     /// 한 번만 보여 주는 안내의 기록을 구름 로직이 읽는 모양으로 만든다.
@@ -589,16 +571,13 @@ impl Host {
     }
 
     /// 스위치를 우클릭해 기본값 고정을 켜거나 끈다 (togglePin, main.js L1380).
-    pub fn toggle_pin(&mut self, kind: room::SwitchKind, cx: &mut Context<Self>) {
-        let (pinned, flag) = match kind {
-            room::SwitchKind::Public => (self.settings.pin_public, self.room.public),
-            room::SwitchKind::Chat => (self.settings.pin_chat, self.room.chat),
+    pub fn toggle_pin(&mut self, kind: SwitchKind, cx: &mut Context<Self>) {
+        let (pin, flag) = match kind {
+            SwitchKind::Public => (&mut self.settings.pin_public, self.room.public),
+            SwitchKind::Chat => (&mut self.settings.pin_chat, self.room.chat),
         };
-        let Some(next) = room::toggle_pin(pinned, flag) else { return };
-        match kind {
-            room::SwitchKind::Public => self.settings.pin_public = next,
-            room::SwitchKind::Chat => self.settings.pin_chat = next,
-        }
+        let Some(next) = room::toggle_pin(*pin, flag) else { return };
+        *pin = next;
         self.persist();
         cx.notify();
     }
@@ -608,10 +587,7 @@ impl Host {
         self.settings.mute_others = !self.settings.mute_others;
         self.persist();
         // 안내음은 음소거나 알림음 설정과 상관없이 스피커 음량으로 낸다 (playSystemSound, main.js L2427).
-        let id = if self.settings.mute_others { "mute" } else { "unmute" };
-        if let Some(url) = self.catalog.system_sound_url(id).map(str::to_owned) {
-            self.play(url, self.speaker_gain());
-        }
+        self.play(self.catalog.system_sound_url(if self.settings.mute_others { "mute" } else { "unmute" }));
         cx.notify();
     }
 
@@ -681,7 +657,7 @@ impl Host {
     // 소리는 core가 받자마자 낸다. core가 내지 못한 경우(played가 거짓)에 화면 쪽에서 대신 내는 길은 아직 없다.
     fn on_sound_events(&mut self, data: &[u8], cx: &mut Context<Self>) {
         let (now, dev) = (self.now_ms(), self.backend.is_dev_build());
-        for event in data.chunks_exact(3) {
+        for event in data.as_chunks::<3>().0 {
             let slot = i64::from(event[0]);
             self.recent_inputs.record(slot, now, dev);
             if !self.room.is_muted(self.room.member(slot)) {
@@ -896,10 +872,8 @@ impl Host {
     }
 
     /// 알림음을 미리 듣는다. 음소거와 알림음별 끄기를 따지지 않고 스피커 음량으로 낸다 (playNotification의 force).
-    pub fn preview_notification(&self, id: &str, _cx: &mut Context<Self>) {
-        if let Some(url) = self.catalog.notification_url(id).map(str::to_owned) {
-            self.play(url, self.speaker_gain());
-        }
+    pub fn preview_notification(&self, id: &str) {
+        self.play(self.catalog.notification_url(id));
     }
 
     /// 로그 폴더를 연다. 열지 못하면 알린다 (main.js L2821).
@@ -926,11 +900,6 @@ impl Host {
         self.send(Msg::Account(account::Input::RandomNickname { pick }), cx);
     }
 
-    /// 서버 API를 부른다.
-    fn api(&self, cx: &mut Context<Self>, server_url: String, method: account::Method, path: String, token: Option<String>, body: Option<Value>, done: impl FnOnce(Result<Value, String>) -> Option<Msg> + 'static) {
-        self.call(cx, self.backend.api(server_url, method, path, token, body), done);
-    }
-
     /// 구름 복귀를 시작하고, 결과를 받을 쪽을 적어 둔다.
     fn resume(&mut self, waiter: ResumeWaiter) {
         self.resume_waiters.push_back(waiter);
@@ -949,9 +918,7 @@ impl Host {
         if (s.mute_on_idle && self.sleeping) || (s.mute_others && s.mute_notifications_on_mute) || s.notification_sounds.get(id) == Some(&false) {
             return;
         }
-        if let Some(url) = self.catalog.notification_url(id).map(str::to_owned) {
-            self.play(url, self.speaker_gain());
-        }
+        self.play(self.catalog.notification_url(id));
     }
 
     // ----- 시작 흐름의 효과 -----
@@ -990,11 +957,11 @@ impl Host {
                 self.sync_sound_state();
             }
             E::ListOutputDevices { request } => {
-                self.call(cx, self.backend.list_output_devices(), move |result| Some(Msg::Startup(I::DevicesListed { request, result })));
+                self.call(cx, self.backend.list_output_devices(), move |result| Msg::Startup(I::DevicesListed { request, result }));
             }
             E::SetAudioDevices(devices) => self.audio_devices = devices,
             E::SetOutputDevice { request, name } => {
-                self.call(cx, self.backend.set_output_device(name), move |result| Some(Msg::Startup(I::Done { request, result: result.map(|_| ()) })));
+                self.call(cx, self.backend.set_output_device(name), move |result| Msg::Startup(I::Done { request, result: result.map(|_| ()) }));
             }
             E::SetRandomAlphaRows { request, enabled } => {
                 self.backend.set_random_alpha_rows(enabled);
@@ -1004,22 +971,20 @@ impl Host {
             E::SyncSplitClicks => self.sync_split_clicks(),
             E::ResumeSession { request } => self.resume(ResumeWaiter::Startup(request)),
             E::PingServer { request, server_url } => {
-                self.call(cx, self.backend.ping(server_url), move |result| Some(Msg::Startup(I::PingFinished { request, reachable: result.unwrap_or(false) })));
+                self.call(cx, self.backend.ping(server_url), move |result| Msg::Startup(I::PingFinished { request, reachable: result.unwrap_or(false) }));
             }
             E::CheckUpdate { request, server_url } => {
-                self.call(cx, self.backend.check_update(server_url), move |result| Some(Msg::Startup(I::UpdateChecked { request, result })));
+                self.call(cx, self.backend.check_update(server_url), move |result| Msg::Startup(I::UpdateChecked { request, result }));
             }
             E::UpdateState { request } => {
                 let result = self.backend.update_state();
                 self.queue.push_back(Msg::Startup(I::UpdateStateFetched { request, result }));
             }
             E::ApplyUpdate { request, info } => {
-                self.call(cx, self.backend.apply_update(info), move |result| Some(Msg::Startup(I::UpdateApplied { request, result })));
+                self.call(cx, self.backend.apply_update(info), move |result| Msg::Startup(I::UpdateApplied { request, result }));
             }
             E::Api { request, server_url, method, path, token, body } => {
-                self.api(cx, server_url, method, path, token, body, move |result| {
-                    Some(Msg::Startup(I::ApiFinished { request, result: result.map_err(account::ApiError) }))
-                });
+                self.call(cx, self.backend.api(server_url, method, path, token, body), move |result| Msg::Startup(I::ApiFinished { request, result: result.map_err(account::ApiError) }));
             }
             E::EnterHome => self.queue.push_back(Msg::Account(account::Input::EnterHome)),
             E::ShowPrompt { step, error } => self.show_prompt(step, error),
@@ -1038,8 +1003,6 @@ impl Host {
             }
             E::Log(line) => self.backend.write_log(line),
             E::Console(line) => eprintln!("{line}"),
-            // 트레이와 시스템 시작은 플랫폼 셸(shell.rs)이 설정을 보고 맞춘다. 여기서는 끝났다고만 답한다.
-            E::SetMinimizeToTray { request, .. } => self.queue.push_back(done(request)),
             // 나머지는 화면에만 알리거나 할 일이 없다 (host/event.rs).
             _ => {}
         }
@@ -1059,9 +1022,7 @@ impl Host {
         }
         match effect {
             E::Api { request, server_url, method, path, token, body } => {
-                self.api(cx, server_url, method, path, token, body, move |result| {
-                    Some(Msg::Account(I::ApiFinished { request, result: result.map_err(account::ApiError) }))
-                });
+                self.call(cx, self.backend.api(server_url, method, path, token, body), move |result| Msg::Account(I::ApiFinished { request, result: result.map_err(account::ApiError) }));
             }
             E::Persist { request } => {
                 self.persist();
@@ -1102,18 +1063,17 @@ impl Host {
         match effect {
             E::Connect(params) => {
                 let attempt = params.connection_id;
-                self.call(cx, self.backend.connect(params), move |result| Some(Msg::Session(I::ConnectFinished { attempt, result })));
+                self.call(cx, self.backend.connect(params), move |result| Msg::Session(I::ConnectFinished { attempt, result }));
             }
             E::Disconnect { leave } => {
-                self.call(cx, self.backend.disconnect(leave), |result| Some(Msg::Session(I::DisconnectFinished { result })));
+                self.call(cx, self.backend.disconnect(leave), |result| Msg::Session(I::DisconnectFinished { result }));
             }
             E::CheckReachable { check, server_url } => {
-                self.call(cx, self.backend.ping(server_url), move |result| Some(Msg::Session(I::Reachable { check, ok: result.unwrap_or(false) })));
+                self.call(cx, self.backend.ping(server_url), move |result| Msg::Session(I::Reachable { check, ok: result.unwrap_or(false) }));
             }
             E::Persist => self.persist(),
             E::StartTimer { id, after_ms } => {
-                let fire = id.clone();
-                self.start_timer(format!("session:{id:?}"), Duration::from_millis(after_ms), false, cx, move || Msg::Session(I::Timer(fire.clone())));
+                self.start_timer(format!("session:{id:?}"), Duration::from_millis(after_ms), false, cx, move || Msg::Session(I::Timer(id)));
             }
             E::CancelTimer(id) => {
                 self.timers.remove(&format!("session:{id:?}"));
@@ -1126,9 +1086,8 @@ impl Host {
             E::CheckForUpdate => self.queue.push_back(Msg::Startup(startup::Input::CheckForUpdate)),
             E::FetchMe => {
                 let (server_url, token) = (self.settings.server_url.clone(), self.settings.token.clone());
-                self.api(cx, server_url, account::Method::Get, "api/me".to_owned(), token, None, |result| {
-                    let me = result.map(|v| session::Me { username: text(&v, "username"), nickname: text(&v, "nickname"), handle: text(&v, "handle") });
-                    Some(Msg::Session(I::MeFetched(me)))
+                self.call(cx, self.backend.api(server_url, account::Method::Get, "api/me".to_owned(), token, None), |result| {
+                    Msg::Session(I::MeFetched(result.map(|v| session::Me { username: text(&v, "username"), nickname: text(&v, "nickname"), handle: text(&v, "handle") })))
                 });
             }
             E::ShowPrompt { step, error } => {

@@ -1,4 +1,4 @@
-//! 표시용 문구와 매핑. (main.js homeMarkup 인사말, formatClock/formatChatTime, soundKindName, 서버 오류 메시지 대응)
+//! 표시용 문구와 매핑. (main.js homeMarkup 인사말, formatClock/formatChatTime, 서버 오류 메시지 대응)
 //!
 //! 시계와 시간대는 쓰지 않는다. 호출자가 로컬 날짜/시간 조각을 넘긴다.
 
@@ -94,48 +94,6 @@ pub fn format_chat_time(msg: &LocalDateTime, now: &LocalDateTime, use_24h: bool)
         2 => format!("그저께 {clock}"),
         _ => format!("{}-{:02}-{:02} {clock}", msg.year, msg.month, msg.day),
     }
-}
-
-/// 소리 종류 번호 -> 소리 이름 (soundKindName). 목록에 없으면 None (JS는 undefined라 재생하지 않음).
-pub fn sound_kind_name(kind: i64) -> Option<&'static str> {
-    Some(match kind {
-        0 => "left",
-        1 => "middle",
-        2 => "wheel",
-        3 => "right",
-        4 => "side_back",
-        5 => "side_forward",
-        8 => "left_release",
-        9 => "middle_release",
-        10 => "right_release",
-        11 => "left_hold",
-        12 => "middle_hold",
-        13 => "right_hold",
-        16 => "key_normal",
-        17 => "mod_tab",
-        18 => "mod_caps",
-        19 => "mod_shift_hold",
-        20 => "mod_ctrl_hold",
-        21 => "mod_alt_hold",
-        22 => "mod_enter",
-        23 => "mod_escape",
-        24 => "mod_shift",
-        25 => "mod_ctrl",
-        26 => "mod_alt",
-        32 => "pen_tap",
-        33 => "pen_stroke",
-        40 => "alpha_R1",
-        41 => "alpha_R2",
-        42 => "alpha_R3",
-        43 => "alpha_R4",
-        44 => "mod_space",
-        45 => "mod_backspace",
-        46 => "mod_shift_release",
-        47 => "mod_ctrl_release",
-        48 => "mod_alt_release",
-        49 => "alpha_fallback",
-        _ => return None,
-    })
 }
 
 /// 세션 `error` 메시지 코드 -> 사용자 문구 (handleSessionMessage). 모르는 코드는 일반 문구.
@@ -327,21 +285,6 @@ mod tests {
     fn chat_time_year_not_padded() {
         let now = dt(2026, 1, 1, 0, 0);
         assert_eq!(format_chat_time(&dt(999, 1, 2, 0, 0), &now, true), "999-01-02 00:00");
-    }
-
-    #[test]
-    fn sound_names() {
-        assert_eq!(sound_kind_name(0), Some("left"));
-        assert_eq!(sound_kind_name(5), Some("side_forward"));
-        assert_eq!(sound_kind_name(16), Some("key_normal"));
-        assert_eq!(sound_kind_name(40), Some("alpha_R1"));
-        assert_eq!(sound_kind_name(48), Some("mod_alt_release"));
-        assert_eq!(sound_kind_name(49), Some("alpha_fallback"));
-        for k in [6, 7, 14, 15, 27, 31, 34, 39, 50, -1, 1000] {
-            assert_eq!(sound_kind_name(k), None, "{k}");
-        }
-        let total = (-5..100).filter(|&k| sound_kind_name(k).is_some()).count();
-        assert_eq!(total, 35);
     }
 
     #[test]

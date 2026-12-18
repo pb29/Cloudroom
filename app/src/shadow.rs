@@ -22,8 +22,8 @@ pub struct Mask {
     pub size: (f32, f32),
 }
 
-/// 경로 선분을 다각형들로 편다(곡선은 선분으로 쪼갠다).
-pub fn flatten(segs: &[Seg]) -> Vec<Vec<(f32, f32)>> {
+/// 경로 선분을 다각형들로 편다(곡선은 steps개의 선분으로 쪼갠다).
+pub fn flatten(segs: &[Seg], steps: usize) -> Vec<Vec<(f32, f32)>> {
     let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut cur = (0f32, 0f32);
     for seg in segs {
@@ -38,8 +38,8 @@ pub fn flatten(segs: &[Seg]) -> Vec<Vec<(f32, f32)>> {
             }
             Seg::Cubic(v) => {
                 if let Some(p) = polys.last_mut() {
-                    for n in 1..=CURVE_STEPS {
-                        let t = n as f32 / CURVE_STEPS as f32;
+                    for n in 1..=steps {
+                        let t = n as f32 / steps as f32;
                         let u = 1.0 - t;
                         let x = u * u * u * cur.0 + 3.0 * u * u * t * v[0] + 3.0 * u * t * t * v[2] + t * t * t * v[4];
                         let y = u * u * u * cur.1 + 3.0 * u * u * t * v[1] + 3.0 * u * t * t * v[3] + t * t * t * v[5];
@@ -55,7 +55,7 @@ pub fn flatten(segs: &[Seg]) -> Vec<Vec<(f32, f32)>> {
 }
 
 /// 다각형을 w*h 덮임 값으로 채운다(세로 4분할 주사선, 가로는 정확한 부분 덮임). q는 단위당 텍셀 수.
-pub fn rasterize(polys: &[Vec<(f32, f32)>], w: usize, h: usize, q: f32, ox: f32, oy: f32) -> Vec<f32> {
+fn rasterize(polys: &[Vec<(f32, f32)>], w: usize, h: usize, q: f32, ox: f32, oy: f32) -> Vec<f32> {
     let mut cov = vec![0f32; w * h];
     let mut xs: Vec<f32> = Vec::new();
     for row in 0..h {
@@ -74,7 +74,7 @@ pub fn rasterize(polys: &[Vec<(f32, f32)>], w: usize, h: usize, q: f32, ox: f32,
                 }
             }
             xs.sort_by(|a, b| a.total_cmp(b));
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 let (x0, x1) = (pair[0].max(0.0), pair[1].min(w as f32));
                 if x1 <= x0 { continue; }
                 let (i0, i1) = (x0 as usize, (x1.ceil() as usize).min(w));
@@ -89,7 +89,7 @@ pub fn rasterize(polys: &[Vec<(f32, f32)>], w: usize, h: usize, q: f32, ox: f32,
 }
 
 /// 가우시안 근사용 박스 3개의 폭(홀수).
-pub fn box_sizes(sigma: f32) -> [usize; 3] {
+fn box_sizes(sigma: f32) -> [usize; 3] {
     let n = 3.0;
     let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
     let mut wl = ideal.floor() as i32;
@@ -120,7 +120,7 @@ fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizont
 }
 
 /// 덮임 값을 가로·세로 박스 블러 3회로 흐린다. sigma는 텍셀 단위.
-pub fn blur(cov: &mut [f32], w: usize, h: usize, sigma: f32) {
+fn blur(cov: &mut [f32], w: usize, h: usize, sigma: f32) {
     if sigma <= 0.0 { return; }
     let mut tmp = vec![0f32; w * h];
     for r in box_sizes(sigma).map(|b| b / 2) {
@@ -131,7 +131,7 @@ pub fn blur(cov: &mut [f32], w: usize, h: usize, sigma: f32) {
 
 /// 경로의 흐린 마스크를 만든다. sigma_units는 경로 단위의 가우시안 sigma, q는 단위당 텍셀 수.
 pub fn build_mask(segs: &[Seg], q: f32, sigma_units: f32) -> Option<Mask> {
-    let polys = flatten(segs);
+    let polys = flatten(segs, CURVE_STEPS);
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for &(x, y) in polys.iter().flatten() {
         x0 = x0.min(x);

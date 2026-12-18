@@ -74,7 +74,11 @@ mod native {
     }
 
     /// 창을 숨기거나 다시 보이고 앞으로 가져온다.
-    pub fn set_visible(hwnd: HWND, visible: bool) {
+    ///
+    /// # Safety
+    ///
+    /// `hwnd`는 이 프로세스가 만든 유효한 창 핸들이다.
+    pub unsafe fn set_visible(hwnd: HWND, visible: bool) {
         unsafe {
             if !visible {
                 ShowWindow(hwnd, SW_HIDE);
@@ -135,7 +139,11 @@ mod native {
     }
 
     /// 창에 크기 제한과 최대화 막기를 걸고, WM_INPUT을 `raw_input`으로 넘긴다. 창을 만든 스레드에서 한 번 부른다.
-    pub fn install(hwnd: HWND, raw_input: unsafe fn(LPARAM)) {
+    ///
+    /// # Safety
+    ///
+    /// `hwnd`는 이 프로세스가 만든 유효한 창 핸들이다.
+    pub unsafe fn install(hwnd: HWND, raw_input: unsafe fn(LPARAM)) {
         RAW_INPUT.store(raw_input as usize, Ordering::Relaxed);
         unsafe {
             SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
@@ -146,12 +154,10 @@ mod native {
         set_window_icons(hwnd);
     }
 
-    /// 이미 켜진 인스턴스가 있는지 확인한 결과.
-    pub enum Claim {
-        /// 이 프로세스가 첫 인스턴스다. 끝날 때 `release`를 부른다.
-        Primary { mutex: isize, target: isize },
-        /// 이미 켜져 있어 그쪽에 알렸다. 바로 끝내야 한다.
-        Secondary,
+    /// 이 프로세스가 첫 인스턴스라는 표식. 끝날 때 `release`를 부른다.
+    pub struct Claim {
+        mutex: isize,
+        target: isize,
     }
 
     unsafe extern "system" fn target_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -168,8 +174,9 @@ mod native {
     }
 
     /// 중복 실행을 막는다. `id`는 번들 식별자. 두 번째 인스턴스가 켜지면 첫 인스턴스에서 `on_second`가 불린다.
+    /// 이미 켜져 있으면 그쪽에 알리고 None을 돌려준다. 부른 쪽은 바로 끝내야 한다.
     /// 창 이름과 뮤텍스 이름은 tauri-plugin-single-instance와 같아서 옛 클라이언트와도 서로 막는다.
-    pub fn claim(id: &str, on_second: impl Fn() + Send + Sync + 'static) -> Claim {
+    pub fn claim(id: &str, on_second: impl Fn() + Send + Sync + 'static) -> Option<Claim> {
         let (class_name, window_name, mutex_name) = (wide(&format!("{id}-sic")), wide(&format!("{id}-siw")), wide(&format!("{id}-sim")));
         unsafe {
             let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
@@ -190,22 +197,15 @@ mod native {
                 if !mutex.is_null() {
                     CloseHandle(mutex);
                 }
-                return Claim::Secondary;
+                return None;
             }
             let _ = ON_SECOND_INSTANCE.set(Box::new(on_second));
             let class = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: 0,
                 lpfnWndProc: Some(target_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
                 hInstance: GetModuleHandleW(std::ptr::null()),
-                hIcon: std::ptr::null_mut(),
-                hCursor: std::ptr::null_mut(),
-                hbrBackground: std::ptr::null_mut(),
-                lpszMenuName: std::ptr::null(),
                 lpszClassName: class_name.as_ptr(),
-                hIconSm: std::ptr::null_mut(),
+                ..std::mem::zeroed()
             };
             RegisterClassExW(&class);
             // 보이지 않고 눌리지 않는 창. 메시지만 받는다.
@@ -220,18 +220,16 @@ mod native {
                 GetModuleHandleW(std::ptr::null()),
                 std::ptr::null(),
             );
-            Claim::Primary { mutex: mutex as isize, target: target as isize }
+            Some(Claim { mutex: mutex as isize, target: target as isize })
         }
     }
 
     /// 첫 인스턴스가 끝날 때 뮤텍스와 알림 창을 돌려준다.
     pub fn release(claim: &Claim) {
-        if let Claim::Primary { mutex, target } = claim {
-            unsafe {
-                ReleaseMutex(*mutex as _);
-                CloseHandle(*mutex as _);
-                DestroyWindow(*target as _);
-            }
+        unsafe {
+            ReleaseMutex(claim.mutex as _);
+            CloseHandle(claim.mutex as _);
+            DestroyWindow(claim.target as _);
         }
     }
 }

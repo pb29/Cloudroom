@@ -6,6 +6,7 @@
 //!
 //! 보안 저장소를 쓸 수 없을 때는 로그인이 풀리지 않도록 설정 파일에 두는 쪽으로 물러선다. (그 경우는 진단 로그에 남긴다)
 //! 판단은 `Vault`를 받는 함수에 모아 두어, 실제 저장소 없이 시험할 수 있다.
+use crate::lock;
 use std::sync::Mutex;
 
 const SERVICE: &str = "Cloudroom";
@@ -31,6 +32,12 @@ impl OsVault {
 
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICE, &self.account).map_err(|e| e.to_string())
+    }
+}
+
+impl Default for OsVault {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -127,7 +134,7 @@ pub fn load(file_token: Option<String>, username: Option<&str>) -> (Option<Strin
     }
     let result = on_load(&OsVault::new(), file_token, username, &|line| crate::diagnostic_log(line));
     // 파일에서 저장소로 옮긴 경우에만 저장소의 값을 안다. 그 밖에는 모르는 채로 두어 다음 저장 때 한 번 맞춘다.
-    *KNOWN.lock().unwrap_or_else(|p| p.into_inner()) = result.1.then(|| result.0.clone());
+    *lock(&KNOWN) = result.1.then(|| result.0.clone());
     result
 }
 
@@ -137,15 +144,12 @@ pub fn save(token: Option<&str>) -> bool {
         return true;
     }
     let wanted = token.filter(|t| !t.is_empty()).map(str::to_owned);
-    {
-        let known = KNOWN.lock().unwrap_or_else(|p| p.into_inner());
-        if known.as_ref() == Some(&wanted) {
-            return false;
-        }
+    if lock(&KNOWN).as_ref() == Some(&wanted) {
+        return false;
     }
     let keep_in_file = on_save(&OsVault::new(), token, &|line| crate::diagnostic_log(line));
     // 저장소에 넣지 못해 파일에 둔 경우에는 저장소의 값을 알 수 없으므로 기억하지 않는다. (다음에 다시 시도한다)
-    *KNOWN.lock().unwrap_or_else(|p| p.into_inner()) = if keep_in_file { None } else { Some(wanted) };
+    *lock(&KNOWN) = if keep_in_file { None } else { Some(wanted) };
     keep_in_file
 }
 

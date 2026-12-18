@@ -1,13 +1,12 @@
 //! 계정 입력 단계 카드(가입·로그인·사용자명·별명). main.js promptMarkup()과 style.css의 .setup-* 규칙을 옮겼다.
 //! 화면은 `PromptView`와 테마의 함수이고, 사용자의 동작만 `PromptEvent`로 알린다.
 use crate::font::AppFont;
-use crate::home::Stage;
+use crate::home::{paint_clouds, Stage};
 use crate::theme::{self, Theme, ThemeId};
-use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
-use crate::ui::style::Unit;
+use crate::ui::button::{accent_face, emitter, Button, ButtonSpec, Face, ACCENT_HOVER};
+use crate::ui::style::{measure, painted, Layout, Unit};
 use crate::ui::field::{FieldColors, FieldEvent, FieldSpec, TextField};
 use crate::ui::icon::{icon, Icon};
-use crate::sky;
 use cloudroom_logic::account::PromptView;
 use cloudroom_logic::layout;
 use gpui::*;
@@ -80,32 +79,19 @@ pub fn pill_size(text_w: f32) -> (f32, f32) {
     (text_w + 2.0 * PILL_PAD_X, PILL_FONT * LH + 2.0 * PILL_PAD_Y)
 }
 
-/// 글자 너비를 잰다(설계 단위 글자 크기 기준).
-fn measure(window: &Window, text: &str, size: f32) -> f32 {
-    crate::ui::style::measure(window, text, size, FontWeight::NORMAL)
-}
-
-/// 보조 버튼 얼굴(.setup-extra, .setup-link): 호버하면 hl-dark 배경.
-fn pill_face(look: Rc<Cell<Look>>, label: String) -> FaceFn {
-    Rc::new(move |f: &Face, _, _| {
-        let t = look.get().theme;
-        let bg = crate::ui::style::lerp_rgba(t.hl, t.hl_dark, crate::ui::style::hover_progress(f.scale, 1.03));
-        div().size_full().flex().items_center().justify_center().rounded(px(10.0 * f.u)).bg(bg).text_color(t.on_accent)
-            .app_font().text_size(px(PILL_FONT * f.u)).line_height(px(PILL_FONT * f.u * LH)).child(label.clone()).into_any_element()
-    })
+/// 보조 버튼(.setup-extra, .setup-link). 누르면 ev를 알린다.
+fn pill(look: &Rc<Cell<Look>>, label: String, ev: PromptEvent, window: &Window, cx: &mut Context<PromptCard>) -> Entity<Button> {
+    let (w, h) = pill_size(measure(window, &label, PILL_FONT, FontWeight::NORMAL));
+    let look = look.clone();
+    let face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| accent_face(&look.get().theme, f, 10.0, (PILL_FONT, PILL_FONT * LH, FontWeight::NORMAL), label.clone()));
+    Button::entity(ButtonSpec::centered(w, h, ACCENT_HOVER, 140, Unit::Stage), face, emitter(cx, ev), cx)
 }
 
 impl PromptCard {
     /// 카드를 만든다. `set_view`를 부르기 전에는 빈 하늘만 보인다.
     pub fn new(theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = Rc::new(Cell::new(Look { theme, eye_shown: false, active: false, locked: false }));
-        let me = cx.weak_entity();
-        let emit = move |ev: PromptEvent| {
-            let me = me.clone();
-            move |_: &mut Window, cx: &mut App| { let _ = me.update(cx, |_, cx| cx.emit(ev.clone())); }
-        };
-        let back_w = pill_size(measure(window, "← 돌아가기", PILL_FONT));
-        let back = cx.new(|_| Button::new(ButtonSpec::centered(back_w.0, back_w.1, 1.03, 140, Unit::Stage), pill_face(look.clone(), "← 돌아가기".into())).on_click(emit(PromptEvent::Back)));
+        let back = pill(&look, "← 돌아가기".into(), PromptEvent::Back, window, cx);
         // 입력칸은 카드 수명 동안 하나다. 정규화는 리듀서가 한다.
         let field = cx.new(|cx| TextField::new(FieldSpec::new(""), window, cx));
         field.update(cx, |f, cx| f.set_colors(field_colors(&theme), cx));
@@ -123,12 +109,7 @@ impl PromptCard {
         match text {
             None => *slot = None,
             Some(t) if slot.as_ref().map(|(s, _)| s.as_str()) == Some(t) => {}
-            Some(t) => {
-                let (w, h) = pill_size(measure(window, t, PILL_FONT));
-                let me = cx.weak_entity();
-                let btn = cx.new(|_| Button::new(ButtonSpec::centered(w, h, 1.03, 140, Unit::Stage), pill_face(look.clone(), t.to_owned())).on_click(move |_, cx| { let _ = me.update(cx, |_, cx| cx.emit(ev.clone())); }));
-                *slot = Some((t.to_owned(), btn));
-            }
+            Some(t) => *slot = Some((t.to_owned(), pill(look, t.to_owned(), ev, window, cx))),
         }
     }
 
@@ -136,12 +117,8 @@ impl PromptCard {
     pub fn set_view(&mut self, view: PromptView, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.view.take();
         let step_changed = old.as_ref().map(|o| o.step) != Some(view.step);
-        let mut lk = self.look.get();
-        lk.eye_shown = view.eye_visible && !view.masked;
-        lk.active = view.submit_enabled;
-        lk.locked = view.input_disabled;
-        self.look.set(lk);
-        let was_disabled = old.as_ref().map(|o| o.input_disabled).unwrap_or(false);
+        self.look.set(Look { theme: self.look.get().theme, eye_shown: view.eye_visible && !view.masked, active: view.submit_enabled, locked: view.input_disabled });
+        let was_disabled = old.as_ref().is_some_and(|o| o.input_disabled);
         let (placeholder, masked, enabled, value) = (view.placeholder, view.masked, !view.input_disabled, view.value.clone());
         self.field.update(cx, |f, cx| {
             if step_changed || old.as_ref().map(|o| o.placeholder) != Some(placeholder) { f.set_placeholder(placeholder, window, cx); }
@@ -162,9 +139,7 @@ impl PromptCard {
 
     /// 테마를 바꾼다.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        let mut lk = self.look.get();
-        lk.theme = theme;
-        self.look.set(lk);
+        self.look.set(Look { theme, ..self.look.get() });
         self.field.update(cx, |f, cx| f.set_colors(field_colors(&theme), cx));
         cx.notify();
     }
@@ -186,12 +161,8 @@ impl Render for PromptCard {
         let t = lk.theme;
         let st = Stage::fit(window.viewport_size());
         let u = st.k;
-        let sky_layer = canvas(|_, _, _| (), move |_, _, window, _| {
-            // 입력 화면 배경: backgroundCanvas의 구름 두 개.
-            for c in layout::BACKGROUND_CANVAS_CLOUDS {
-                sky::paint_cloud(window, &t, st.ox + c.x * st.k, st.oy + c.y * st.k, st.k, st.k * c.scale, c.shadow_alpha, c.sigma);
-            }
-        }).absolute().size_full();
+        // 입력 화면 배경: backgroundCanvas의 구름 두 개.
+        let sky_layer = painted(move |_, window| paint_clouds(window, &t, st, &layout::BACKGROUND_CANVAS_CLOUDS)).absolute().size_full();
         let root = div().size_full().relative().overflow_hidden().bg(t.sky).child(sky_layer);
         let Some(v) = &self.view else { return root };
 
@@ -216,7 +187,7 @@ impl Render for PromptCard {
             // 눈 버튼: 호버하면 hl-pale-2 배경. 비밀번호가 보이는 동안에는 사선을 긋는다.
             let hover_bg = theme::rgba(t.pal.hl_pale_2);
             wrap = wrap.child(
-                div().id("eye").flex_none().size(px(36.0 * u)).mr(px(4.0 * u)).flex().items_center().justify_center().rounded(px(10.0 * u)).cursor_pointer()
+                div().id("eye").flex_none().size(px(36.0 * u)).mr(px(4.0 * u)).centered().rounded(px(10.0 * u)).cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEvent::ToggleEye)))
                     .child(icon(if lk.eye_shown { Icon::EyeOff } else { Icon::Eye }, 22.0 * u, 22.0 * u, t.hl_text)),
@@ -228,7 +199,7 @@ impl Render for PromptCard {
             bg.a *= 0.6;
             fg.a *= 0.6;
         }
-        let mut submit = div().id("submit").flex_none().size(px(44.0 * u)).flex().items_center().justify_center().rounded(px(13.0 * u)).bg(bg)
+        let mut submit = div().id("submit").flex_none().size(px(44.0 * u)).centered().rounded(px(13.0 * u)).bg(bg)
             .child(icon(Icon::Arrow, 30.0 * u, 30.0 * u, fg));
         if !lk.locked {
             submit = submit.cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(PromptEvent::Submit)));
@@ -256,7 +227,7 @@ impl Render for PromptCard {
         if let Some((_, link)) = &self.link {
             card = card.child(div().mt(px(14.0 * u)).flex().justify_center().child(link.clone()));
         }
-        root.child(div().absolute().inset_0().flex().items_center().justify_center().child(card))
+        root.child(div().absolute().inset_0().centered().child(card))
     }
 }
 

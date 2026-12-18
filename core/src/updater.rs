@@ -9,13 +9,6 @@ pub struct UpdateInfo {
     pub url: String,
 }
 
-#[derive(Deserialize)]
-struct RemoteVersion {
-    version: String,
-    sha256: String,
-    url: String,
-}
-
 // Windows는 client-version.json, macOS는 client-version-mac.json을 받는다.
 #[cfg(not(target_os = "macos"))]
 const VERSION_ENDPOINT: &str = "api/version";
@@ -86,7 +79,7 @@ pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>
     if !response.status().is_success() {
         return Err(format!("http_{}", response.status().as_u16()));
     }
-    let remote: RemoteVersion = response.json().await.map_err(|e| e.to_string())?;
+    let remote: UpdateInfo = response.json().await.map_err(|e| e.to_string())?;
     if !valid_sha256(&remote.sha256) {
         return Err("invalid_sha256".into());
     }

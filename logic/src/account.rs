@@ -5,7 +5,6 @@
 //!
 //! 이식 메모(JS 그대로 옮긴 이상한 동작은 "JS 그대로"로 표시):
 //! - 응답이 늦게 와도 JS는 현재 화면을 따지지 않고 그대로 적용한다. 여기서도 같다(요청 번호를 모르는 응답만 버린다).
-//! - 계정 확인 대화상자는 로그아웃만 열린다. 사용자명/별명 변경 대화상자는 JS에서 열리지 않는 죽은 코드지만 같이 옮겼다 (L432, L2846-L2850).
 
 use std::collections::BTreeMap;
 
@@ -148,17 +147,12 @@ impl ApiError {
         let http5xx = b.len() >= 8 && &b[..6] == b"http_5" && b[6].is_ascii_digit() && b[7].is_ascii_digit();
         !shaped || http5xx
     }
-
-    /// 첫 `|` 앞의 코드와 뒤의 JSON (파싱 실패는 빈 객체) (submitPrompt catch, L736-L740).
-    pub fn parts(&self) -> (&str, Value) {
-        parse_error(&self.0)
-    }
 }
 
-/// 오류 원문을 코드와 부가 정보로 나눈다 (L736-L740).
+/// 오류 원문을 첫 `|` 앞의 코드와 뒤의 JSON으로 나눈다. 파싱 실패는 빈 객체 (submitPrompt catch, L736-L740).
 pub fn parse_error(raw: &str) -> (&str, Value) {
-    match raw.find('|') {
-        Some(i) => (&raw[..i], serde_json::from_str(&raw[i + 1..]).unwrap_or_else(|_| json!({}))),
+    match raw.split_once('|') {
+        Some((code, extra)) => (code, serde_json::from_str(extra).unwrap_or_else(|_| json!({}))),
         None => (raw, json!({})),
     }
 }
@@ -171,18 +165,11 @@ pub fn seat_resumable(now_ms: i64, prefs: &Settings) -> bool {
     has_text(&prefs.resume_code) && has_text(&prefs.resume_key) && now_ms - left_at < LEFT_GRACE_MS
 }
 
-/// leftSeatValid (L2357): 방금 나간 자리가 아직 유효한가. 만료됐으면 기록을 지우고 저장 효과를 `fx`에 더한다.
-pub fn left_seat_valid(now_ms: i64, prefs: &mut Settings, fx: &mut Vec<Effect>) -> bool {
-    if prefs.left_at.filter(|&t| t != 0).is_none() {
-        return false;
-    }
-    if !seat_resumable(now_ms, prefs) {
-        if prefs.clear_resume() {
-            fx.push(Effect::Persist { request: None });
-        }
-        return false;
-    }
-    true
+/// leftSeatValid (L2357): 방금 나간 자리가 아직 유효한가. 만료됐으면 기록을 지우고, 둘째 값으로 저장해야 한다고 알린다.
+pub(crate) fn left_seat_valid(now_ms: i64, prefs: &mut Settings) -> (bool, bool) {
+    let valid = seat_resumable(now_ms, prefs);
+    let cleared = !valid && prefs.left_at.is_some_and(|t| t != 0) && prefs.clear_resume();
+    (valid, cleared)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -198,17 +185,6 @@ pub enum View {
     Home,
     /// 구름 안.
     Session,
-}
-
-/// 계정 확인 대화상자 종류 (accountDialog, L146).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AccountDialog {
-    /// 로그아웃 확인 (유일하게 열리는 종류).
-    Logout,
-    /// 사용자명 변경 확인 (JS에서 열리지 않음).
-    ChangeHandle,
-    /// 별명 변경 확인 (JS에서 열리지 않음).
-    ChangeNickname,
 }
 
 /// 타이머 종류.
@@ -323,11 +299,9 @@ pub enum Input {
     ChangeHandle,
     /// 설정 창의 "로그아웃": 확인 대화상자를 연다 (L2834).
     Logout,
-    /// 계정 확인 대화상자를 연다. JS에서는 로그아웃 외에는 쓰이지 않는다.
-    OpenDialog(AccountDialog),
-    /// 계정 확인 대화상자의 확인 (L2836).
+    /// 로그아웃 확인 대화상자의 확인 (L2836).
     DialogConfirm,
-    /// 계정 확인 대화상자의 취소 (L2835).
+    /// 로그아웃 확인 대화상자의 취소 (L2835).
     DialogCancel,
     /// 홈으로 들어가기 (enterHome, L2369). 시작 흐름의 `EnterHome` 효과에 대응한다.
     EnterHome,
@@ -370,7 +344,6 @@ pub enum Effect {
     SendNick,
     /// 구름에서 나간다 (leaveSession).
     LeaveSession,
-    /// 채팅 캐시 삭제 (clearChatCache, L1208).
     /// 연결 끊김 팝업을 띄운다 (showOffline, L3259).
     ShowOffline,
     /// 구름에 다시 들어가기 시도 (resumeSession, L2363). 결과는 `Resumed`.
@@ -414,14 +387,21 @@ struct Ctx {
 /// 응답이 오면 이어서 할 일.
 #[derive(Debug, Clone)]
 enum Call {
-    Username(Ctx),
-    Register(Ctx),
-    Login(Ctx),
-    HandleCheck(Ctx),
-    HandleSet(Ctx),
+    /// 입력 단계 제출.
+    Submit(Ctx, SubmitCall),
     /// saveNickname의 PUT. `ctx`가 없으면 "사용자명 사용" 버튼에서 온 것.
     NicknamePut { nickname: String, ctx: Option<Ctx> },
     Logout,
+}
+
+/// 입력 단계 제출이 부르는 API.
+#[derive(Debug, Clone, Copy)]
+enum SubmitCall {
+    Username,
+    Register,
+    Login,
+    HandleCheck,
+    HandleSet,
 }
 
 /// 저장이 끝나면 이어서 할 일.
@@ -458,7 +438,8 @@ pub struct Account {
     pending_username: String,
     pending_password: String,
     guest_confirm_open: bool,
-    dialog: Option<AccountDialog>,
+    /// 로그아웃 확인 대화상자가 열려 있는가 (accountDialog, L146).
+    logout_open: bool,
     session_joined: bool,
     offline: bool,
     next_request: u64,
@@ -487,7 +468,7 @@ impl Account {
             pending_username: String::new(),
             pending_password: String::new(),
             guest_confirm_open: false,
-            dialog: None,
+            logout_open: false,
             session_joined: false,
             offline: false,
             next_request: 1,
@@ -495,12 +476,6 @@ impl Account {
             busy: 0,
             lock_timer: false,
         }
-    }
-
-    /// 요청 번호 시작값을 정한다. 시작 흐름(`Startup`)과 번호가 겹치지 않게 호스트가 쓴다.
-    pub fn with_first_request(mut self, first: u64) -> Self {
-        self.next_request = first;
-        self
     }
 
     /// 현재 큰 화면.
@@ -518,16 +493,6 @@ impl Account {
         self.prompt.as_ref().map_or("", |p| p.value.as_str())
     }
 
-    /// ID 확인 단계에서 기억해 둔 ID (pendingUsername).
-    pub fn pending_username(&self) -> &str {
-        &self.pending_username
-    }
-
-    /// 요청이 진행 중인가 (다음 버튼이 꺼진 상태).
-    pub fn is_busy(&self) -> bool {
-        self.busy > 0
-    }
-
     /// 로그인 잠금 중인가 (isLocked, L587).
     pub fn locked(&self, now_ms: i64) -> bool {
         self.prompt.as_ref().is_some_and(|p| is_locked(p, now_ms))
@@ -542,17 +507,9 @@ impl Account {
         })
     }
 
-    /// 계정 확인 대화상자 (L432).
+    /// 로그아웃 확인 대화상자 (L432).
     pub fn dialog_view(&self) -> Option<ModalView> {
-        self.dialog.map(|d| ModalView {
-            text: match d {
-                AccountDialog::Logout => "정말 로그아웃 할까요?",
-                AccountDialog::ChangeHandle => "사용자명을 변경하려면 구름에서 떠나야 해요.",
-                AccountDialog::ChangeNickname => "별명을 수정하려면 구름에서 떠나야 해요.",
-            },
-            confirm: if d == AccountDialog::Logout { "로그아웃" } else { "나가기" },
-            cancel: "취소",
-        })
+        self.logout_open.then_some(ModalView { text: "정말 로그아웃 할까요?", confirm: "로그아웃", cancel: "취소" })
     }
 
     /// 입력 카드 화면 모델 (promptMarkup, L560).
@@ -586,7 +543,7 @@ impl Account {
             back_visible: p.cancelable,
             link: d.link,
             extra: d.extra,
-            extra2: if p.extra2 { Some("사용자명 사용") } else { None },
+            extra2: p.extra2.then_some("사용자명 사용"),
         })
     }
 
@@ -652,6 +609,18 @@ impl Account {
         fx
     }
 
+    /// 빈 입력 단계를 연다 (`showPrompt(step)`).
+    fn show_blank(&mut self, now_ms: i64, prefs: &Settings, step: PromptStep) -> Vec<Effect> {
+        self.show_prompt(now_ms, prefs, step, String::new(), String::new(), false)
+    }
+
+    /// 설정 창의 "변경" 버튼 (L2827, L2831). showPrompt가 promptFromSettings를 지우므로 그 뒤에 켠다.
+    fn change_from_settings(&mut self, now_ms: i64, prefs: &Settings, step: PromptStep, value: String) -> Vec<Effect> {
+        let fx = self.show_prompt(now_ms, prefs, step, value, String::new(), true);
+        self.prompt_from_settings = true;
+        fx
+    }
+
     /// 입력칸 값을 바꾸고 updatePrompt의 나머지를 수행한다 (L642).
     fn set_value(&mut self, value: String) {
         if let Some(p) = self.prompt.as_mut() {
@@ -684,13 +653,13 @@ impl Account {
         match ctx.step {
             PromptStep::Username => {
                 let path = format!("api/username?name={}", encode_uri_component(&value));
-                vec![self.api(prefs, Method::Get, path, None, None, Call::Username(ctx))]
+                vec![self.api(prefs, Method::Get, path, None, None, Call::Submit(ctx, SubmitCall::Username))]
             }
             PromptStep::Password => match validate_password_submit(&value) {
                 Err(e) => self.fail(now_ms, &ctx, e.message()),
                 Ok(()) => {
                     self.pending_password = value;
-                    let mut fx = self.show_prompt(now_ms, prefs, PromptStep::PasswordConfirm, String::new(), String::new(), false);
+                    let mut fx = self.show_blank(now_ms, prefs, PromptStep::PasswordConfirm);
                     fx.push(self.persist(After::Final));
                     fx
                 }
@@ -699,24 +668,21 @@ impl Account {
                 Err(e) => self.fail(now_ms, &ctx, e.message()),
                 Ok(()) => {
                     let body = json!({"username": self.pending_username, "password": value});
-                    vec![self.api(prefs, Method::Post, "api/register".into(), Some(body), None, Call::Register(ctx))]
+                    vec![self.api(prefs, Method::Post, "api/register".into(), Some(body), None, Call::Submit(ctx, SubmitCall::Register))]
                 }
             },
             PromptStep::Login => {
                 let body = json!({"username": self.pending_username, "password": value});
-                vec![self.api(prefs, Method::Post, "api/login".into(), Some(body), None, Call::Login(ctx))]
+                vec![self.api(prefs, Method::Post, "api/login".into(), Some(body), None, Call::Submit(ctx, SubmitCall::Login))]
             }
             PromptStep::Handle => {
                 let path = format!("api/handle?name={}", encode_uri_component(&value));
-                vec![self.api(prefs, Method::Get, path, None, prefs.token.clone(), Call::HandleCheck(ctx))]
+                vec![self.api(prefs, Method::Get, path, None, prefs.token.clone(), Call::Submit(ctx, SubmitCall::HandleCheck))]
             }
-            PromptStep::Nickname => {
-                let nickname = match validate_nickname(&value) {
-                    Ok(n) => n.to_string(),
-                    Err(e) => return self.fail(now_ms, &ctx, e.message()),
-                };
-                self.save_nickname(prefs, nickname, Some(ctx))
-            }
+            PromptStep::Nickname => match validate_nickname(&value) {
+                Err(e) => self.fail(now_ms, &ctx, e.message()),
+                Ok(nickname) => self.save_nickname(prefs, nickname.to_string(), Some(ctx)),
+            },
         }
     }
 
@@ -843,9 +809,7 @@ impl Account {
                         self.rendered(now_ms);
                         Vec::new()
                     }
-                    Some(step) if def(step).link.is_some() => {
-                        self.show_prompt(now_ms, prefs, PromptStep::Username, String::new(), String::new(), false)
-                    }
+                    Some(step) if def(step).link.is_some() => self.show_blank(now_ms, prefs, PromptStep::Username),
                     _ => Vec::new(),
                 }
             }
@@ -863,7 +827,7 @@ impl Account {
                 prefs.username = None;
                 prefs.token = None;
                 prefs.is_guest = true;
-                fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Nickname, String::new(), String::new(), false));
+                fx.extend(self.show_blank(now_ms, prefs, PromptStep::Nickname));
                 fx
             }
             Input::GuestCancelled => {
@@ -878,39 +842,30 @@ impl Account {
                 // L679: submitPrompt를 거치지 않으므로 버튼 잠금, 잠금 검사, 마지막 저장이 없다.
                 self.save_nickname(prefs, String::new(), None)
             }
-            Input::ChangeNickname => {
-                // L2827: showPrompt가 promptFromSettings를 지우므로 그 뒤에 켠다.
-                let value = prefs.nickname.clone();
-                let fx = self.show_prompt(now_ms, prefs, PromptStep::Nickname, value, String::new(), true);
-                self.prompt_from_settings = true;
-                fx
-            }
-            Input::ChangeHandle => {
-                let value = prefs.handle.clone().unwrap_or_default();
-                let fx = self.show_prompt(now_ms, prefs, PromptStep::Handle, value, String::new(), true);
-                self.prompt_from_settings = true;
-                fx
-            }
+            Input::ChangeNickname => self.change_from_settings(now_ms, prefs, PromptStep::Nickname, prefs.nickname.clone()),
+            Input::ChangeHandle => self.change_from_settings(now_ms, prefs, PromptStep::Handle, prefs.handle.clone().unwrap_or_default()),
             Input::Logout => {
-                self.dialog = Some(AccountDialog::Logout);
-                Vec::new()
-            }
-            Input::OpenDialog(d) => {
-                self.dialog = Some(d);
+                self.logout_open = true;
                 Vec::new()
             }
             Input::DialogCancel => {
-                self.dialog = None;
+                self.logout_open = false;
                 Vec::new()
             }
-            Input::DialogConfirm => self.dialog_confirm(now_ms, prefs),
+            Input::DialogConfirm => self.logout_confirmed(prefs),
             Input::EnterHome => {
                 // L2369-L2370: 이어 들어갈 자리가 있는데 "방금 나간" 자리가 아니면 먼저 다시 들어가 본다.
                 let mut fx = Vec::new();
-                if has_text(&prefs.resume_code) && has_text(&prefs.resume_key) && !left_seat_valid(now_ms, prefs, &mut fx) {
-                    let request = self.alloc(Stage::EnterResume);
-                    fx.push(Effect::ResumeSession { request });
-                    return fx;
+                if has_text(&prefs.resume_code) && has_text(&prefs.resume_key) {
+                    let (valid, cleared) = left_seat_valid(now_ms, prefs);
+                    if cleared {
+                        fx.push(Effect::Persist { request: None });
+                    }
+                    if !valid {
+                        let request = self.alloc(Stage::EnterResume);
+                        fx.push(Effect::ResumeSession { request });
+                        return fx;
+                    }
                 }
                 fx.extend(self.enter_home_tail(prefs));
                 fx
@@ -937,32 +892,22 @@ impl Account {
         }
     }
 
-    /// 계정 확인 대화상자의 확인 (L2836-L2852).
-    fn dialog_confirm(&mut self, now_ms: i64, prefs: &mut Settings) -> Vec<Effect> {
-        let Some(action) = self.dialog.take() else { return Vec::new() };
+    /// 로그아웃 확인 대화상자의 확인 (L2836-L2845).
+    fn logout_confirmed(&mut self, prefs: &mut Settings) -> Vec<Effect> {
+        if !std::mem::take(&mut self.logout_open) {
+            return Vec::new();
+        }
         let mut fx = Vec::new();
         if self.view == View::Session {
             fx.push(Effect::LeaveSession);
             // leaveSession이 구름을 떠난 상태로 만든다고 가정한다(추측).
             self.session_joined = false;
         }
-        match action {
-            AccountDialog::Logout => {
-                if has_text(&prefs.token) {
-                    // 실패해도 로그아웃은 계속된다 (L2841).
-                    fx.push(self.api(prefs, Method::Post, "api/logout".into(), None, prefs.token.clone(), Call::Logout));
-                } else {
-                    fx.extend(self.finish_logout(prefs));
-                }
-            }
-            AccountDialog::ChangeHandle => {
-                let value = prefs.handle.clone().unwrap_or_default();
-                fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Handle, value, String::new(), true));
-            }
-            AccountDialog::ChangeNickname => {
-                let value = prefs.nickname.clone();
-                fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Nickname, value, String::new(), true));
-            }
+        if has_text(&prefs.token) {
+            // 실패해도 로그아웃은 계속된다 (L2841).
+            fx.push(self.api(prefs, Method::Post, "api/logout".into(), None, prefs.token.clone(), Call::Logout));
+        } else {
+            fx.extend(self.finish_logout(prefs));
         }
         fx
     }
@@ -1047,53 +992,47 @@ impl Account {
                     }
                 },
             },
-            Call::Username(ctx) => fx.extend(self.after_username(now_ms, prefs, ctx, result)),
-            Call::Register(ctx) => fx.extend(self.after_auth(now_ms, prefs, ctx, result, true)),
-            Call::Login(ctx) => fx.extend(self.after_auth(now_ms, prefs, ctx, result, false)),
-            Call::HandleCheck(ctx) => fx.extend(self.after_handle_check(now_ms, prefs, ctx, result)),
-            Call::HandleSet(ctx) => fx.extend(self.after_handle_set(now_ms, prefs, ctx, result)),
+            Call::Submit(ctx, call) => {
+                let next = result.map_err(|e| e.0).and_then(|reply| self.after_submit(now_ms, prefs, &ctx, call, &reply));
+                fx.extend(next.unwrap_or_else(|raw| self.fail(now_ms, &ctx, &raw)));
+            }
         }
         fx
+    }
+
+    /// 제출 응답 처리. `Err`는 `fail`에 넘길 오류 원문.
+    fn after_submit(&mut self, now_ms: i64, prefs: &mut Settings, ctx: &Ctx, call: SubmitCall, reply: &Value) -> Result<Vec<Effect>, String> {
+        match call {
+            SubmitCall::Username => self.after_username(now_ms, prefs, ctx, reply),
+            SubmitCall::Register => self.after_auth(now_ms, prefs, reply, true),
+            SubmitCall::Login => self.after_auth(now_ms, prefs, reply, false),
+            SubmitCall::HandleCheck => self.after_handle_check(prefs, ctx, reply),
+            SubmitCall::HandleSet => {
+                // L732-L734
+                prefs.handle = Some(truthy_string(read(reply, "handle")?).unwrap_or_else(|| ctx.value.clone()));
+                Ok(vec![self.persist(After::Handle)])
+            }
+        }
     }
 
     /// ID 확인 응답 (L709-L712).
-    fn after_username(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
-        let r = match result {
-            Ok(v) => v,
-            Err(e) => return self.fail(now_ms, &ctx, e.raw()),
-        };
-        let valid = match read(&r, "valid") {
-            Ok(v) => truthy(v),
-            Err(m) => return self.fail(now_ms, &ctx, &m),
-        };
-        if !valid {
-            return self.fail(now_ms, &ctx, "ID 형식이 올바르지 않습니다.");
+    fn after_username(&mut self, now_ms: i64, prefs: &mut Settings, ctx: &Ctx, reply: &Value) -> Result<Vec<Effect>, String> {
+        if !truthy(read(reply, "valid")?) {
+            return Err("ID 형식이 올바르지 않습니다.".into());
         }
         self.pending_username = ctx.value.clone();
-        let next = if r.get("available").is_some_and(truthy) { PromptStep::Password } else { PromptStep::Login };
-        let mut fx = self.show_prompt(now_ms, prefs, next, String::new(), String::new(), false);
+        let next = if reply.get("available").is_some_and(truthy) { PromptStep::Password } else { PromptStep::Login };
+        let mut fx = self.show_blank(now_ms, prefs, next);
         fx.push(self.persist(After::Final));
-        fx
+        Ok(fx)
     }
 
     /// 가입(L719-L722)과 로그인(L724-L727) 응답.
-    fn after_auth(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>, register: bool) -> Vec<Effect> {
-        let auth = match result {
-            Ok(v) => v,
-            Err(e) => return self.fail(now_ms, &ctx, e.raw()),
-        };
-        let fields = (|| -> Result<_, String> {
-            Ok((
-                read(&auth, "username")?.as_str().map(str::to_string),
-                read(&auth, "token")?.as_str().map(str::to_string),
-                truthy_string(read(&auth, "nickname")?).unwrap_or_default(),
-                truthy_string(read(&auth, "handle")?),
-            ))
-        })();
-        let (username, token, nickname, handle) = match fields {
-            Ok(f) => f,
-            Err(m) => return self.fail(now_ms, &ctx, &m),
-        };
+    fn after_auth(&mut self, now_ms: i64, prefs: &mut Settings, auth: &Value, register: bool) -> Result<Vec<Effect>, String> {
+        let username = read(auth, "username")?.as_str().map(str::to_string);
+        let token = read(auth, "token")?.as_str().map(str::to_string);
+        let nickname = truthy_string(read(auth, "nickname")?).unwrap_or_default();
+        let handle = truthy_string(read(auth, "handle")?);
         let mut fx = Vec::new();
         prefs.seat_returns.clear();
         if prefs.clear_resume() {
@@ -1110,42 +1049,23 @@ impl Account {
         } else if !prefs.nickname.is_empty() || has_text(&prefs.handle) {
             fx.push(self.persist(After::OpenHome { then_final: true }));
         } else {
-            fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Nickname, String::new(), String::new(), false));
+            fx.extend(self.show_blank(now_ms, prefs, PromptStep::Nickname));
             fx.push(self.persist(After::Final));
         }
-        fx
+        Ok(fx)
     }
 
     /// 사용자명 중복 확인 응답 (L729-L732).
-    fn after_handle_check(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
-        let r = match result {
-            Ok(v) => v,
-            Err(e) => return self.fail(now_ms, &ctx, e.raw()),
-        };
-        match read(&r, "valid") {
-            Err(m) => return self.fail(now_ms, &ctx, &m),
-            Ok(v) if !truthy(v) => return self.fail(now_ms, &ctx, "invalid_handle"),
-            Ok(_) => {}
+    fn after_handle_check(&mut self, prefs: &Settings, ctx: &Ctx, reply: &Value) -> Result<Vec<Effect>, String> {
+        if !truthy(read(reply, "valid")?) {
+            return Err("invalid_handle".into());
         }
-        if !r.get("available").is_some_and(truthy) {
-            return self.fail(now_ms, &ctx, "handle_taken");
+        if !reply.get("available").is_some_and(truthy) {
+            return Err("handle_taken".into());
         }
         let body = json!({"handle": ctx.value});
-        vec![self.api(prefs, Method::Put, "api/handle".into(), Some(body), prefs.token.clone(), Call::HandleSet(ctx))]
-    }
-
-    /// 사용자명 저장 응답 (L732-L734).
-    fn after_handle_set(&mut self, now_ms: i64, prefs: &mut Settings, ctx: Ctx, result: Result<Value, ApiError>) -> Vec<Effect> {
-        let me = match result {
-            Ok(v) => v,
-            Err(e) => return self.fail(now_ms, &ctx, e.raw()),
-        };
-        let handle = match read(&me, "handle") {
-            Ok(v) => truthy_string(v).unwrap_or_else(|| ctx.value.clone()),
-            Err(m) => return self.fail(now_ms, &ctx, &m),
-        };
-        prefs.handle = Some(handle);
-        vec![self.persist(After::Handle)]
+        let call = Call::Submit(ctx.clone(), SubmitCall::HandleSet);
+        Ok(vec![self.api(prefs, Method::Put, "api/handle".into(), Some(body), prefs.token.clone(), call)])
     }
 
     fn persist_finished(&mut self, now_ms: i64, prefs: &mut Settings, request: u64) -> Vec<Effect> {
@@ -1156,7 +1076,7 @@ impl Account {
         match after {
             After::Final => self.busy = self.busy.saturating_sub(1),
             After::Register => {
-                fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Handle, String::new(), String::new(), false));
+                fx.extend(self.show_blank(now_ms, prefs, PromptStep::Handle));
                 fx.push(self.persist(After::Final));
             }
             After::OpenHome { then_final } => {
@@ -1176,7 +1096,7 @@ impl Account {
                     self.view = self.return_view();
                     fx.push(Effect::SetView(self.view));
                 } else {
-                    fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Nickname, String::new(), String::new(), false));
+                    fx.extend(self.show_blank(now_ms, prefs, PromptStep::Nickname));
                 }
                 fx.push(self.persist(After::Final));
             }
@@ -1190,9 +1110,7 @@ impl Account {
                     fx.push(self.persist(After::Final));
                 }
             }
-            After::Logout => {
-                fx.extend(self.show_prompt(now_ms, prefs, PromptStep::Username, String::new(), String::new(), false));
-            }
+            After::Logout => fx.extend(self.show_blank(now_ms, prefs, PromptStep::Username)),
         }
         fx
     }
@@ -1314,13 +1232,13 @@ mod tests {
         assert_eq!(d.view().value, "alice");
         assert!(d.view().submit_enabled);
         let fx = d.send(Input::Submit);
-        assert!(d.acct.is_busy());
+        assert!(d.acct.busy > 0);
         assert!(!d.view().submit_enabled);
         assert!(matches!(&fx[0], Effect::Api { method: Method::Get, path, token: None, body: None, server_url, .. }
             if path == "api/username?name=alice" && server_url == DEFAULT_SERVER_URL));
         d.reply(Ok(json!({"valid": true, "available": true})));
-        assert!(!d.acct.is_busy());
-        assert_eq!(d.acct.pending_username(), "alice");
+        assert!(d.acct.busy == 0);
+        assert_eq!(d.acct.pending_username, "alice");
         let v = d.view();
         assert_eq!((v.heading, v.step, v.masked, v.eye_visible), ("계정 생성", PromptStep::Password, true, true));
         assert_eq!(v.link, Some("← ID 다시 입력"));
@@ -1382,7 +1300,7 @@ mod tests {
         assert_eq!(d.prefs.nickname, "달빛 여우");
         assert!(fx.contains(&Effect::SetView(View::Home)));
         assert_eq!(d.acct.view(), View::Home);
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
         assert!(!fx.contains(&Effect::SendNick));
     }
 
@@ -1412,7 +1330,7 @@ mod tests {
         assert!(d.prefs.resume_code.is_none() && d.prefs.left_at.is_none());
         assert_eq!(d.prefs.handle.as_deref(), Some("moon"));
         assert_eq!(d.acct.view(), View::Home);
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
     }
 
     #[test]
@@ -1438,7 +1356,7 @@ mod tests {
         assert_eq!(v.hint, "비밀번호가 올바르지 않습니다. (2/5)");
         assert!(v.hint_is_error);
         assert_eq!(v.value, "wrong");
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
         assert!(!d.apis.is_empty() || d.acct.step() == Some(PromptStep::Login));
         // max가 없으면 5
         d.send(Input::Submit);
@@ -1549,7 +1467,7 @@ mod tests {
         assert!(fx.iter().any(|e| matches!(e, Effect::Log(l) if l.starts_with("api: network error on GET api/username?name=alice: error sending"))));
         assert_eq!(d.view().hint, net);
         assert_eq!(d.view().value, "alice");
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
         // 60ms 뒤 연결 끊김 팝업
         assert_eq!(d.send(Input::Timer(TimerId::OfflineCheck)), vec![Effect::ShowOffline]);
         // 이미 offline이면 타이머를 걸지 않는다
@@ -1752,7 +1670,7 @@ mod tests {
         d.reply(Ok(json!({"handle": "sun.light"})));
         assert_eq!(d.prefs.handle.as_deref(), Some("sun.light"));
         assert_eq!(d.acct.view(), View::Home);
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
 
         // 구름 안에서 별명 변경: 저장 뒤 구름으로 돌아가고 별명을 알린다
         d.send(Input::SessionJoined(true));
@@ -1783,7 +1701,7 @@ mod tests {
         d.send(Input::UseHandleAsNickname);
         let (m, p, _, b) = d.next_api();
         assert_eq!((m, p.as_str(), b), (Method::Put, "api/nickname", Some(json!({"nickname": ""}))));
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
         d.reply(Err("http_500"));
         // 오류는 코드 해석 없이 원문
         assert_eq!(d.view().hint, "http_500");
@@ -1842,25 +1760,6 @@ mod tests {
         assert_eq!(d.acct.step(), Some(PromptStep::Username));
         // 확인 대화상자가 없으면 DialogConfirm은 무시
         assert!(d.send(Input::DialogConfirm).is_empty());
-    }
-
-    #[test]
-    fn dead_change_dialogs_still_port() {
-        let mut d = Drv::new();
-        d.prefs.handle = Some("moon".into());
-        d.send(Input::ViewChanged(View::Session));
-        d.send(Input::SessionJoined(true));
-        d.send(Input::OpenDialog(AccountDialog::ChangeHandle));
-        assert_eq!(d.acct.dialog_view().expect("d").text, "사용자명을 변경하려면 구름에서 떠나야 해요.");
-        assert_eq!(d.acct.dialog_view().expect("d").confirm, "나가기");
-        let fx = d.send(Input::DialogConfirm);
-        assert_eq!(fx[0], Effect::LeaveSession);
-        assert_eq!(d.view().value, "moon");
-        // 이 경로는 promptFromSettings를 켜지 않으므로 Back은 설정을 열지 않는다
-        let fx = d.send(Input::Back);
-        assert_eq!(fx, vec![Effect::SetView(View::Home)]);
-        d.send(Input::OpenDialog(AccountDialog::ChangeNickname));
-        assert_eq!(d.acct.dialog_view().expect("d").text, "별명을 수정하려면 구름에서 떠나야 해요.");
     }
 
     #[test]
@@ -1933,7 +1832,7 @@ mod tests {
         d.reply(Ok(json!({"valid": true, "available": true})));
         d.reply(Ok(json!({"valid": true, "available": false})));
         assert_eq!(d.acct.step(), Some(PromptStep::Login));
-        assert!(!d.acct.is_busy());
+        assert!(d.acct.busy == 0);
     }
 
     #[test]
@@ -2048,7 +1947,7 @@ mod tests {
             assert!(ApiError(net.into()).is_network(), "{net}");
         }
         let e = ApiError(r#"invalid_credentials|{"attempts":1}"#.into());
-        let (code, extra) = e.parts();
+        let (code, extra) = parse_error(e.raw());
         assert_eq!((code, extra["attempts"].as_i64()), ("invalid_credentials", Some(1)));
         let (code, extra) = parse_error("locked|not json");
         assert_eq!((code, extra), ("locked", json!({})));

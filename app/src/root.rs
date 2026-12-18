@@ -4,10 +4,10 @@ use crate::changelog::{ChangelogDialog, ChangelogEvent};
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::home::{Home, HomeEvent};
 use crate::host::{ChatSend, Host, HostEvent, Msg, Screen, SwitchClick};
-use crate::layers::{Answer, Ask, Layer, Layers};
+use crate::layers::{Answer, Ask, Layer, Layers, Surface};
 use crate::overlay::{DevBadge, DropletEvent, OfflineDroplet, UpdateEvent, UpdatePopup};
 use crate::prompt::{PromptCard, PromptEvent};
-use crate::session::chat::ChatEvent;
+use crate::session::chat::{ChatEvent, ChatPanel};
 use crate::session::profile::{ProfileDialog, ProfileEvent};
 use crate::session::{SessionEvent, SessionScreen};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
@@ -65,10 +65,11 @@ impl Root {
         // 늘 떠 있는 것들도 층에 얹는다. 무엇이 위에 오는지는 층의 순서가 정한다.
         let layers = cx.new(|_| Layers::new(theme));
         let (toast, update_popup, droplet) = layers.update(cx, |layers, cx| {
-            let toast = layers.open(Layer::Toast, window, cx, |_, cx| cx.new(|_| Toast::new(theme)));
-            let popup = layers.open(Layer::UpdatePopup, window, cx, |_, cx| cx.new(|_| UpdatePopup::new(theme)));
-            let droplet = layers.open(Layer::OfflineDroplet, window, cx, |_, cx| cx.new(|cx| OfflineDroplet::new(theme, cx)));
-            (toast, popup, droplet)
+            (
+                layers.open(Layer::Toast, window, cx, |_, _| Toast::new(theme)),
+                layers.open(Layer::UpdatePopup, window, cx, |_, _| UpdatePopup::new(theme)),
+                layers.open(Layer::OfflineDroplet, window, cx, |_, cx| OfflineDroplet::new(theme, cx)),
+            )
         });
         cx.subscribe(&update_popup, |this, _, _: &UpdateEvent, cx| this.host.update(cx, |host, cx| host.start_update(cx))).detach();
         cx.subscribe_in(&droplet, window, |this, _, _: &DropletEvent, window, cx| this.open_settings(window, cx)).detach();
@@ -143,9 +144,15 @@ impl Root {
     }
 
     fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
-        self.layers.update(cx, |layers, cx| {
-            layers.close(layer, window, cx);
-        });
+        self.layers.update(cx, |layers, cx| layers.close(layer, window, cx));
+    }
+
+    fn open<V: Surface + 'static>(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(&mut Window, &mut Context<V>) -> V) -> Entity<V> {
+        self.layers.update(cx, |layers, cx| layers.open(layer, window, cx, build))
+    }
+
+    fn toast(&mut self, spec: ToastSpec, cx: &mut Context<Self>) {
+        self.toast.update(cx, |t, cx| t.show(spec, cx));
     }
 
     fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,7 +238,7 @@ impl Root {
         match (profile, dialog) {
             (Some(view), Some(dialog)) => dialog.update(cx, |d, cx| d.set_view(theme, view, cx)),
             (Some(view), None) => {
-                let dialog = self.layers.update(cx, |layers, cx| layers.open(Layer::Profile, window, cx, |_, cx| cx.new(|cx| ProfileDialog::new(theme, view, cx))));
+                let dialog = self.open(Layer::Profile, window, cx, |_, cx| ProfileDialog::new(theme, view, cx));
                 cx.subscribe_in(&dialog, window, |this, _, event: &ProfileEvent, window, cx| match event {
                     ProfileEvent::Close => this.host.update(cx, |host, cx| host.close_profile(cx)),
                     ProfileEvent::PickEmoji => this.open_profile_picker(window, cx),
@@ -254,10 +261,7 @@ impl Root {
         let (theme, view) = (self.theme, screen.update_popup.clone());
         self.update_popup.update(cx, |p, cx| p.set(theme, view, window, cx));
         if !screen.build_hash.is_empty() && !self.is_open(Layer::DevBadge, cx) {
-            let (hash, built_at) = (screen.build_hash.clone(), screen.built_at);
-            self.layers.update(cx, |layers, cx| {
-                layers.open(Layer::DevBadge, window, cx, |_, cx| cx.new(|_| DevBadge::new(theme, &hash, built_at)));
-            });
+            self.open(Layer::DevBadge, window, cx, |_, _| DevBadge::new(theme, &screen.build_hash, screen.built_at));
         }
     }
 
@@ -267,7 +271,7 @@ impl Root {
             return;
         }
         let (theme, emoji) = (self.theme, self.host.read(cx).settings().emoji().to_owned());
-        let picker = self.layers.update(cx, |layers, cx| layers.open(Layer::ProfilePicker, window, cx, |_, cx| cx.new(|cx| EmojiPicker::new(theme, emoji, Unit::Fixed, cx))));
+        let picker = self.open(Layer::ProfilePicker, window, cx, |_, cx| EmojiPicker::new(theme, emoji, Unit::Fixed, cx));
         cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             if let PickerEvent::Chosen(id) = event {
                 let id = id.clone();
@@ -303,21 +307,18 @@ impl Root {
     fn on_chat_event(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Draft(text) => self.host.update(cx, |host, cx| host.set_chat_draft(text.clone(), cx)),
-            ChatEvent::Send(text) => {
-                let chat = self.session.read(cx).chat().clone();
-                match self.host.update(cx, |host, cx| host.send_chat(text, cx)) {
-                    ChatSend::Empty => {}
-                    ChatSend::Sent => chat.update(cx, |c, cx| c.set_input("", window, cx)),
-                    ChatSend::Blocked => chat.update(cx, |c, cx| c.shake(cx)),
-                }
-            }
+            ChatEvent::Send(text) => match self.host.update(cx, |host, cx| host.send_chat(text, cx)) {
+                ChatSend::Empty => {}
+                ChatSend::Sent => self.chat_panel(cx).update(cx, |c, cx| c.set_input("", window, cx)),
+                ChatSend::Blocked => self.chat_panel(cx).update(cx, |c, cx| c.shake(cx)),
+            },
             ChatEvent::Seen => self.host.update(cx, |host, cx| host.chat_seen(cx)),
             ChatEvent::Older => self.host.update(cx, |host, cx| host.chat_show_older(cx)),
             ChatEvent::OpenLink(url) => self.host.update(cx, |host, cx| host.open_link(url, cx)),
         }
     }
 
-    fn chat_panel(&self, cx: &App) -> Entity<crate::session::chat::ChatPanel> {
+    fn chat_panel(&self, cx: &App) -> Entity<ChatPanel> {
         self.session.read(cx).chat().clone()
     }
 
@@ -326,11 +327,7 @@ impl Root {
         match answer {
             Answer::Guest(yes) => self.send(Msg::Account(if yes { account::Input::GuestConfirmed } else { account::Input::GuestCancelled }), cx),
             Answer::Account(yes) => self.send(Msg::Account(if yes { account::Input::DialogConfirm } else { account::Input::DialogCancel }), cx),
-            Answer::Reset(yes) => {
-                if yes {
-                    self.host.update(cx, |host, cx| host.reset_settings(cx));
-                }
-            }
+            Answer::Reset(true) => self.host.update(cx, |host, cx| host.reset_settings(cx)),
             Answer::Leave(yes) => self.send(Msg::Session(if yes { session::Input::Leave { keep_seat: true } } else { session::Input::LeaveDialogChanged(false) }), cx),
             // [시스템 설정]: 그사이 허용됐으면 닫기만 하고, 아니면 시스템 설정을 연다. [나중에]: 닫는다.
             Answer::InputAccess(open_settings) => {
@@ -346,7 +343,7 @@ impl Root {
                     self.ask(Ask::PinTip, window, cx);
                 }
             }
-            Answer::PinTip => {}
+            Answer::Reset(false) | Answer::PinTip => {}
             Answer::Return(choice) => self.send(Msg::Session(session::Input::ReturnDialog(choice)), cx),
         }
     }
@@ -411,7 +408,7 @@ impl Root {
             return;
         }
         let (model, tab) = (self.host.read(cx).settings_model(self.theme), self.settings_tab);
-        let panel = self.layers.update(cx, |layers, cx| layers.open(Layer::Settings, window, cx, |window, cx| cx.new(|cx| SettingsPanel::new(model, tab, window, cx))));
+        let panel = self.open(Layer::Settings, window, cx, |window, cx| SettingsPanel::new(model, tab, window, cx));
         cx.subscribe_in(&panel, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Close => this.close_settings(window, cx),
             // 설정에서 열면 최신 버전부터 보여 준다 (main.js L2686).
@@ -437,7 +434,7 @@ impl Root {
         match event {
             TabEvent::Edit { apply, save } => self.host.update(cx, |host, cx| host.edit_settings(apply.as_ref(), *save, cx)),
             TabEvent::RefreshDevices => self.host.update(cx, |host, cx| host.refresh_devices(cx)),
-            TabEvent::PreviewNotification(id) => self.host.update(cx, |host, cx| host.preview_notification(id, cx)),
+            TabEvent::PreviewNotification(id) => self.host.update(cx, |host, _| host.preview_notification(id)),
             TabEvent::OpenLogs => self.host.update(cx, |host, cx| host.open_log_folder(cx)),
             TabEvent::Reset => self.ask(Ask::Reset, window, cx),
             // 이모지 고르는 창은 설정 화면이 스스로 연다.
@@ -454,7 +451,7 @@ impl Root {
             return;
         }
         let theme = self.theme;
-        let dialog = self.layers.update(cx, |layers, cx| layers.open(Layer::Changelog, window, cx, |window, cx| cx.new(|cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx))));
+        let dialog = self.open(Layer::Changelog, window, cx, |window, cx| ChangelogDialog::new(theme, assets::changelog(), index, window, cx));
         cx.subscribe_in(&dialog, window, |this, _, _: &ChangelogEvent, window, cx| this.close(Layer::Changelog, window, cx)).detach();
     }
 
@@ -490,10 +487,7 @@ impl Root {
                 self.settings_tab = SettingsTab::Account;
                 self.open_settings(window, cx);
             }
-            HostEvent::Toast(text) => {
-                let spec = ToastSpec::text(text.clone());
-                self.toast.update(cx, |t, cx| t.show(spec, cx));
-            }
+            HostEvent::Toast(text) => self.toast(ToastSpec::text(text.clone()), cx),
             // 구름 연결과 참가의 알림. 홈에서 찾기나 참가 버튼을 눌렀으면 그 버튼 위에, 아니면 토스트로 띄운다 (notify, main.js L1903).
             HostEvent::Notify { text, duration_ms, anchor } => {
                 self.clear_waiting_notice(cx);
@@ -506,8 +500,7 @@ impl Root {
                 if *duration_ms == 0 {
                     self.waiting_notice = Some(text.clone());
                 }
-                let spec = ToastSpec::text(text.clone()).duration(Duration::from_millis(u64::from(*duration_ms)));
-                self.toast.update(cx, |t, cx| t.show(spec, cx));
+                self.toast(ToastSpec::text(text.clone()).duration(Duration::from_millis(u64::from(*duration_ms))), cx);
             }
             // 옛 화면은 통째로 다시 그릴 때 알림도 지웠다. 여기서는 기다리던 알림만 거둔다.
             HostEvent::ViewChanged => {
@@ -530,7 +523,7 @@ impl Root {
                 Err(error) => {
                     self.host.read(cx).log(format!("input access: request failed: {error}"));
                     if *from_button {
-                        self.toast.update(cx, |t, cx| t.show(ToastSpec::text("권한을 요청하지 못했어요."), cx));
+                        self.toast(ToastSpec::text("권한을 요청하지 못했어요."), cx);
                     }
                 }
             },
@@ -557,7 +550,7 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match self.host.read(cx).view() {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home => self.home.clone().into_any_element(),
@@ -569,15 +562,13 @@ impl Render for Root {
             // 키보드를 듣지 않는 층(내 프로필에서 연 이모지 고르는 창)은 Esc를 여기서 받아 닫는다 (main.js L2193).
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.layers.update(cx, |layers, cx| {
-                        layers.escape(window, cx);
-                    });
+                    this.layers.update(cx, |layers, cx| layers.escape(window, cx));
                 }
             }))
             .child(screen)
             // 그 위의 것은 모두 층이고, 순서는 `Layer`가 정한다.
             .child(self.layers.clone())
             // 맨 위의 제목 표시줄 (Windows).
-            .child(crate::chrome::bar(&self.theme, window))
+            .child(crate::chrome::bar(&self.theme))
     }
 }

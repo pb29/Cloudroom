@@ -4,7 +4,8 @@ use cloudroom_app::ui::field::{ChatField, FieldColors, FieldEvent, FieldSpec, Te
 use cloudroom_logic::chat_rules::CHAT_MAX_LEN;
 use cloudroom_logic::fields::{clamp_utf16, normalize_room_code, ROOM_CODE_LEN};
 use gpui::*;
-use std::time::Duration;
+
+mod common;
 
 fn rgb_a(hex: u32, a: f32) -> Hsla {
     let mut c: Hsla = rgb(hex).into();
@@ -42,7 +43,7 @@ impl Gallery {
                 let text = chat.read(cx).value(cx);
                 if !text.trim().is_empty() {
                     println!("SEND: {:?}", text.trim());
-                    chat.update(cx, |f, cx| f.clear(window, cx));
+                    chat.update(cx, |f, cx| f.set_value("", window, cx));
                 }
             }
         })
@@ -102,37 +103,20 @@ impl Render for Gallery {
     }
 }
 
-fn check(name: &str, ok: bool, detail: String) -> bool {
-    println!("{} {name}: {detail}", if ok { "PASS" } else { "FAIL" });
-    ok
-}
-
 fn main() {
     let auto = std::env::var("GALLERY_AUTO").is_ok_and(|v| v == "1");
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         cloudroom_app::font::init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(420.0), px(360.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_field".into()), ..Default::default() }),
-            ..Default::default()
-        };
+        let options = common::sized_options(Some("gallery_field"), (420.0, 360.0), cx);
         let (window, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| Gallery::new(window, cx))).expect("window");
         // 창을 닫으면 프로세스를 끝낸다.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
         if !auto {
             return;
         }
         cx.spawn(async move |cx| {
-            let executor = cx.background_executor().clone();
-            let step = move || executor.timer(Duration::from_millis(300));
-            step().await;
-            let mut all_ok = true;
+            common::wait(cx, 300).await;
             // 입력을 흉내 내고 값을 읽는다.
             let type_into = |which: u8, text: &'static str, cx: &mut AsyncApp| {
                 let gallery = gallery.clone();
@@ -154,19 +138,17 @@ fn main() {
             type_into(0, "abcdefghijklmnopqrstuvwxyz", cx);
             type_into(1, "ab1cd2ef", cx);
             type_into(2, &*Box::leak("x".repeat(250).into_boxed_str()), cx);
-            step().await;
+            common::wait(cx, 300).await;
             let (pw, code, chat) = read(cx);
-            all_ok &= check("password max 16", pw == "abcdefghijklmnop", format!("{pw:?}"));
-            all_ok &= check("room code upper + 6", code == "AB1CD2", format!("{code:?}"));
-            all_ok &= check("chat cap 200", chat.len() == 200, format!("len {}", chat.len()));
+            common::check(&format!("password max 16: {pw:?}"), pw == "abcdefghijklmnop");
+            common::check(&format!("room code upper + 6: {code:?}"), code == "AB1CD2");
+            common::check(&format!("chat cap 200: {}", chat.len()), chat.len() == 200);
             // 한글 두 번째 입력: 대문자화가 한글에 영향 없는지, 상한에서 막히는지.
             type_into(1, "가", cx);
-            step().await;
+            common::wait(cx, 300).await;
             let (_, code, _) = read(cx);
-            all_ok &= check("room code stays at cap", code == "AB1CD2", format!("{code:?}"));
-            println!("{}", if all_ok { "ALL PASS" } else { "SOME FAIL" });
-            step().await;
-            cx.update(|cx| cx.quit());
+            common::check(&format!("room code stays at cap: {code:?}"), code == "AB1CD2");
+            common::finish(cx);
         })
         .detach();
     });

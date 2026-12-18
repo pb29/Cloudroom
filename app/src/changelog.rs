@@ -2,12 +2,13 @@
 //! 한 번에 한 버전만 보인다. 끝에서 계속 굴리면 안내가 뜨고, 더 굴리면 이전이나 최신 버전으로 넘어간다.
 //! 모달이라 무대 배율을 곱하지 않는다. 머리글은 원본의 sticky 대신 스크롤 영역 밖에 둔다.
 use crate::font::AppFont;
-use crate::theme::{self, rgba, Theme};
+use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
-use crate::ui::button::{Button, ButtonSpec, Face};
-use crate::ui::icon::{self, Icon};
+use crate::ui::button::{emitter, Button, ButtonSpec, Face};
+use crate::ui::icon::{icon, Icon};
+use crate::ui::modal::{space_width, Opening};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
-use crate::ui::style::{self, hover_progress, lerp_rgba, Unit};
+use crate::ui::style::{hover_progress, lerp_rgba, painted, Layout, Unit};
 use cloudroom_logic::changelog::{ChangelogEntry, ChangelogPager, DeltaMode, Direction, IdleTimer, ScrollAnchor};
 use gpui::*;
 use std::cell::Cell;
@@ -31,10 +32,6 @@ const DOT: f32 = 5.0;
 const HINT_MS: u64 = 180;
 /// 굴리기를 멈춘 뒤 센 횟수를 지우기까지 (changelog.js IDLE_RESET).
 const IDLE_RESET: Duration = Duration::from_millis(1800);
-/// 카드가 열리는 애니메이션 (css L221-222, 모달과 같다).
-const FADE_MS: u64 = 140;
-const POP_MS: u64 = 160;
-const POP_DY: f32 = 6.0;
 
 /// 카드 크기: min(520, 창 폭 - 40) x min(480, 창 높이 - 60).
 pub fn card_size(viewport: (f32, f32)) -> (f32, f32) {
@@ -99,8 +96,7 @@ pub struct ChangelogDialog {
     scroll: Entity<ScrollArea>,
     close: Entity<Button>,
     focus: FocusHandle,
-    fade: Transition,
-    pop: Transition,
+    opening: Opening,
     hint_up: Transition,
     hint_down: Transition,
     /// 굴릴 때마다 올라간다. 지연 타이머가 자기 차례인지 알아본다.
@@ -125,34 +121,25 @@ impl ChangelogDialog {
         let (t, e, s) = (theme.clone(), entries.clone(), shown.clone());
         let content = Rc::new(move |window: &mut Window, _: &mut App| {
             let Some(entry) = e.get(s.get()) else { return div().into_any_element() };
-            let space_w = style::measure(window, "가 가", ITEM_FONT, FontWeight::NORMAL) - 2.0 * style::measure(window, "가", ITEM_FONT, FontWeight::NORMAL);
-            body(entry, has_head(entry), t.get(), space_w).into_any_element()
+            body(entry, has_head(entry), t.get(), space_width(window, ITEM_FONT, FontWeight::NORMAL)).into_any_element()
         });
         let now_theme = theme.get();
         let scroll = cx.new(|_| ScrollArea::new(ScrollSpec::plain(Unit::Fixed), now_theme, content).without_bar().with_fade(card_bg(now_theme)));
 
-        let (t, me) = (theme.clone(), cx.weak_entity());
-        let close = cx.new(|_| {
-            // 모달 카드의 버튼이라 호버하면 1.04배가 된다 (css L215).
-            Button::new(ButtonSpec::centered(36.0, 36.0, 1.04, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-                let t = t.get();
-                let pale = rgba(t.pal.hl_pale_2);
-                let bg = lerp_rgba(Rgba { a: 0.0, ..pale }, pale, hover_progress(f.scale, 1.04));
-                div().size_full().rounded_full().bg(bg).child(icon::icon(Icon::Close, 36.0 * f.u, 36.0 * f.u, t.hl)).into_any_element()
-            }))
-            .on_click(move |_, cx| {
-                let _ = me.update(cx, |_, cx| cx.emit(ChangelogEvent::Close));
-            })
+        let t = theme.clone();
+        let close_face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| {
+            let t = t.get();
+            let pale = rgba(t.pal.hl_pale_2);
+            let bg = lerp_rgba(Rgba { a: 0.0, ..pale }, pale, hover_progress(f.scale, 1.04));
+            div().size_full().rounded_full().bg(bg).child(icon(Icon::Close, 36.0 * f.u, 36.0 * f.u, t.hl)).into_any_element()
         });
+        // 모달 카드의 버튼이라 호버하면 1.04배가 된다 (css L215).
+        let close = Button::entity(ButtonSpec::centered(36.0, 36.0, 1.04, 140, Unit::Fixed), close_face, emitter(cx, ChangelogEvent::Close), cx);
 
-        let now = Instant::now();
-        let (mut fade, mut pop) = (Transition::new(0.0, FADE_MS, Easing::EASE), Transition::new(0.0, POP_MS, Easing::EASE));
-        fade.set(1.0, now);
-        pop.set(1.0, now);
         let hint = || Transition::new(0.0, HINT_MS, Easing::EASE);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { theme, entries, shown, pager, scroll, close, focus, fade, pop, hint_up: hint(), hint_down: hint(), idle_gen: 0, started: now }
+        Self { theme, entries, shown, pager, scroll, close, focus, opening: Opening::new(true), hint_up: hint(), hint_down: hint(), idle_gen: 0, started: Instant::now() }
     }
 
     /// 키보드를 받는 곳. 위에 떴던 창이 닫힌 뒤 키보드를 돌려받을 때 쓴다.
@@ -166,11 +153,6 @@ impl ChangelogDialog {
         self.scroll.update(cx, |s, cx| s.set_theme(theme, Some(card_bg(theme)), cx));
         self.close.update(cx, |_, cx| cx.notify());
         cx.notify();
-    }
-
-    /// 지금 보이는 항목의 위치.
-    pub fn index(&self) -> usize {
-        self.shown.get()
     }
 
     /// 다른 버전을 보여 준다. 갤러리와 시험에서도 쓴다.
@@ -191,8 +173,8 @@ impl ChangelogDialog {
     /// 안내를 한쪽만 보이거나 모두 숨긴다.
     pub fn set_hint(&mut self, hint: Option<Direction>) {
         let now = Instant::now();
-        self.hint_up.set(if hint == Some(Direction::Up) { 1.0 } else { 0.0 }, now);
-        self.hint_down.set(if hint == Some(Direction::Down) { 1.0 } else { 0.0 }, now);
+        self.hint_up.set(f32::from(hint == Some(Direction::Up)), now);
+        self.hint_down.set(f32::from(hint == Some(Direction::Down)), now);
     }
 
     /// 휠 한 번. GPUI의 delta는 내용이 움직이는 방향이라 부호를 뒤집어 넘긴다.
@@ -201,10 +183,8 @@ impl ChangelogDialog {
             ScrollDelta::Pixels(p) => (-f64::from(f32::from(p.y)), DeltaMode::Pixel),
             ScrollDelta::Lines(l) => (-f64::from(l.y), DeltaMode::Line),
         };
-        let (top, max) = {
-            let s = self.scroll.read(cx);
-            (s.scroll_top(), s.max_scroll())
-        };
+        let s = self.scroll.read(cx);
+        let (top, max) = (s.scroll_top(), s.max_scroll());
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let Some(out) = self.pager.wheel(now, dy, mode, top <= 1.0, top >= max - 1.0) else { return };
         self.idle_gen += 1;
@@ -251,9 +231,8 @@ impl Render for ChangelogDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.get();
         let now = Instant::now();
-        let (fade, pop) = (self.fade.value(now), self.pop.value(now));
         let (up, down) = (self.hint_up.value(now), self.hint_down.value(now));
-        if [&self.fade, &self.pop, &self.hint_up, &self.hint_down].iter().any(|tr| tr.running(now)) {
+        if self.opening.running(now) || self.hint_up.running(now) || self.hint_down.running(now) {
             window.request_animation_frame();
         }
         let v = window.viewport_size();
@@ -272,31 +251,21 @@ impl Render for ChangelogDialog {
         // 본문 스크롤 영역이 휠을 받아 전파를 막으므로(ui/scroll.rs), 그보다 먼저 받도록 캡처 단계에서 듣는다.
         // 끝인지는 이번 휠이 본문을 옮기기 전의 위치로 따진다.
         let me = cx.entity();
-        let wheel = canvas(|_, _, _| (), move |_, _, window, _| {
+        let wheel = painted(move |_, window| {
             window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     me.update(cx, |this, cx| this.on_wheel(ev.delta, cx));
                 }
             });
         })
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        .cover();
 
-        let mut card = div()
-            .relative()
-            .top(px(POP_DY * (1.0 - pop)))
-            .w(px(w))
+        let mut card = self.opening.card(w, &t, now)
             .h(px(h))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(14.0))
             .bg(card_bg(t))
-            .shadow(vec![theme::box_shadow(t.pal.card_shadow, 1.0)])
-            // 카드 안 클릭은 배경 클릭으로 새지 않게 한다.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(head)
             .child(div().flex_1().min_h_0().child(self.scroll.clone()))
             .child(div().absolute().top(px(15.0)).right(px(16.0)).child(self.close.clone()));
@@ -306,22 +275,8 @@ impl Render for ChangelogDialog {
         if down > 0.001 {
             card = card.child(hint("아래로 더 내리면\n이전 변경사항을 표시합니다.", down, false, t));
         }
-        if pop < 1.0 {
-            card = card.opacity(pop);
-        }
 
-        let mut root = div()
-            .id("changelog")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(t.pal.scrim_modal))
-            // 뒤 화면이 호버·클릭을 받지 못하게 막는다.
-            .occlude()
+        self.opening.backdrop("changelog", &t, now)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
@@ -331,11 +286,7 @@ impl Render for ChangelogDialog {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ChangelogEvent::Close)))
             .child(wheel)
-            .child(card);
-        if fade < 1.0 {
-            root = root.opacity(fade);
-        }
-        root
+            .child(card)
     }
 }
 

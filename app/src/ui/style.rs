@@ -23,6 +23,26 @@ impl Unit {
     }
 }
 
+/// 자주 쓰는 배치.
+pub trait Layout: Styled {
+    /// 안의 것을 가로세로 가운데에 둔다.
+    fn centered(self) -> Self {
+        self.flex().items_center().justify_center()
+    }
+
+    /// 부모 전체를 덮는다.
+    fn cover(self) -> Self {
+        self.absolute().top_0().left_0().size_full()
+    }
+}
+
+impl<T: Styled> Layout for T {}
+
+/// 직접 칠하기만 하는 층.
+pub fn painted(paint: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static) -> Canvas<()> {
+    canvas(|_, _, _| (), move |bounds, _, window, _| paint(bounds, window))
+}
+
 /// 두 색을 t(0..1)만큼 섞는다.
 pub fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);

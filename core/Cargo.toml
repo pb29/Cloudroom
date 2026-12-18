@@ -11,21 +11,15 @@ serde_json = "1"
 reqwest = { version = "0.13", features = ["json"] }
 # TLS 구현은 aws-lc-rs 하나로 정한다. velopack(ureq)이 ring도 켜서, 자동 선택이 안 되므로 시작할 때 직접 정한다. (install_crypto_provider)
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
-rdev = "0.5.3"
-png = "0.18.1"
 futures-util = "0.3"
 sha2 = "0.10"
 cpal = "0.15"
 hound = "3.5"
-base64 = "0.22"
 tokio = { version = "1", features = ["sync", "net", "time", "rt-multi-thread", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 chrono = "0.4.45"
 # 로그인 토큰을 운영체제 보안 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 둔다.
 keyring = "4"
-
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_System_Diagnostics_ToolHelp"] }
@@ -36,3 +30,7 @@ velopack = "1.2.161"
 [target.'cfg(target_os = "macos")'.dependencies]
 notify-rust = "4"
 velopack = "1.2.161"
+
+[target.'cfg(not(windows))'.dependencies]
+# Windows는 Raw Input(windows-sys)을 쓰므로 rdev는 다른 운영체제에서만 쓴다.
+rdev = "0.5.3"

@@ -98,11 +98,6 @@ impl Follow {
         Self { stick: true, seen_top: 0.0, suppress_until: 0, pending: None, marker_armed: false, loading_older: false }
     }
 
-    /// 맨 아래에 붙어 있는가.
-    pub fn stuck(&self) -> bool {
-        self.stick
-    }
-
     fn suppress(&mut self, now_ms: u64) {
         self.suppress_until = now_ms + u64::from(SCROLL_SUPPRESS_MS);
     }
@@ -237,19 +232,19 @@ mod tests {
         assert_eq!(follow.frame(at(0.0, 0.0), QUIET, 0), Frame { to_bottom: true, ..Frame::default() });
         // 내용이 늘어 max가 커져도, 화면이 맨 아래로 내린 뒤에는 그대로 붙어 있다.
         let step = follow.frame(at(1000.0, 1000.0), QUIET, 0);
-        assert!(step.moved && step.to_bottom && follow.stuck());
+        assert!(step.moved && step.to_bottom && follow.stick);
     }
 
     #[test]
     fn scrolling_up_releases_and_coming_back_sticks_again() {
         let mut follow = at_bottom();
         let step = follow.frame(at(400.0, 1000.0), QUIET, 1000);
-        assert!(step.moved && !step.to_bottom && !follow.stuck());
+        assert!(step.moved && !step.to_bottom && !follow.stick);
         // 움직이지 않은 그림에서는 아무 일도 없다.
         assert_eq!(follow.frame(at(400.0, 1000.0), UNREAD, 2000), Frame::default());
         // 맨 아래에서 4px 안이면 붙은 것이다.
         let step = follow.frame(at(997.0, 1000.0), QUIET, 3000);
-        assert!(step.to_bottom && follow.stuck());
+        assert!(step.to_bottom && follow.stick);
     }
 
     #[test]
@@ -354,7 +349,7 @@ mod tests {
         assert!(follow.frame(at(20.0, 1000.0), OLDER, 1000).older);
         assert!(!follow.placing());
         follow.lines_changed(true, at(20.0, 1000.0));
-        assert!(follow.placing() && !follow.stuck());
+        assert!(follow.placing() && !follow.stick);
         // 앞에 2000px이 붙으면 맨 아래에서 980 떨어진 2020에 선다.
         assert_eq!(follow.placed(Some(3000.0)), Some(2020.0));
         assert!(!follow.placing());
@@ -400,7 +395,7 @@ mod tests {
         // 이전 기록을 청하지 않았으면 줄이 늘어도 자리를 따로 잡지 않는다.
         let mut follow = at_bottom();
         follow.lines_changed(true, at(1000.0, 1000.0));
-        assert!(!follow.placing() && follow.stuck());
+        assert!(!follow.placing() && follow.stick);
     }
 
     #[test]
@@ -409,7 +404,7 @@ mod tests {
         follow.frame(at(20.0, 1000.0), OLDER, 1000);
         follow.lines_changed(true, at(20.0, 1000.0));
         follow.restored(2000);
-        assert!(follow.stuck() && !follow.placing());
+        assert!(follow.stick && !follow.placing());
         // 새 기록의 맨 아래로 내려간 것은 읽은 것으로 치지 않는다.
         let step = follow.frame(at(700.0, 700.0), UNREAD, 2100);
         assert!(step.to_bottom && !step.seen);

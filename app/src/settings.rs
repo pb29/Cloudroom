@@ -4,12 +4,13 @@
 use crate::emoji_picker::{EmojiPicker, PickerEvent};
 use crate::font::AppFont;
 use crate::home::Stage;
-use crate::svgpath::{self, Seg};
+use crate::shadow;
 use crate::theme::{rgba, Theme};
-use crate::ui::button::{Button, ButtonSpec, Face};
-use crate::ui::icon;
-use crate::ui::style::{hover_progress, lerp_rgba, Unit};
+use crate::ui::button::{emitter, Button, ButtonSpec, Face};
+use crate::ui::icon::{droplet_button, droplet_corner};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
+use crate::ui::slider::SliderEvent;
+use crate::ui::style::{hover_progress, lerp_rgba, painted, Layout, Unit};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::sky;
 use cloudroom_logic::layout;
@@ -108,6 +109,12 @@ impl TabEvent {
     pub fn drag(apply: impl Fn(&mut Settings) + 'static) -> Self {
         Self::Edit { apply: Rc::new(apply), save: false }
     }
+
+    /// 슬라이더의 값으로 고친다.
+    pub fn slide(event: SliderEvent, set: impl Fn(&mut Settings, f32) + 'static) -> Self {
+        let (value, save) = event.parts();
+        Self::Edit { apply: Rc::new(move |s| set(s, value)), save }
+    }
 }
 
 /// 설정의 탭. 순서는 왼쪽 메뉴와 같다 (main.js L1580).
@@ -178,37 +185,10 @@ pub fn cloud_point(x: f32, y: f32) -> (f32, f32) {
     (r.x + (vw - x) * r.w / vw, r.y + y * r.h / vh)
 }
 
-fn cloud_segs() -> &'static [Seg] {
-    static SEGS: OnceLock<Vec<Seg>> = OnceLock::new();
-    SEGS.get_or_init(|| svgpath::parse(sky::CLOUD_PATH))
-}
-
 /// 설정 구름의 윤곽을 무대 좌표의 다각형으로 편다.
 pub fn cloud_outline() -> &'static [(f32, f32)] {
     static OUTLINE: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    OUTLINE.get_or_init(|| {
-        let mut out = Vec::new();
-        let mut at = (0.0f32, 0.0f32);
-        for seg in cloud_segs() {
-            match *seg {
-                Seg::Move(x, y) | Seg::Line(x, y) => {
-                    at = (x, y);
-                    out.push(cloud_point(x, y));
-                }
-                Seg::Cubic(v) => {
-                    for i in 1..=FLATTEN_STEPS {
-                        let t = i as f32 / FLATTEN_STEPS as f32;
-                        let m = 1.0 - t;
-                        let b = |p0: f32, p1: f32, p2: f32, p3: f32| m * m * m * p0 + 3.0 * m * m * t * p1 + 3.0 * m * t * t * p2 + t * t * t * p3;
-                        out.push(cloud_point(b(at.0, v[0], v[2], v[4]), b(at.1, v[1], v[3], v[5])));
-                    }
-                    at = (v[4], v[5]);
-                }
-                Seg::Close => {}
-            }
-        }
-        out
-    })
+    OUTLINE.get_or_init(|| shadow::flatten(sky::segs(), FLATTEN_STEPS).concat().into_iter().map(|(x, y)| cloud_point(x, y)).collect())
 }
 
 /// 무대 좌표의 점이 설정 구름 안인지. 구름 밖 가림막을 누르면 닫히는 판정에 쓴다 (main.js L2820).
@@ -224,26 +204,6 @@ pub fn in_cloud(x: f32, y: f32) -> bool {
         j = i;
     }
     inside
-}
-
-/// 구름을 그린다.
-fn paint_cloud(window: &mut Window, st: Stage, color: Rgba) {
-    let p = |x: f32, y: f32| {
-        let (x, y) = cloud_point(x, y);
-        point(st.x(x), st.y(y))
-    };
-    let mut b = PathBuilder::fill();
-    for seg in cloud_segs() {
-        match *seg {
-            Seg::Move(x, y) => b.move_to(p(x, y)),
-            Seg::Line(x, y) => b.line_to(p(x, y)),
-            Seg::Cubic(v) => b.cubic_bezier_to(p(v[4], v[5]), p(v[0], v[1]), p(v[2], v[3])),
-            Seg::Close => b.close(),
-        }
-    }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, color);
-    }
 }
 
 /// 탭 버튼과 내용이 함께 보는 모습.
@@ -293,48 +253,40 @@ impl SettingsPanel {
         let build = model.build.clone();
         let look = Rc::new(Cell::new(Look { theme, tab }));
         let bodies: Rc<RefCell<[Option<AnyView>; 5]>> = Rc::default();
-        let me = cx.weak_entity();
 
         let (tab_w, tab_h) = (layout::SETTINGS_TABS_BOX.1, layout::SETTINGS_TABS_BOX.2);
         let tabs = SettingsTab::ALL
             .into_iter()
             .map(|id| {
-                let (l, me) = (look.clone(), me.clone());
-                cx.new(|_| {
-                    Button::new(ButtonSpec::centered(tab_w, tab_h, TAB_HOVER, TAB_MS, Unit::Stage), Rc::new(move |f: &Face, _, _| {
-                        let Look { theme: t, tab } = l.get();
-                        let soft = rgba(t.pal.hl_soft);
-                        // 고른 탭은 강조색과 굵은 글씨, 나머지는 호버할 때만 옅은 강조색이 된다 (css L158-160, L512).
-                        let (bg, fg, weight) = if tab == id {
-                            (t.hl, t.on_accent, FontWeight::BOLD)
-                        } else {
-                            let v = hover_progress(f.scale, TAB_HOVER);
-                            (lerp_rgba(Rgba { a: 0.0, ..soft }, soft, v), lerp_rgba(t.hl_text_soft, t.on_accent, v), FontWeight::NORMAL)
-                        };
-                        div().size_full().px(px(10.0 * f.u)).flex().items_center().rounded(px(9.0 * f.u)).bg(bg).text_color(fg)
-                            .app_font().font_weight(weight).text_size(px(layout::SETTINGS_TAB_FONT * f.u)).line_height(px(layout::SETTINGS_TAB_FONT * f.u * 1.2))
-                            .child(id.label()).into_any_element()
-                    }))
-                    .on_click(move |_, cx| {
-                        let _ = me.update(cx, |this, cx| this.set_tab(id, cx));
-                    })
-                })
+                let (l, me) = (look.clone(), cx.weak_entity());
+                let face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| {
+                    let Look { theme: t, tab } = l.get();
+                    let soft = rgba(t.pal.hl_soft);
+                    // 고른 탭은 강조색과 굵은 글씨, 나머지는 호버할 때만 옅은 강조색이 된다 (css L158-160, L512).
+                    let (bg, fg, weight) = if tab == id {
+                        (t.hl, t.on_accent, FontWeight::BOLD)
+                    } else {
+                        let v = hover_progress(f.scale, TAB_HOVER);
+                        (lerp_rgba(Rgba { a: 0.0, ..soft }, soft, v), lerp_rgba(t.hl_text_soft, t.on_accent, v), FontWeight::NORMAL)
+                    };
+                    div().size_full().px(px(10.0 * f.u)).flex().items_center().rounded(px(9.0 * f.u)).bg(bg).text_color(fg)
+                        .app_font().font_weight(weight).text_size(px(layout::SETTINGS_TAB_FONT * f.u)).line_height(px(layout::SETTINGS_TAB_FONT * f.u * 1.2))
+                        .child(id.label()).into_any_element()
+                });
+                let click = move |_: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |this, cx| this.set_tab(id, cx));
+                };
+                Button::entity(ButtonSpec::centered(tab_w, tab_h, TAB_HOVER, TAB_MS, Unit::Stage), face, click, cx)
             })
             .collect();
 
-        // 닫기 물방울. 홈의 설정 물방울과 같은 자리, 같은 크기다 (css L78).
-        let (l, closer) = (look.clone(), me.clone());
-        let close = cx.new(|_| {
-            Button::new(ButtonSpec::centered(35.0, 49.0, 1.08, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
-                let t = l.get().theme;
-                // X는 호버하면 진해진다 (css L88).
-                let x = if f.hovered { rgba(t.pal.hl_text_dark) } else { t.hl_text };
-                icon::droplet(f.u, t.droplet, Some(x)).into_any_element()
-            }))
-            .on_click(move |_, cx| {
-                let _ = closer.update(cx, |_, cx| cx.emit(SettingsEvent::Close));
-            })
-        });
+        // 닫기 물방울. 홈의 설정 물방울과 같은 자리, 같은 크기다 (css L78). X는 호버하면 진해진다 (css L88).
+        let l = look.clone();
+        let colors = move |f: &Face| {
+            let t = l.get().theme;
+            (t.droplet, Some(if f.hovered { rgba(t.pal.hl_text_dark) } else { t.hl_text }))
+        };
+        let close = droplet_button(colors, emitter(cx, SettingsEvent::Close), cx);
 
         // 탭 내용은 스크롤 영역보다 나중에 만들어지므로 빈 채로 시작한다.
         let (l, b) = (look.clone(), bodies.clone());
@@ -470,42 +422,28 @@ impl Render for SettingsPanel {
         let t = self.look.get().theme;
         let st = Stage::fit(window.viewport_size());
         let now = Instant::now();
-        self.version_tip.tick(now);
-        self.build_tip.tick(now);
-        if self.version_tip.running(now) || self.build_tip.running(now) {
+        if self.version_tip.advance(now) | self.build_tip.advance(now) {
             window.request_animation_frame();
         }
         let fill = rgba(t.pal.settings_cloud_fill);
-        let cloud = canvas(|_, _, _| (), move |_, _, window, _| paint_cloud(window, st, fill)).absolute().top_0().left_0().size_full();
+        let to_window = move |x, y| {
+            let (x, y) = cloud_point(x, y);
+            point(st.x(x), st.y(y))
+        };
+        let cloud = painted(move |_, window| sky::fill_cloud(window, to_window, fill)).cover();
 
         let (tabs_left, _, _) = layout::SETTINGS_TABS_BOX;
         let content = layout::SETTINGS_CONTENT_RECT;
         let (v_left, v_top, v_w) = layout::VERSION_BOX;
-        let version_color = if self.version_hovered { t.hl_text } else { rgba(t.pal.muted_note) };
+        // 구름 오른쪽 아래에 오른쪽 맞춤으로 놓이는 한 줄.
+        let note = |id: &'static str, top: f32, font: f32, line: f32, hovered: bool| {
+            div().id(id).absolute().left(st.x(v_left)).top(st.y(top)).w(st.s(v_w)).h(st.s(line)).flex().justify_end().items_center()
+                .app_font().text_size(st.s(font)).line_height(st.s(line)).text_color(if hovered { t.hl_text } else { rgba(t.pal.muted_note) })
+        };
         let tip_style = TipStyle::hl(&t).place(Side::Above, Align::End, 8.0).font(15.0);
-        let version_tip = tip(
-            &self.version_tip,
-            &tip_style,
-            "변경사항 확인",
-            (v_w * st.k, VERSION_LINE * st.k),
-            st.k,
-            now,
-        );
-        let version = div()
-            .id("version")
-            .absolute()
-            .left(st.x(v_left))
-            .top(st.y(v_top))
-            .w(st.s(v_w))
-            .h(st.s(VERSION_LINE))
-            .flex()
-            .justify_end()
-            .items_center()
+        let version_tip = tip(&self.version_tip, &tip_style, "변경사항 확인", (v_w * st.k, VERSION_LINE * st.k), st.k, now);
+        let version = note("version", v_top, VERSION_FONT, VERSION_LINE, self.version_hovered)
             .cursor_pointer()
-            .app_font()
-            .text_size(st.s(VERSION_FONT))
-            .line_height(st.s(VERSION_LINE))
-            .text_color(version_color)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.version_hovered = *hovered;
                 this.version_tip.set_visible(*hovered, Instant::now());
@@ -519,20 +457,7 @@ impl Render for SettingsPanel {
         let build = self.build.clone().map(|(hash, _)| {
             let style = TipStyle::hl(&t).place(Side::Above, Align::End, 6.0).font(15.0).pre();
             let bubble = (!self.build_tip_text.is_empty()).then(|| tip(&self.build_tip, &style, self.build_tip_text.clone(), (v_w * st.k, BUILD_LINE * st.k), st.k, now));
-            div()
-                .id("build-hash")
-                .absolute()
-                .left(st.x(v_left))
-                .top(st.y(v_top - BUILD_ABOVE))
-                .w(st.s(v_w))
-                .h(st.s(BUILD_LINE))
-                .flex()
-                .justify_end()
-                .items_center()
-                .app_font()
-                .text_size(st.s(BUILD_FONT))
-                .line_height(st.s(BUILD_LINE))
-                .text_color(if self.build_hovered { t.hl_text } else { rgba(t.pal.muted_note) })
+            note("build-hash", v_top - BUILD_ABOVE, BUILD_FONT, BUILD_LINE, self.build_hovered)
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     this.build_hovered = *hovered;
                     if *hovered {
@@ -545,12 +470,12 @@ impl Render for SettingsPanel {
                 .children(bubble)
         });
 
-        let mut root = div()
+        // 탭은 첫 탭 자리에서 아래로 쌓는다. 간격은 원본의 top 차이(46)에서 버튼 높이를 뺀 값이다.
+        let tops = layout::SETTINGS_TAB_TOPS;
+        let tab_gap = tops[1] - tops[0] - layout::SETTINGS_TABS_BOX.2;
+        div()
             .id("settings")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
+            .cover()
             .overflow_hidden()
             .bg(rgba(t.pal.scrim_settings))
             // 뒤 화면이 호버·클릭을 받지 못하게 막는다.
@@ -574,17 +499,14 @@ impl Render for SettingsPanel {
                     cx.emit(SettingsEvent::Close);
                 }
             }))
-            .child(cloud);
-        // 탭은 첫 탭 자리에서 아래로 쌓는다. 간격은 원본의 top 차이(46)에서 버튼 높이를 뺀 값이다.
-        let tops = layout::SETTINGS_TAB_TOPS;
-        let tab_gap = tops[1] - tops[0] - layout::SETTINGS_TABS_BOX.2;
-        root = root.child(div().absolute().left(st.x(tabs_left)).top(st.y(tops[0])).flex().flex_col().gap(st.s(tab_gap)).children(self.tabs.iter().cloned()));
-        root.child(div().absolute().left(st.x(content.x)).top(st.y(content.y)).w(st.s(content.w)).h(st.s(content.h)).child(self.scroll.clone()))
+            .child(cloud)
+            .child(div().absolute().left(st.x(tabs_left)).top(st.y(tops[0])).flex().flex_col().gap(st.s(tab_gap)).children(self.tabs.iter().cloned()))
+            .child(div().absolute().left(st.x(content.x)).top(st.y(content.y)).w(st.s(content.w)).h(st.s(content.h)).child(self.scroll.clone()))
             .children(build)
             .child(version)
             // 고르는 창은 구름을 덮고, 닫기 물방울은 그 위에 남는다.
             .children(self.picker.clone())
-            .child(div().absolute().right(px(18.0)).top(px(16.0 + crate::chrome::height())).child(self.close.clone()))
+            .child(droplet_corner().child(self.close.clone()))
     }
 }
 

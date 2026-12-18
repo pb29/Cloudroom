@@ -22,7 +22,8 @@ const EDGE: f32 = 8.0;
 
 /// 메뉴의 크기 (폭, 높이).
 pub fn menu_size(show_volume: bool) -> (f32, f32) {
-    if show_volume { (W_VOLUME, 2.0 * PAD + 2.0 * ITEM_H + VOLUME_H) } else { (W_PLAIN, 2.0 * PAD + 2.0 * ITEM_H) }
+    let (w, volume_h) = if show_volume { (W_VOLUME, VOLUME_H) } else { (W_PLAIN, 0.0) };
+    (w, 2.0 * PAD + 2.0 * ITEM_H + volume_h)
 }
 
 /// 누른 자리에서 열되 창 밖으로 나가지 않게 한 왼쪽 위 좌표 (main.js L2199-2200).
@@ -56,16 +57,9 @@ impl EventEmitter<MenuEvent> for MemberMenu {}
 impl MemberMenu {
     pub fn new(theme: Theme, view: room::MemberMenu, at: (f32, f32), cx: &mut Context<Self>) -> Self {
         let slider = view.show_volume.then(|| {
-            let slider = cx.new(|cx| {
-                let mut s = Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme).with_width(W_VOLUME - 2.0 * (PAD + ITEM_PAD_X));
-                s.set_value(view.volume as f32, cx);
-                s
-            });
+            let slider = cx.new(|_| Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme).with_width(W_VOLUME - 2.0 * (PAD + ITEM_PAD_X)).with_value(view.volume as f32));
             cx.subscribe(&slider, |_, _, event: &SliderEvent, cx| {
-                let (value, save) = match *event {
-                    SliderEvent::Changed(v) => (v, false),
-                    SliderEvent::Committed(v) => (v, true),
-                };
+                let (value, save) = event.parts();
                 cx.emit(MenuEvent::Volume { value: f64::from(value), save });
             })
             .detach();
@@ -85,12 +79,7 @@ impl MemberMenu {
     /// 음량과 음소거 단추를 새 값에 맞춘다. 끄는 중인 슬라이더는 자기 값을 이미 알고 있다.
     pub fn set_view(&mut self, theme: Theme, view: room::MemberMenu, cx: &mut Context<Self>) {
         if let Some(slider) = &self.slider {
-            slider.update(cx, |s, cx| {
-                s.set_theme(theme, cx);
-                if s.value() != view.volume as f32 {
-                    s.set_value(view.volume as f32, cx);
-                }
-            });
+            slider.update(cx, |s, cx| s.sync(view.volume as f32, Some(theme), cx));
         }
         (self.theme, self.view) = (theme, view);
         cx.notify();

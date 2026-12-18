@@ -4,7 +4,7 @@ use cloudroom_app::font::AppFont;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::toast::{Toast, ToastSpec};
 use gpui::*;
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 mod common;
 
@@ -20,6 +20,14 @@ fn states() -> [(&'static str, ToastSpec); 3] {
     ]
 }
 
+fn show_all(toast: &mut Toast, cx: &mut Context<Toast>) {
+    for (_, spec) in states() { toast.show(spec, cx); }
+}
+
+fn button(t: &Theme, label: &'static str) -> Stateful<Div> {
+    div().id(label).px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child(label)
+}
+
 /// 갤러리 화면.
 struct Gallery {
     theme: Theme,
@@ -29,88 +37,60 @@ struct Gallery {
 impl Render for Gallery {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let toast = self.toast.clone();
-        let btn = |label: &'static str, i: usize| {
-            let toast = toast.clone();
-            div().id(label).px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child(label)
-                .on_click(move |_, _, cx| {
-                    let spec = states()[i].1.clone();
-                    toast.update(cx, |x, cx| x.show(spec, cx));
-                })
+        let btn = |label: &'static str, act: fn(&mut Toast, &mut Context<Toast>)| {
+            let toast = self.toast.clone();
+            button(&t, label).on_click(move |_, _, cx| toast.update(cx, act))
         };
-        let multi = {
-            let toast = toast.clone();
-            div().id("multi").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("3개 연속")
-                .on_click(move |_, _, cx| {
-                    toast.update(cx, |x, cx| for (_, spec) in states() { x.show(spec, cx); });
-                })
-        };
-        let clear = {
-            let toast = toast.clone();
-            div().id("clear").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("모두 숨김")
-                .on_click(move |_, _, cx| toast.update(cx, |x, cx| x.hide(cx)))
-        };
-        let theme_btn = div().id("theme").px_4().py_2().rounded_lg().bg(t.surface).text_color(t.hl_text).app_font().cursor_pointer().child("테마 바꾸기")
-            .on_click(cx.listener(|this, _, _, cx| {
-                let next = common::next_theme(this.theme.id);
-                this.theme = Theme::get(next);
+        let row = div().absolute().left(px(40.0)).top(px(300.0)).flex().gap_3()
+            .child(btn("글자만", |x, cx| x.show(states()[0].1.clone(), cx)))
+            .child(btn("긴 글", |x, cx| x.show(states()[1].1.clone(), cx)))
+            .child(btn("동작 버튼", |x, cx| x.show(states()[2].1.clone(), cx)))
+            .child(btn("3개 연속", show_all))
+            .child(btn("모두 숨김", |x, cx| x.hide(cx)))
+            .child(button(&t, "테마 바꾸기").on_click(cx.listener(|this, _, _, cx| {
+                this.theme = Theme::get(common::next_theme(this.theme.id));
                 this.toast.update(cx, |x, cx| x.set_theme(this.theme, cx));
                 cx.notify();
-            }));
+            })));
         div().size_full().relative().bg(t.sky)
             // 뒤에 깔린 카드: 토스트가 위에 그려지는지 본다.
             .child(div().absolute().left(px(60.0)).top(px(0.0)).w(px(420.0)).h(px(160.0)).rounded(px(20.0)).bg(t.cloud_top))
-            .child(div().absolute().left(px(40.0)).top(px(300.0)).flex().gap_3().child(btn("글자만", 0)).child(btn("긴 글", 1)).child(btn("동작 버튼", 2)).child(multi).child(clear).child(theme_btn))
+            .child(row)
             .child(self.toast.clone())
     }
 }
 
-/// 기다렸다가 그려서 PNG로 저장한다.
-async fn snap(cx: &mut AsyncApp, handle: AnyWindowHandle, dir: &std::path::Path, name: &str, wait_ms: u64) {
-    common::wait(cx, wait_ms).await;
-    if common::capture(cx, handle, &dir.join(name)) { println!("saved {name}"); }
-}
-
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = common::window_options(Some("gallery_toast"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
+    common::gallery(
+        |cx| common::window_options(Some("gallery_toast"), cx),
+        |_, cx| {
             let theme = Theme::get(ThemeId::Cloudroom);
             let toast = cx.new(|_| Toast::new(theme));
             cx.new(|_| Gallery { theme, toast })
-        }).expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        },
+        async |cx, shots, gallery| {
             for (tname, id) in common::themes() {
                 let theme = Theme::get(id);
                 let toast = cx.update(|cx| gallery.update(cx, |g, cx| { g.theme = theme; cx.notify(); g.toast.clone() }));
-                let _ = cx.update(|cx| toast.update(cx, |t, cx| t.set_theme(theme, cx)));
+                cx.update(|cx| toast.update(cx, |t, cx| t.set_theme(theme, cx)));
+                let hide = |cx: &mut AsyncApp| cx.update(|cx| toast.update(cx, |t, cx| { t.hide(cx); t.settle(cx); }));
                 for (sname, spec) in states() {
-                    let _ = cx.update(|cx| toast.update(cx, |t, cx| { t.show(spec, cx); t.settle(cx); }));
-                    common::wait(cx, 300).await;
-                    let p = dir.join(format!("toast_{sname}_{tname}.png"));
-                    if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
-                    let _ = cx.update(|cx| toast.update(cx, |t, cx| { t.hide(cx); t.settle(cx); }));
+                    cx.update(|cx| toast.update(cx, |t, cx| { t.show(spec, cx); t.settle(cx); }));
+                    shots.take(cx, &format!("toast_{sname}_{tname}"), 300).await;
+                    hide(cx);
                 }
                 // 세 장 쌓기: 글자만 + 긴 글 + 동작 버튼.
-                let _ = cx.update(|cx| toast.update(cx, |t, cx| { for (_, s) in states() { t.show(s, cx); } t.settle(cx); }));
-                snap(cx, handle, &dir, &format!("toast_stack_{tname}.png"), 300).await;
+                cx.update(|cx| toast.update(cx, |t, cx| { show_all(t, cx); t.settle(cx); }));
+                shots.take(cx, &format!("toast_stack_{tname}"), 300).await;
                 if tname == "cloudroom" {
                     // 맨 위 토스트가 지워진 뒤 아래 것들이 올라오는 도중.
-                    let _ = cx.update(|cx| toast.update(cx, |t, cx| t.hide_oldest(cx)));
+                    cx.update(|cx| toast.update(cx, |t, cx| t.hide_oldest(cx)));
                     common::wait(cx, 220).await;
-                    let _ = cx.update(|cx| cx.update_window(handle, |_, window, cx| { window.draw(cx).clear(cx); }));
-                    snap(cx, handle, &dir, "toast_stack_glide.png", 80).await;
+                    shots.window(cx, |window, cx| window.draw(cx).clear(cx));
+                    shots.take(cx, "toast_stack_glide", 80).await;
                 }
-                let _ = cx.update(|cx| toast.update(cx, |t, cx| { t.hide(cx); t.settle(cx); }));
+                hide(cx);
             }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
+        },
+    );
 }

@@ -33,7 +33,7 @@ fn main() {
                     let field = root.read(cx).prompt().read(cx).field().clone();
                     // 앞서 넣은 글자가 남아 있을 수 있으므로 비우고 넣는다.
                     field.update(cx, |f, cx| {
-                        f.clear(window, cx);
+                        f.set_value("", window, cx);
                         f.type_text(&text, window, cx);
                     });
                 }));

@@ -2,7 +2,7 @@
 //! 소유 화면이 자기 위에 그리고, 사건을 받으면 버린다. 설정에서는 무대 배율을, 구름 안 프로필에서는 고정 px을 쓴다.
 use crate::emoji;
 use crate::theme::{self, rgba, Theme};
-use crate::ui::style::Unit;
+use crate::ui::style::{Layout, Unit};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use gpui::*;
 use std::cell::RefCell;
@@ -59,9 +59,7 @@ impl EmojiPicker {
                 let mut cell = div()
                     .id(("emoji", i))
                     .h(px(CELL * k))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .centered()
                     .rounded(px(10.0 * k))
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
@@ -108,13 +106,8 @@ impl Render for EmojiPicker {
             .child(self.scroll.clone());
         div()
             .id("emoji-backdrop")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
+            .cover()
+            .centered()
             .bg(rgba(t.pal.scrim_emoji))
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| {

@@ -7,7 +7,7 @@ use gpui::*;
 use std::sync::{OnceLock, RwLock};
 
 /// 우선순위 순서. 앞의 글꼴에 없는 글자는 뒤의 글꼴에서 찾는다.
-pub const STACK: &[&str] = &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "나눔바른고딕", "Malgun Gothic"];
+const STACK: &[&str] = &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "나눔바른고딕", "Malgun Gothic"];
 
 /// 설정에서 고를 수 있는 글꼴. 순서가 곧 기본 우선순위이다. 맑은 고딕은 대체 글꼴로만 쓰고 고르지는 않는다.
 pub struct Choice {
@@ -49,13 +49,8 @@ pub fn effective_choice(saved: Option<&str>, installed: &[String]) -> Option<&'s
 /// 설치된 글꼴 이름들과 고른 값에서 쓸 글꼴을 정한다. 대소문자는 구분하지 않는다.
 /// 고른 글꼴이 맨 앞이고, 나머지 설치된 글꼴은 기본 순서대로 대체 글꼴이 된다.
 pub fn resolve(installed: &[String], saved: Option<&str>) -> Font {
-    let primary: Vec<&str> = effective_choice(saved, installed)
-        .and_then(|id| CHOICES.iter().find(|c| c.id == id))
-        .map(|c| c.families.to_vec())
-        .unwrap_or_default();
-    let mut order: Vec<&str> = primary;
-    order.extend(STACK.iter().copied().filter(|name| !order_contains(&order, name)).collect::<Vec<_>>());
-    let found: Vec<String> = order.iter().filter_map(|wanted| has(installed, wanted)).collect();
+    let primary = effective_choice(saved, installed).and_then(|id| CHOICES.iter().find(|c| c.id == id)).map_or(&[][..], |c| c.families);
+    let found: Vec<String> = primary.iter().chain(STACK.iter().filter(|name| !primary.contains(name))).filter_map(|wanted| has(installed, wanted)).collect();
     match found.split_first() {
         Some((first, rest)) => Font {
             family: first.clone().into(),
@@ -64,10 +59,6 @@ pub fn resolve(installed: &[String], saved: Option<&str>) -> Font {
         },
         None => Font { family: SANS_SERIF.into(), ..Font::default() },
     }
-}
-
-fn order_contains(order: &[&str], name: &str) -> bool {
-    order.iter().any(|o| o.eq_ignore_ascii_case(name))
 }
 
 /// 설치된 글꼴을 조회해 글꼴 순서를 정한다. 창을 열기 전에 한 번 부른다.
@@ -81,15 +72,13 @@ pub fn installed() -> &'static [String] {
     INSTALLED.get().map_or(&[], Vec::as_slice)
 }
 
-/// 저장된 글꼴 선택을 반영한다. 바뀌었으면 true.
-pub fn apply(saved: Option<&str>) -> bool {
+/// 저장된 글꼴 선택을 반영한다.
+pub fn apply(saved: Option<&str>) {
     let next = resolve(installed(), saved);
     let mut slot = FONT.write().unwrap_or_else(|e| e.into_inner());
-    if slot.as_ref() == Some(&next) {
-        return false;
+    if slot.as_ref() != Some(&next) {
+        *slot = Some(next);
     }
-    *slot = Some(next);
-    true
 }
 
 /// 앱이 쓰는 글꼴. `init` 전에는 시스템 UI 글꼴이다.

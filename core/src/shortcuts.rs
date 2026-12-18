@@ -1,8 +1,7 @@
 //! Windows: 바탕 화면과 시작 메뉴의 바로가기가 설치된 앱(`current\Cloudroom.exe`)을 가리키게 맞춘다.
 //! 실행 파일 이름이 `cloudroom.exe`에서 `Cloudroom.exe`로 바뀐 업데이트(0.2.1)에서 바로가기가 깨진 적이 있어서,
 //! 업데이트가 끝난 직후와 앱을 켤 때 다시 확인한다. 바로가기를 새로 만들지는 않는다(처음 설치 때만 만든다). 바로가기의 다른 속성(AppUserModelID 등)은 그대로 둔다.
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use crate::wide;
 use std::path::{Path, PathBuf};
 use windows::{
     core::{Interface, PCWSTR},
@@ -15,10 +14,6 @@ use windows::{
 
 /// 바로가기 파일 이름 (Velopack이 `--packTitle`로 정한다).
 const LINK_NAME: &str = "Cloudroom.lnk";
-
-fn wide(text: &OsStr) -> Vec<u16> {
-    text.encode_wide().chain(Some(0)).collect()
-}
 
 /// 바로가기가 놓이는 폴더: 바탕 화면과 시작 메뉴.
 fn folders() -> Vec<PathBuf> {
@@ -48,7 +43,7 @@ fn point_at(link: &Path, exe: &Path, create: bool) -> Result<bool, String> {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
         let persist: IPersistFile = shell.cast().map_err(|e| e.to_string())?;
         if exists {
-            persist.Load(PCWSTR(wide(link.as_os_str()).as_ptr()), STGM_READ).map_err(|e| e.to_string())?;
+            persist.Load(PCWSTR(wide(link).as_ptr()), STGM_READ).map_err(|e| e.to_string())?;
             let mut current = [0u16; 1024];
             let _ = shell.GetPath(&mut current, std::ptr::null_mut::<WIN32_FIND_DATAW>(), 0);
             let length = current.iter().position(|&c| c == 0).unwrap_or(current.len());
@@ -56,11 +51,11 @@ fn point_at(link: &Path, exe: &Path, create: bool) -> Result<bool, String> {
                 return Ok(false);
             }
         }
-        shell.SetPath(PCWSTR(wide(exe.as_os_str()).as_ptr())).map_err(|e| e.to_string())?;
+        shell.SetPath(PCWSTR(wide(exe).as_ptr())).map_err(|e| e.to_string())?;
         if let Some(dir) = exe.parent() {
-            shell.SetWorkingDirectory(PCWSTR(wide(dir.as_os_str()).as_ptr())).map_err(|e| e.to_string())?;
+            shell.SetWorkingDirectory(PCWSTR(wide(dir).as_ptr())).map_err(|e| e.to_string())?;
         }
-        persist.Save(PCWSTR(wide(link.as_os_str()).as_ptr()), true).map_err(|e| e.to_string())?;
+        persist.Save(PCWSTR(wide(link).as_ptr()), true).map_err(|e| e.to_string())?;
     }
     Ok(true)
 }
@@ -109,7 +104,7 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
             let persist: IPersistFile = shell.cast().unwrap();
-            persist.Load(PCWSTR(wide(link.as_os_str()).as_ptr()), STGM_READ).unwrap();
+            persist.Load(PCWSTR(wide(link).as_ptr()), STGM_READ).unwrap();
             let mut buffer = [0u16; 1024];
             shell.GetPath(&mut buffer, std::ptr::null_mut::<WIN32_FIND_DATAW>(), 0).unwrap();
             let length = buffer.iter().position(|&c| c == 0).unwrap();

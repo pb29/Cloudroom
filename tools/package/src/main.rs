@@ -166,23 +166,23 @@ fn vpk_pack_args(version: &str, app: &Path, out: &Path, identities: &SigningIden
         "-p".into(), app.to_string_lossy().into_owned(), "-o".into(), out.to_string_lossy().into_owned(),
         "--packTitle".into(), APP_NAME.into(),
     ];
-    if let Some(identity) = identities.app.as_deref().filter(|value| !value.is_empty()) {
-        args.extend(["--signAppIdentity".to_owned(), identity.to_owned()]);
-    }
-    if let Some(identity) = identities.install.as_deref().filter(|value| !value.is_empty()) {
-        args.extend(["--signInstallIdentity".to_owned(), identity.to_owned()]);
-    }
-    if let Some(profile) = identities.notary_profile.as_deref().filter(|value| !value.is_empty()) {
-        args.extend(["--notaryProfile".to_owned(), profile.to_owned()]);
+    for (flag, value) in [("--signAppIdentity", &identities.app), ("--signInstallIdentity", &identities.install), ("--notaryProfile", &identities.notary_profile)] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            args.extend([flag.to_owned(), value.to_owned()]);
+        }
     }
     args
 }
 
-/// vpk가 만든 폴더에서 Portable.zip을 찾는다.
-fn find_portable_zip(dir: &Path) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.filter_map(std::result::Result::ok).map(|entry| entry.path()).find(|path| {
-        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with("Portable.zip"))
+/// 폴더 바로 아래에서 이름이 `suffix`로 끝나는 것을 찾는다.
+fn find_by_suffix(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find(|path| {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(suffix))
     })
+}
+
+fn ad_hoc_sign(app: &Path) -> Result<()> {
+    run(Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(app))
 }
 
 /// macOS: Cloudroom.app을 조립해 ad-hoc 서명하고, Cloudroom.dmg(새로 설치용), Cloudroom.app.tar.gz(자동 업데이트용), client-version-mac.json을 만든다.
@@ -206,7 +206,7 @@ fn mac(options: &Options) -> Result<()> {
     fs::write(app.join("Contents/Info.plist"), info_plist(&version)).map_err(io)?;
     fs::write(app.join("Contents/PkgInfo"), "APPL????").map_err(io)?;
     // 서명 인증서 없이 ad-hoc 서명만 한다. 공증은 하지 않는다. (CLOUDROOM_SIGN_APP_IDENTITY 등을 주면 아래 vpk가 정식으로 서명한다)
-    run(Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app))?;
+    ad_hoc_sign(&app)?;
 
     fs::create_dir_all(&options.out).map_err(io)?;
     // Velopack 패키지를 만들고, 그 안의 .app(업데이트 도구가 들어 있는 번들)을 이후 DMG와 자동 업데이트 묶음에 쓴다.
@@ -228,20 +228,15 @@ fn mac(options: &Options) -> Result<()> {
         notary_profile: std::env::var("CLOUDROOM_NOTARY_PROFILE").ok(),
     };
     run(Command::new("vpk").current_dir(root()).args(vpk_pack_args(&version, &app, &velopack, &identities)))?;
-    let portable = find_portable_zip(&velopack).ok_or("vpk가 만든 Portable.zip을 찾지 못했습니다.")?;
+    let portable = find_by_suffix(&velopack, "Portable.zip").ok_or("vpk가 만든 Portable.zip을 찾지 못했습니다.")?;
     let unpacked = stage.join("velopack-app");
     let _ = fs::remove_dir_all(&unpacked);
     fs::create_dir_all(&unpacked).map_err(io)?;
     run(Command::new("ditto").args(["-x", "-k"]).arg(&portable).arg(&unpacked))?;
-    let app = fs::read_dir(&unpacked)
-        .map_err(io)?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-        .ok_or("Portable.zip 안에서 .app을 찾지 못했습니다.")?;
+    let app = find_by_suffix(&unpacked, ".app").ok_or("Portable.zip 안에서 .app을 찾지 못했습니다.")?;
     if identities.app.is_none() {
         // vpk가 번들에 파일을 더했으므로 ad-hoc 서명을 다시 한다.
-        run(Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app))?;
+        ad_hoc_sign(&app)?;
     }
     // DMG: 앱과 응용 프로그램 폴더 바로가기를 넣는다.
     let dmg_stage = stage.join("dmg");
@@ -414,7 +409,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Cloudroom-osx-Portable.zip"), "z").unwrap();
         fs::write(dir.join("Cloudroom-0.2.0-osx-full.nupkg"), "n").unwrap();
-        assert_eq!(find_portable_zip(&dir).unwrap().file_name().unwrap(), "Cloudroom-osx-Portable.zip");
+        assert_eq!(find_by_suffix(&dir, "Portable.zip").unwrap().file_name().unwrap(), "Cloudroom-osx-Portable.zip");
         let _ = fs::remove_dir_all(&dir);
     }
 

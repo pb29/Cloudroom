@@ -17,20 +17,17 @@ pub fn svg_to_png(svg: &str, size: u32) -> Option<Vec<u8>> {
     pixmap.encode_png().ok()
 }
 
-/// 아직 없는 알림 그림을 모두 만든다. 오래 걸릴 수 있어 화면 스레드 밖에서 부른다. 만든 개수를 돌려준다.
-pub fn ensure() -> usize {
+/// 아직 없는 알림 그림을 모두 만든다. 오래 걸릴 수 있어 화면 스레드 밖에서 부른다.
+pub fn ensure() {
     let mut ids = emoji::picker_ids();
     ids.push(emoji::DEFAULT.to_owned());
     ids.sort();
     ids.dedup();
-    let mut made = 0;
     for id in cloudroom_core::missing_chat_icons(ids) {
         if let Some(png) = emoji::svg_source(&id).and_then(|svg| svg_to_png(svg, SIZE)) {
             cloudroom_core::save_chat_icon(id, png);
-            made += 1;
         }
     }
-    made
 }
 
 #[cfg(test)]

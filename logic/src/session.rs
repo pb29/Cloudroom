@@ -14,10 +14,11 @@ use crate::format::{
     RECONNECT_AUTH_EXPIRED, RECONNECT_ROOM_CLOSED, ROOM_ACK_TIMEOUT, WAITING_FOR_ROOM, connect_error_message,
     session_error_message,
 };
+use crate::account::{SESSION_EXPIRED, has_text, js_number, left_seat_valid, truthy};
+use crate::fields::js_trim;
+use crate::room::{DEFAULT_EMOJI, SLEEP_EMOJI};
+use crate::seat_returns::{find_return_seat, forget_seat, latest_return_seat, remember_seat};
 use crate::settings::{RoomTicket, Settings};
-use crate::seat_returns::{
-    LEFT_GRACE_MS, find_return_seat, forget_seat, latest_return_seat, remember_seat, return_seats,
-};
 
 /// 입장 응답을 기다리는 최대 시간(ms). main.js L2247.
 pub const ROOM_ACK_MS: u64 = 15_000;
@@ -27,12 +28,6 @@ pub const PERSIST_DEBOUNCE_MS: u64 = 1_000;
 const CHAT_LOCK_SLACK_MS: i64 = 50;
 /// 연결 끊김 팝업의 재시도 확인 주기(ms). main.js L3269.
 const OFFLINE_TICK_MS: u64 = 1_000;
-/// API 네트워크 오류 뒤 오프라인 팝업을 띄우기까지의 지연(ms). main.js L637.
-const API_OFFLINE_DELAY_MS: u64 = 60;
-/// 기본 이모지. main.js L21.
-const DEFAULT_EMOJI: &str = "1f4a7";
-/// 자리비움 이모지. main.js L1770 근처의 SLEEP_EMOJI.
-const SLEEP_EMOJI: &str = "1f634";
 
 // ---------------------------------------------------------------------------------------------
 // 설정
@@ -43,34 +38,9 @@ fn nonempty(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|s| !s.is_empty())
 }
 
-/// 0이 아닌 시각만 꺼낸다 (JS에서 0은 falsy).
-fn nonzero(value: Option<i64>) -> Option<i64> {
-    value.filter(|&v| v != 0)
-}
-
-/// JS의 trim과 같은 공백 기준으로 앞뒤를 자른다.
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
-}
-
 /// JS 템플릿 문자열에서 undefined가 찍히는 모양.
 fn js_opt<T: fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "undefined".to_string(), |v| v.to_string())
-}
-
-/// JS의 `Number(value) || 0`에 가까운 변환. NaN은 0으로 본다.
-fn js_number(value: &Value) -> f64 {
-    let n = match value {
-        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
-        Value::String(s) => {
-            let t = js_trim(s);
-            if t.is_empty() { 0.0 } else { t.parse::<f64>().unwrap_or(f64::NAN) }
-        }
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Null => 0.0,
-        _ => f64::NAN,
-    };
-    if n.is_nan() { 0.0 } else { n }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -83,14 +53,7 @@ pub struct Truthy(pub bool);
 
 impl<'de> Deserialize<'de> for Truthy {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Ok(Truthy(match value {
-            Value::Null => false,
-            Value::Bool(b) => b,
-            Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-            Value::String(s) => !s.is_empty(),
-            _ => true,
-        }))
+        Value::deserialize(deserializer).map(|value| Truthy(truthy(&value)))
     }
 }
 
@@ -345,8 +308,6 @@ pub enum TimerId {
     ChatLock,
     /// 연결 끊김 팝업의 1초 주기.
     OfflineTick,
-    /// API 네트워크 오류 뒤 오프라인 확인.
-    ApiOffline,
 }
 
 /// 서버 도달 확인을 요청한 이유.
@@ -362,10 +323,7 @@ enum Purpose {
     /// 연결 끊김 팝업의 재시도 (L3275).
     OfflineTick,
     /// startFlow의 첫 확인 (L3295).
-    StartFlow {
-        /// 끝났을 때 offlineBusy를 풀어야 하는지.
-        release: bool,
-    },
+    StartFlow,
 }
 
 /// 연결 시도가 끝났을 때 이어서 할 일 (JS에서 `await connectSession()` 뒤에 오는 코드).
@@ -375,13 +333,8 @@ enum Cont {
     Nothing,
     /// 연결 끊김 팝업 재시도가 끝났으니 offlineBusy를 푼다 (L3283).
     ReleaseBusy,
-    /// 시작할 때 복귀 시도 (L3235): 실패하면 startFlow.
-    Init,
     /// enterHome의 복귀 시도 (L2370): 실패하면 홈으로.
-    Home {
-        /// 끝났을 때 offlineBusy를 풀어야 하는지.
-        release: bool,
-    },
+    Home,
     /// 호스트가 요청한 복귀가 끝났음을 알린다 (`Effect::ResumeFinished`).
     Report,
 }
@@ -468,8 +421,6 @@ pub enum ReturnChoice {
 /// 리듀서에 들어오는 모든 사건.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
-    /// 앱 시작 때 복귀할지 정한다 (initialize, main.js L3191~L3238).
-    Start,
     /// 호스트가 저장된 구름으로 돌아가 보라고 요청한다 (resumeSession, L2363). 끝나면 `ResumeFinished`.
     Resume,
     /// 서버에 닿지 않는다고 다른 흐름이 판단해 끊김 팝업을 요청한다.
@@ -495,8 +446,6 @@ pub enum Input {
         /// 자리를 남겨 두고 나갈지.
         keep_seat: bool,
     },
-    /// 업데이트를 받기 시작한다 (L2944).
-    UpdateStarting,
     /// `Effect::Connect`의 응답.
     ConnectFinished {
         /// 응답이 속한 시도 번호.
@@ -549,8 +498,6 @@ pub enum Input {
     Timer(TimerId),
     /// 백엔드의 server-unreachable 이벤트 (L2654).
     ServerUnreachable,
-    /// API 호출이 네트워크 오류로 실패했다 (callApi, L637).
-    ApiNetworkError,
     /// 자리비움 상태가 바뀌었다 (L1781).
     SleepingChanged(bool),
     /// 채팅 입력창 초안이 바뀌었다.
@@ -766,8 +713,6 @@ pub enum Effect {
     ClearOffline,
     /// macOS 입력 모니터링 권한을 확인한다 (promptInputAccess).
     PromptInputAccess,
-    /// 오디오 재생 잠금을 푼다 (unlockAudio).
-    UnlockAudio,
     /// 업데이트를 확인한다 (checkForUpdate).
     CheckForUpdate,
     /// 내 정보를 조회한다 (api/me). 응답은 `Input::MeFetched`.
@@ -820,6 +765,21 @@ impl Cx<'_> {
     fn persist(&mut self) {
         self.out.push(Effect::Persist);
     }
+
+    /// 복귀 기록을 모두 지운다 (clearResume, main.js L2328).
+    fn clear_resume(&mut self) {
+        if self.prefs.clear_resume() {
+            self.persist();
+        }
+    }
+
+    /// 서버가 없앤 구름의 자리와 복귀 기록을 지운다.
+    fn forget_resume(&mut self) {
+        if let Some(code) = self.prefs.resume_code.clone() {
+            forget_seat(self.prefs, &code);
+        }
+        self.clear_resume();
+    }
 }
 
 /// 구름 세션의 모든 상태. main.js의 전역 변수들을 한곳에 모았다.
@@ -863,8 +823,6 @@ pub struct Session {
     chat_draft: String,
     /// 떠나기 확인 팝업이 열려 있는지 (leaveDialogOpen).
     leave_dialog_open: bool,
-    /// 돌아가기 팝업이 열려 있는지 (returnDialogOpen).
-    return_dialog_open: bool,
     /// 이번 구름에서만 쓰는 사용자 음량 (sessionVolumes).
     session_volumes: BTreeMap<String, f64>,
     /// 알림이 붙을 버튼 (noticeAnchor).
@@ -875,8 +833,6 @@ pub struct Session {
     chat_lock_timer: bool,
     /// 저장 모으기 타이머가 걸려 있는지 (persistTimer).
     persist_timer: bool,
-    /// API 오류 뒤 확인 타이머가 걸려 있는지.
-    api_offline_timer: bool,
     /// 아직 보내지 않은 disconnect들 (sessionDisconnect 체인).
     disconnect_queue: VecDeque<bool>,
     /// disconnect가 진행 중인지.
@@ -903,8 +859,8 @@ pub struct Session {
     next_check: u64,
     /// 응답을 기다리는 도달 확인.
     checks: BTreeMap<u64, Purpose>,
-    /// 내 정보 조회 응답을 기다리는지, 그리고 끝났을 때 busy를 풀지.
-    awaiting_me: Option<bool>,
+    /// 내 정보 조회 응답을 기다리는지.
+    awaiting_me: bool,
 }
 
 impl Session {
@@ -930,13 +886,11 @@ impl Session {
             sleeping: false,
             chat_draft: String::new(),
             leave_dialog_open: false,
-            return_dialog_open: false,
             session_volumes: BTreeMap::new(),
             notice_anchor: None,
             ack_timer: None,
             chat_lock_timer: false,
             persist_timer: false,
-            api_offline_timer: false,
             disconnect_queue: VecDeque::new(),
             disconnect_in_flight: false,
             disconnect_enqueued: 0,
@@ -950,7 +904,7 @@ impl Session {
             offline_timer: false,
             next_check: 0,
             checks: BTreeMap::new(),
-            awaiting_me: None,
+            awaiting_me: false,
         }
     }
 
@@ -969,10 +923,6 @@ impl Session {
     /// 현재 연결 시도 번호.
     pub fn attempt_id(&self) -> u64 {
         self.attempt_id
-    }
-    /// 현재 입장 의도.
-    pub fn intent(&self) -> Intent {
-        self.intent
     }
     /// 현재 구름 코드.
     pub fn room_code(&self) -> &str {
@@ -1025,7 +975,6 @@ impl Session {
     /// 입력을 갈래별로 나눈다.
     fn step(&mut self, cx: &mut Cx<'_>, input: Input) {
         match input {
-            Input::Start => self.start(cx),
             Input::Resume => self.resume_session(cx, Cont::Report),
             Input::ShowOffline => self.show_offline(cx),
             Input::Enter { intent, code } => self.enter_room(cx, intent, code),
@@ -1033,14 +982,6 @@ impl Session {
             Input::FindClicked => self.find_clicked(cx),
             Input::ReturnDialog(choice) => self.return_dialog(cx, choice),
             Input::Leave { keep_seat } => self.leave_session(cx, keep_seat),
-            Input::UpdateStarting => {
-                // main.js L2944: 업데이트 전에 지금 구름의 자리를 남겨 둔다.
-                if self.joined && !self.room_code.is_empty() {
-                    cx.prefs.resume_code = Some(self.room_code.clone());
-                    cx.prefs.left_at = Some(cx.now);
-                    cx.persist();
-                }
-            }
             Input::ConnectFinished { attempt, result } => self.connect_finished(cx, attempt, result),
             Input::DisconnectFinished { result } => self.disconnect_finished(cx, result),
             Input::ServerMessage { connection_id, raw, notified, toasted } => {
@@ -1063,13 +1004,6 @@ impl Session {
                 cx.log("offline: server health check failed (reported by backend)");
                 self.show_offline(cx);
             }
-            Input::ApiNetworkError => {
-                // main.js L637: 60ms 뒤에 아직 오프라인이 아니고 구름 밖이면 팝업.
-                if !self.offline {
-                    self.api_offline_timer = true;
-                    cx.push(Effect::StartTimer { id: TimerId::ApiOffline, after_ms: API_OFFLINE_DELAY_MS });
-                }
-            }
             Input::SleepingChanged(next) => self.sleeping = next,
             Input::ChatDraftChanged(text) => self.chat_draft = text,
             Input::LeaveDialogChanged(open) => self.leave_dialog_open = open,
@@ -1089,12 +1023,9 @@ impl Session {
     /// `view`를 바꾸고 다시 그린다 (`view = X; render()`).
     fn set_view(&mut self, cx: &mut Cx<'_>, view: View) {
         self.view = view;
-        // main.js L443~L444: render()는 구름 밖이면 팝업 상태를 닫고, 홈이 아니면 돌아가기 팝업도 닫는다.
+        // main.js L443: render()는 구름 밖이면 팝업 상태를 닫는다.
         if view != View::Session {
             self.leave_dialog_open = false;
-        }
-        if view != View::Home {
-            self.return_dialog_open = false;
         }
         cx.push(Effect::View(ViewEffect::Changed(view)));
     }
@@ -1106,48 +1037,6 @@ impl Session {
     }
 
     // ----- 시작과 입장 -----
-
-    /// 앱 시작 때 복귀할지 정한다 (initialize, main.js L3191~L3238).
-    fn start(&mut self, cx: &mut Cx<'_>) {
-        return_seats(cx.prefs, cx.now); // L3191
-        // L3192: 옛 버전이 남긴 자리 키를 유예 시간을 늘리지 않고 옮긴다.
-        if let (Some(left), Some(code), Some(key)) =
-            (nonzero(cx.prefs.left_at), nonempty(&cx.prefs.resume_code).map(str::to_string), nonempty(&cx.prefs.resume_key).map(str::to_string))
-            && find_return_seat(cx.prefs, Some(&code), cx.now).is_none()
-            && cx.now - left < LEFT_GRACE_MS
-        {
-            remember_seat(cx.prefs, &code, &key, false, true, left);
-        }
-        // L3234: 나간 지 얼마 안 된 자리가 있으면 먼저 복귀를 시도한다.
-        if nonempty(&cx.prefs.resume_code).is_some() && nonempty(&cx.prefs.resume_key).is_some() && self.left_seat_valid(cx) {
-            self.resume_session(cx, Cont::Init);
-        } else {
-            self.start_flow(cx, false);
-        }
-    }
-
-    /// 방금 나간 구름의 자리가 아직 남아 있는지 (leftSeatValid, main.js L2357).
-    fn left_seat_valid(&mut self, cx: &mut Cx<'_>) -> bool {
-        let Some(left) = nonzero(cx.prefs.left_at) else { return false };
-        if nonempty(&cx.prefs.resume_code).is_none() || nonempty(&cx.prefs.resume_key).is_none() || cx.now - left >= LEFT_GRACE_MS {
-            self.clear_resume(cx);
-            return false;
-        }
-        true
-    }
-
-    /// 복귀 기록을 모두 지운다 (clearResume, main.js L2328).
-    fn clear_resume(&mut self, cx: &mut Cx<'_>) {
-        let p = &mut *cx.prefs;
-        if nonempty(&p.resume_code).is_none() && nonempty(&p.resume_key).is_none() && nonzero(p.left_at).is_none() && p.room_ticket.is_none() {
-            return;
-        }
-        p.resume_code = None;
-        p.resume_key = None;
-        p.left_at = None;
-        p.room_ticket = None;
-        cx.persist();
-    }
 
     /// 끊긴 구름으로 복귀를 시도한다 (resumeSession, main.js L2363).
     fn resume_session(&mut self, cx: &mut Cx<'_>, cont: Cont) {
@@ -1168,7 +1057,6 @@ impl Session {
             self.room_code = code.unwrap_or_default();
         }
         self.intent = intent;
-        cx.push(Effect::UnlockAudio);
         self.connect_session(cx, Cont::Nothing);
     }
 
@@ -1185,7 +1073,6 @@ impl Session {
         }
         self.intent = Intent::Join;
         self.room_code = code;
-        cx.push(Effect::UnlockAudio);
         self.connect_session(cx, Cont::Nothing);
     }
 
@@ -1195,7 +1082,6 @@ impl Session {
             return;
         }
         if latest_return_seat(cx.prefs, cx.now).is_some() {
-            self.return_dialog_open = true;
             cx.push(Effect::View(ViewEffect::ReturnDialog(true)));
             return;
         }
@@ -1204,22 +1090,14 @@ impl Session {
 
     /// 돌아가기 팝업의 선택 (main.js L496~L507).
     fn return_dialog(&mut self, cx: &mut Cx<'_>, choice: ReturnChoice) {
-        self.return_dialog_open = false;
-        match choice {
-            ReturnChoice::Dismiss => cx.push(Effect::View(ViewEffect::Render)),
-            ReturnChoice::Confirm => {
-                let seat = latest_return_seat(cx.prefs, cx.now).map(|s| s.code.clone());
-                cx.push(Effect::View(ViewEffect::Render));
-                match seat {
-                    Some(code) => self.enter_room(cx, Intent::Join, Some(code)),
-                    None => self.enter_room(cx, Intent::Random, None),
-                }
-            }
-            ReturnChoice::Random => {
-                cx.push(Effect::View(ViewEffect::Render));
-                self.enter_room(cx, Intent::Random, None);
-            }
-        }
+        cx.push(Effect::View(ViewEffect::Render));
+        let seat = match choice {
+            ReturnChoice::Dismiss => return,
+            ReturnChoice::Confirm => latest_return_seat(cx.prefs, cx.now).map(|s| s.code.clone()),
+            ReturnChoice::Random => None,
+        };
+        let intent = if seat.is_some() { Intent::Join } else { Intent::Random };
+        self.enter_room(cx, intent, seat);
     }
 
     // ----- 연결 -----
@@ -1322,20 +1200,9 @@ impl Session {
             Cont::Nothing => {}
             Cont::ReleaseBusy => self.offline_busy = false, // L3290
             Cont::Report => cx.push(Effect::ResumeFinished { joined: self.joined }),
-            Cont::Init => {
-                // L3235: 복귀에 성공하면 끝, 아니면 startFlow.
-                if !self.joined {
-                    self.start_flow(cx, false);
-                }
-            }
-            Cont::Home { release } => {
-                // L2370: 복귀에 성공하면 끝, 아니면 홈 화면으로.
-                if self.joined {
-                    self.finish_flow(release);
-                } else {
-                    self.home_tail(cx, release);
-                }
-            }
+            // L2370: 복귀에 성공하면 끝, 아니면 홈 화면으로.
+            Cont::Home if self.joined => self.offline_busy = false,
+            Cont::Home => self.home_tail(cx),
         }
     }
 
@@ -1390,24 +1257,19 @@ impl Session {
         self.attempting = false;
         cx.push(Effect::ConsoleError(format!("Cloudroom WebSocket 연결 오류 {reason}")));
         cx.log(format!("session: connect failed (intent={}): {reason}", self.intent.as_str()));
-        let unauthorized = reason.contains("websocket_http_401");
-        if self.reconnecting && !unauthorized {
-            self.show_offline(cx);
-            self.complete(cx, attempt);
-            return;
-        }
         if self.reconnecting {
-            self.reconnect_failed(cx, RECONNECT_AUTH_EXPIRED);
-            self.complete(cx, attempt);
-            return;
-        }
-        if !reason.contains("websocket_http_") {
+            if reason.contains("websocket_http_401") {
+                self.reconnect_failed(cx, RECONNECT_AUTH_EXPIRED);
+            } else {
+                self.show_offline(cx);
+            }
+        } else if reason.contains("websocket_http_") {
+            self.notify(cx, connect_error_message(reason), 5000);
+        } else {
             // L2261: 서버에 닿는지 확인한 뒤 이어간다.
-            let purpose = Purpose::ConnectFailed { attempt, reason: reason.to_string() };
-            self.request_check(cx, purpose);
+            self.request_check(cx, Purpose::ConnectFailed { attempt, reason: reason.to_string() });
             return;
         }
-        self.notify(cx, connect_error_message(reason), 5000);
         self.complete(cx, attempt);
     }
 
@@ -1599,16 +1461,17 @@ impl Session {
         if !cx.prefs.log_enabled {
             return;
         }
-        let keyed = |list: &[Member]| -> Vec<(String, Member)> {
-            let mut out: Vec<(String, Member)> = Vec::new();
+        fn keyed(list: &[Member]) -> Vec<(String, &Member)> {
+            let mut out: Vec<(String, &Member)> = Vec::new();
             for m in list {
-                match out.iter_mut().find(|(k, _)| *k == m.key()) {
-                    Some(slot) => slot.1 = m.clone(), // Map.set은 첫 위치를 지키고 값만 바꾼다.
-                    None => out.push((m.key(), m.clone())),
+                let key = m.key();
+                match out.iter_mut().find(|(k, _)| *k == key) {
+                    Some(slot) => slot.1 = m, // Map.set은 첫 위치를 지키고 값만 바꾼다.
+                    None => out.push((key, m)),
                 }
             }
             out
-        };
+        }
         let (before, after) = (keyed(&self.members), keyed(next));
         let who = |m: &Member| format!("{} (slot {})", js_opt(m.nick.as_deref()), js_opt(m.slot));
         for (key, member) in &after {
@@ -1644,11 +1507,8 @@ impl Session {
         let code = m.error.as_deref().unwrap_or("");
         if self.intent == Intent::Rejoin && code == "not_found" {
             // L2314: 대기 시간이 지나 자리가 정리되었다. 자리를 잊고 원래 의도로 한 번만 다시 시도한다.
-            if let Some(resume_code) = cx.prefs.resume_code.clone() {
-                forget_seat(cx.prefs, &resume_code);
-            }
             let fallback = self.fallback.unwrap_or(Intent::Join);
-            self.clear_resume(cx);
+            cx.forget_resume();
             self.leave_session(cx, false);
             self.intent = fallback;
             self.connect_session(cx, Cont::Nothing);
@@ -1656,11 +1516,7 @@ impl Session {
         }
         let resuming = self.intent == Intent::Resume;
         if resuming && code == "not_found" {
-            // L2320
-            if let Some(resume_code) = cx.prefs.resume_code.clone() {
-                forget_seat(cx.prefs, &resume_code);
-            }
-            self.clear_resume(cx);
+            cx.forget_resume(); // L2320
         }
         if self.reconnecting {
             self.reconnect_failed(cx, RECONNECT_ROOM_CLOSED); // L2321
@@ -1691,22 +1547,15 @@ impl Session {
             remember_seat(cx.prefs, &self.room_code, key, self.room_public, false, cx.now);
             cx.persist();
         }
+        self.drop_connection();
         if self.reconnecting && !was_joined {
-            // L2471
-            self.attempting = false;
-            self.attempt_id += 1;
-            self.connected = false;
-            self.show_offline(cx);
+            self.show_offline(cx); // L2471
             return;
         }
         if was_joined && resume_key.is_some() {
             // L2472: 화면은 그대로 두고 팝업을 띄운 채 같은 자리로 다시 연결한다.
             cx.push(Effect::View(ViewEffect::ClearSpeaking));
             cx.push(Effect::View(ViewEffect::CloseMemberMenu));
-            self.attempting = false;
-            self.attempt_id += 1;
-            self.connected = false;
-            self.joined = false;
             cx.push(Effect::Profile(ProfileEffect::Clear));
             self.leave_dialog_open = false;
             cx.push(Effect::View(ViewEffect::ClosePanels(Panels {
@@ -1721,19 +1570,9 @@ impl Session {
             return;
         }
         // L2479: 자리를 되찾을 수 없으면 홈으로 돌아간다.
-        self.session_volumes.clear();
-        self.attempting = false;
-        self.attempt_id += 1;
-        self.connected = false;
-        self.joined = false;
-        self.members.clear();
+        self.clear_room();
         cx.push(Effect::View(ViewEffect::ClearShownMembers));
-        self.my_slot = -1;
-        self.room_public = false;
-        self.room_chat = false;
         cx.push(Effect::Chat(ChatEffect::ClearLog));
-        self.chat_draft.clear();
-        self.room_host = -1;
         cx.push(Effect::View(ViewEffect::ClosePanels(Panels { chat_dialog: true, options: true, mute_popup: true, ..Panels::default() })));
         cx.push(Effect::Audio(AudioEffect::SyncSoundState));
         if self.view == View::Session {
@@ -1748,6 +1587,25 @@ impl Session {
     }
 
     // ----- 퇴장 -----
+
+    /// 지금 연결을 버린다. 번호가 올라 옛 연결의 이벤트는 무시된다.
+    fn drop_connection(&mut self) {
+        self.attempting = false;
+        self.attempt_id += 1;
+        self.connected = false;
+        self.joined = false;
+    }
+
+    /// 구름 안에서만 쓰는 상태를 비운다.
+    fn clear_room(&mut self) {
+        self.session_volumes.clear();
+        self.members.clear();
+        self.my_slot = -1;
+        self.room_public = false;
+        self.room_chat = false;
+        self.chat_draft.clear();
+        self.room_host = -1;
+    }
 
     /// 구름을 떠난다 (leaveSession, main.js L2487).
     fn leave_session(&mut self, cx: &mut Cx<'_>, keep_seat: bool) {
@@ -1766,40 +1624,26 @@ impl Session {
             cx.prefs.room_ticket = None;
             cx.persist();
         } else {
-            self.clear_resume(cx);
+            cx.clear_resume();
         }
         if self.reconnecting {
             self.clear_offline(cx);
         }
         cx.push(Effect::Profile(ProfileEffect::Clear));
         self.sleeping = false;
-        self.session_volumes.clear();
         cx.push(Effect::View(ViewEffect::CloseMemberMenu));
         self.cancel_ack(cx);
         cx.push(Effect::View(ViewEffect::ClearSpeaking));
-        self.attempting = false;
-        self.attempt_id += 1;
         cx.push(Effect::Audio(AudioEffect::SyncSoundState));
-        let leave = self.joined;
         self.disconnect_enqueued += 1; // L2503
-        self.disconnect_queue.push_back(leave);
+        self.disconnect_queue.push_back(self.joined);
         self.pump_disconnect(cx);
-        self.connected = false;
-        self.joined = false;
-        self.members.clear();
+        self.drop_connection();
+        self.clear_room();
         cx.push(Effect::View(ViewEffect::ClearShownMembers));
-        self.my_slot = -1;
-        self.room_public = false;
-        self.room_chat = false;
         self.chat_lock_at = 0;
-        if self.chat_lock_timer {
-            self.chat_lock_timer = false;
-            cx.push(Effect::CancelTimer(TimerId::ChatLock));
-        }
+        self.cancel_chat_lock(cx);
         cx.push(Effect::Chat(ChatEffect::ClearLog));
-        self.chat_draft.clear();
-        self.room_host = -1;
-        self.leave_dialog_open = false;
         cx.push(Effect::View(ViewEffect::ClosePanels(Panels { chat_dialog: true, public_dialog: true, options: true, mute_popup: true, ..Panels::default() })));
         self.set_view(cx, View::Home);
         cx.push(Effect::Audio(AudioEffect::SyncSoundState));
@@ -1822,6 +1666,13 @@ impl Session {
         }
     }
 
+    /// 채팅 잠금 타이머를 끈다.
+    fn cancel_chat_lock(&mut self, cx: &mut Cx<'_>) {
+        if std::mem::take(&mut self.chat_lock_timer) {
+            cx.push(Effect::CancelTimer(TimerId::ChatLock));
+        }
+    }
+
     /// 설정 저장을 1초 모아서 한다 (schedulePersist, main.js L2336).
     fn schedule_persist(&mut self, cx: &mut Cx<'_>) {
         self.persist_timer = true;
@@ -1830,18 +1681,15 @@ impl Session {
 
     /// 채팅 잠금 시각을 정한다 (setChatLock, main.js L2341).
     fn set_chat_lock(&mut self, cx: &mut Cx<'_>, chat_lock: Option<&Value>) {
-        let ms = chat_lock.map_or(0.0, js_number).max(0.0);
+        let ms = chat_lock.map_or(0.0, js_number).max(0.0); // NaN도 0이 된다.
         // 소수 ms는 버린다. 나머지는 JS와 같다.
         self.chat_lock_at = if self.room_chat { cx.now.saturating_add(ms as i64) } else { 0 };
         // scheduleChatLock (L1393)
-        if self.chat_lock_timer {
-            self.chat_lock_timer = false;
-            cx.push(Effect::CancelTimer(TimerId::ChatLock));
-        }
+        self.cancel_chat_lock(cx);
         if self.room_chat && self.chat_lock_at > cx.now {
             self.chat_lock_timer = true;
-            let after = (self.chat_lock_at - cx.now + CHAT_LOCK_SLACK_MS).max(0) as u64;
-            cx.push(Effect::StartTimer { id: TimerId::ChatLock, after_ms: after });
+            let after_ms = (self.chat_lock_at - cx.now + CHAT_LOCK_SLACK_MS) as u64;
+            cx.push(Effect::StartTimer { id: TimerId::ChatLock, after_ms });
         }
     }
 
@@ -1861,29 +1709,17 @@ impl Session {
                 self.notify(cx, ROOM_ACK_TIMEOUT, 5000);
             }
             TimerId::Persist => {
-                if self.persist_timer {
-                    self.persist_timer = false;
+                if std::mem::take(&mut self.persist_timer) {
                     cx.persist();
                 }
             }
             TimerId::ChatLock => {
                 // L1395
-                if self.chat_lock_timer {
-                    self.chat_lock_timer = false;
-                    if self.view == View::Session {
-                        cx.push(Effect::View(ViewEffect::UpdateSessionView { force_render: false }));
-                    }
+                if std::mem::take(&mut self.chat_lock_timer) && self.view == View::Session {
+                    cx.push(Effect::View(ViewEffect::UpdateSessionView { force_render: false }));
                 }
             }
             TimerId::OfflineTick => self.offline_tick(cx),
-            TimerId::ApiOffline => {
-                if self.api_offline_timer {
-                    self.api_offline_timer = false;
-                    if !self.offline && self.view != View::Session {
-                        self.show_offline(cx);
-                    }
-                }
-            }
         }
     }
 
@@ -1896,11 +1732,9 @@ impl Session {
 
     /// 연결 끊김 팝업을 지운다 (clearOffline, main.js L3250).
     fn clear_offline(&mut self, cx: &mut Cx<'_>) {
-        let was_shown = self.offline;
-        self.offline = false;
+        let was_shown = std::mem::take(&mut self.offline);
         self.reconnecting = false;
-        if self.offline_timer {
-            self.offline_timer = false;
+        if std::mem::take(&mut self.offline_timer) {
             cx.push(Effect::CancelTimer(TimerId::OfflineTick));
         }
         if was_shown {
@@ -1910,8 +1744,7 @@ impl Session {
 
     /// 연결 끊김 팝업을 띄우고 재시도 주기를 건다 (showOffline, main.js L3259).
     fn show_offline(&mut self, cx: &mut Cx<'_>) {
-        let was_shown = self.offline;
-        self.offline = true;
+        let was_shown = std::mem::replace(&mut self.offline, true);
         self.offline_remaining = self.offline_retry_seconds();
         if !was_shown {
             cx.log(format!("offline: showing connection lost popup (view={}, reconnecting={})", self.view.as_str(), self.reconnecting));
@@ -1988,54 +1821,38 @@ impl Session {
                     cx.log("offline: server reachable again; restarting flow");
                     self.clear_offline(cx);
                     cx.push(Effect::View(ViewEffect::Render));
-                    self.start_flow(cx, true);
+                    self.request_check(cx, Purpose::StartFlow);
                 }
             }
-            Purpose::StartFlow { release } => self.start_flow_reachable(cx, ok, release),
+            Purpose::StartFlow => self.start_flow_reachable(cx, ok),
         }
     }
 
     // ----- 시작 흐름 -----
 
-    /// busy를 쥔 흐름이 끝났다.
-    fn finish_flow(&mut self, release: bool) {
-        if release {
-            self.offline_busy = false;
-        }
-    }
-
-    /// 서버에 닿는지 보고 홈이나 로그인으로 보낸다 (startFlow, main.js L3294).
-    fn start_flow(&mut self, cx: &mut Cx<'_>, release: bool) {
-        self.request_check(cx, Purpose::StartFlow { release });
-    }
-
-    /// startFlow의 도달 확인 이후 (main.js L3295~L3318).
-    fn start_flow_reachable(&mut self, cx: &mut Cx<'_>, ok: bool, release: bool) {
+    /// 온라인으로 돌아온 뒤 다시 하는 startFlow의 도달 확인 이후 (main.js L3295~L3318). 흐름이 끝나면 offlineBusy를 푼다.
+    fn start_flow_reachable(&mut self, cx: &mut Cx<'_>, ok: bool) {
         if !ok {
             self.show_offline(cx);
-            self.finish_flow(release);
+            self.offline_busy = false;
             return;
         }
         cx.push(Effect::CheckForUpdate);
         if cx.prefs.is_guest && !js_trim(&cx.prefs.nickname).is_empty() {
-            self.enter_home(cx, release); // L3298
-            return;
-        }
-        if nonempty(&cx.prefs.token).is_some() {
-            self.awaiting_me = Some(release);
+            self.enter_home(cx); // L3298
+        } else if has_text(&cx.prefs.token) {
+            self.awaiting_me = true;
             cx.push(Effect::FetchMe);
-            return;
+        } else {
+            self.show_prompt(cx, PromptStep::Username, None);
         }
-        cx.push(Effect::ShowPrompt { step: PromptStep::Username, error: None });
-        self.view = View::Prompt;
-        self.return_dialog_open = false;
-        self.leave_dialog_open = false;
-        self.finish_flow(release);
     }
 
     /// 내 정보 조회의 응답 (main.js L3302~L3316).
     fn me_fetched(&mut self, cx: &mut Cx<'_>, result: Result<Me, String>) {
-        let Some(release) = self.awaiting_me.take() else { return };
+        if !std::mem::take(&mut self.awaiting_me) {
+            return;
+        }
         match result {
             Ok(me) => {
                 let p = &mut *cx.prefs;
@@ -2047,61 +1864,59 @@ impl Session {
                 let named = !p.nickname.is_empty() || p.handle.is_some();
                 cx.persist();
                 if named {
-                    self.enter_home(cx, release);
+                    self.enter_home(cx);
                 } else {
                     self.show_prompt(cx, PromptStep::Nickname, None);
-                    self.finish_flow(release);
                 }
             }
-            Err(error) => {
-                if error.contains("unauthorized") || error.contains("http_401") {
-                    // L3310: 로그인이 만료되었다.
-                    let p = &mut *cx.prefs;
-                    p.username = None;
-                    p.token = None;
-                    p.nickname = String::new();
-                    p.handle = None;
-                    p.is_guest = false;
-                    p.seat_returns.clear();
-                    self.clear_resume(cx);
+            Err(error) if error.contains("unauthorized") || error.contains("http_401") => {
+                // L3310: 로그인이 만료되었다.
+                if cx.prefs.clear_credentials() {
                     cx.persist();
-                    self.show_prompt(cx, PromptStep::Username, Some("로그인이 만료되었어요. 다시 로그인해주세요.".into()));
-                } else {
-                    self.show_offline(cx);
                 }
-                self.finish_flow(release);
+                cx.persist();
+                self.show_prompt(cx, PromptStep::Username, Some(SESSION_EXPIRED.into()));
+            }
+            Err(_) => {
+                self.show_offline(cx);
+                self.offline_busy = false;
             }
         }
     }
 
-    /// 프롬프트 화면으로 바꾼다 (showPrompt, main.js L606).
+    /// 프롬프트 화면으로 바꾸고 startFlow를 끝낸다 (showPrompt, main.js L606).
     fn show_prompt(&mut self, cx: &mut Cx<'_>, step: PromptStep, error: Option<String>) {
         self.view = View::Prompt;
-        self.return_dialog_open = false;
         self.leave_dialog_open = false;
+        self.offline_busy = false;
         cx.push(Effect::ShowPrompt { step, error });
     }
 
     /// 로그인된 상태로 홈에 들어간다. 남은 자리가 있으면 먼저 복귀를 시도한다 (enterHome, main.js L2369).
-    fn enter_home(&mut self, cx: &mut Cx<'_>, release: bool) {
+    fn enter_home(&mut self, cx: &mut Cx<'_>) {
         // FLAG: leftSeatValid()가 기록을 지우고 false를 돌려줘도 `!false`라서 그대로 복귀를 시도한다.
         // 그러면 resumeCode/resumeKey가 null인 채로 연결해 서버에는 코드 없는 `join`이 간다.
-        if nonempty(&cx.prefs.resume_code).is_some() && nonempty(&cx.prefs.resume_key).is_some() && !self.left_seat_valid(cx) {
-            self.resume_session(cx, Cont::Home { release });
-            return;
+        if has_text(&cx.prefs.resume_code) && has_text(&cx.prefs.resume_key) {
+            let (valid, cleared) = left_seat_valid(cx.now, cx.prefs);
+            if cleared {
+                cx.persist();
+            }
+            if !valid {
+                self.resume_session(cx, Cont::Home);
+                return;
+            }
         }
-        self.home_tail(cx, release);
+        self.home_tail(cx);
     }
 
     /// 복귀하지 않을 때 홈이나 게스트 프롬프트로 간다 (main.js L2371~L2372, openHome L758).
-    fn home_tail(&mut self, cx: &mut Cx<'_>, release: bool) {
-        if cx.prefs.is_guest && nonempty(&cx.prefs.token).is_none() {
-            self.set_view(cx, View::Home); // L2371: 게스트는 저장하지 않고 바로 홈.
-        } else {
-            cx.persist(); // openHome: `await persist()` 뒤에 홈.
-            self.set_view(cx, View::Home);
+    fn home_tail(&mut self, cx: &mut Cx<'_>) {
+        // L2371: 게스트는 저장하지 않고 바로 홈. 그 밖에는 openHome이 저장한 뒤 홈.
+        if !cx.prefs.is_guest || has_text(&cx.prefs.token) {
+            cx.persist();
         }
-        self.finish_flow(release);
+        self.set_view(cx, View::Home);
+        self.offline_busy = false;
     }
 }
 
@@ -2112,7 +1927,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seat_returns::{OFFLINE_GRACE_MS, find_return_seat as find_seat};
+    use crate::seat_returns::{LEFT_GRACE_MS, OFFLINE_GRACE_MS, find_return_seat as find_seat};
     use serde_json::json;
 
     const URL: &str = "http://127.0.0.1:8080/";
@@ -2265,7 +2080,7 @@ mod tests {
         let params = Driver::connect_of(&fx).expect("connect");
         assert_eq!(params.code.as_deref(), Some("ABCDEF"));
         assert!(params.resume_key.is_none() && !params.create && !params.random);
-        assert_eq!(d.s.intent(), Intent::Join);
+        assert_eq!(d.s.intent, Intent::Join);
         d.reply(1, &[joined("ABCDEF", 1, 0, 2), resume("ABCDEF", "k2")]);
         assert!(d.s.is_joined());
         assert_eq!(d.s.members().len(), 2);
@@ -2280,7 +2095,6 @@ mod tests {
         assert!(matches!(&fx[0], Effect::Notify { anchor: Some(NoticeAnchor::Join), duration_ms: 5000, .. }));
         let fx = d.feed(Input::JoinClicked { text: "  abcdef ".into() });
         assert_eq!(Driver::connect_of(&fx).and_then(|p| p.code).as_deref(), Some("ABCDEF"));
-        assert!(fx.contains(&Effect::UnlockAudio));
     }
 
     #[test]
@@ -2329,7 +2143,7 @@ mod tests {
         remember_seat(&mut d.p, "ABCDEF", "old-key", true, true, d.now - 1000);
         let fx = d.enter(Intent::Join, Some("ABCDEF"));
         let params = Driver::connect_of(&fx).expect("connect");
-        assert_eq!(d.s.intent(), Intent::Rejoin);
+        assert_eq!(d.s.intent, Intent::Rejoin);
         assert_eq!((params.code.as_deref(), params.resume_key.as_deref()), (Some("ABCDEF"), Some("old-key")));
         assert!(params.ticket.is_none(), "rejoin에는 입장권을 쓰지 않는다");
         assert_eq!(d.p.left_at, Some(d.now - 1000));
@@ -2350,7 +2164,7 @@ mod tests {
         assert!(fx.contains(&Effect::Disconnect { leave: false }));
         assert!(Driver::connect_of(&fx).is_none(), "disconnect가 끝나기 전에는 연결하지 않는다");
         assert!(notifies(&fx).is_empty(), "재시도 중에는 알리지 않는다");
-        assert_eq!(d.s.intent(), Intent::Join);
+        assert_eq!(d.s.intent, Intent::Join);
         assert_eq!(d.p.resume_key, None);
         let second = d.finish_disconnects().expect("retry connect");
         // leaveSession이 번호를 한 번, connectSession이 또 한 번 올린다.
@@ -2375,7 +2189,7 @@ mod tests {
         d.s.fallback = None;
         d.s.conts.insert(4, Cont::Nothing);
         d.reply(4, &[error("not_found")]);
-        assert_eq!(d.s.intent(), Intent::Join);
+        assert_eq!(d.s.intent, Intent::Join);
     }
 
     // ----- 오류 코드 -----
@@ -2441,6 +2255,15 @@ mod tests {
             self.all.extend(out.clone());
             out
         }
+        /// 온라인 복귀 뒤의 startFlow를 바로 시작하고 도달 확인에 답한다 (테스트용 지름길).
+        fn start_flow(&mut self, ok: bool) -> Vec<Effect> {
+            let mut cx = Cx { now: self.now, prefs: &mut self.p, out: Vec::new() };
+            self.s.offline_busy = true;
+            self.s.request_check(&mut cx, Purpose::StartFlow);
+            let [Effect::CheckReachable { check, server_url }] = &cx.out[..] else { panic!("unexpected {:?}", cx.out) };
+            assert_eq!(server_url, URL);
+            self.feed(Input::Reachable { check: *check, ok })
+        }
     }
 
     // ----- 호스트 요청 -----
@@ -2451,7 +2274,7 @@ mod tests {
         d.p.resume_code = Some("ABCDEF".into());
         d.p.resume_key = Some("k".into());
         let fx = d.feed(Input::Resume);
-        assert_eq!(d.s.intent(), Intent::Resume);
+        assert_eq!(d.s.intent, Intent::Resume);
         assert!(Driver::connect_of(&fx).is_some());
         assert!(!fx.iter().any(|e| matches!(e, Effect::ResumeFinished { .. })));
         d.reply(1, &[joined("ABCDEF", 0, 0, 1)]);
@@ -2481,130 +2304,129 @@ mod tests {
         assert!(!fx.iter().any(|e| matches!(e, Effect::ShowOffline { .. })));
     }
 
-    // ----- 시작 복귀 -----
+    // ----- 복귀와 startFlow -----
 
     #[test]
-    fn startup_resumes_recent_left_seat_with_ticket() {
+    fn resume_sends_the_seat_key_and_ticket() {
         let mut d = Driver::new();
         d.p.resume_code = Some("ABCDEF".into());
         d.p.resume_key = Some("k".into());
         d.p.left_at = Some(d.now - 10_000);
         d.p.room_ticket = Some(RoomTicket { code: "ABCDEF".into(), token: "tk".into() });
-        let fx = d.feed(Input::Start);
+        let fx = d.feed(Input::Resume);
         let params = Driver::connect_of(&fx).expect("resume connect");
-        assert_eq!(d.s.intent(), Intent::Resume);
+        assert_eq!(d.s.intent, Intent::Resume);
         assert_eq!((params.code.as_deref(), params.resume_key.as_deref(), params.ticket.as_deref()), (Some("ABCDEF"), Some("k"), Some("tk")));
         let fx = d.reply(1, &[joined("ABCDEF", 0, 0, 1)]);
         assert!(d.s.is_joined());
         assert!(!fx.contains(&Effect::PlayNotification("cloud_enter")), "복귀에는 입장음이 없다");
-        assert!(!d.has(|e| matches!(e, Effect::CheckReachable { .. })), "복귀에 성공하면 startFlow를 하지 않는다");
+        assert!(!d.has(|e| matches!(e, Effect::CheckReachable { .. })), "복귀에 성공하면 서버 확인을 하지 않는다");
     }
 
     #[test]
-    fn startup_resume_without_ticket_or_with_other_rooms_ticket_sends_none() {
+    fn resume_without_ticket_or_with_other_rooms_ticket_sends_none() {
         for ticket in [None, Some(RoomTicket { code: "ZZZZZZ".into(), token: "x".into() })] {
             let mut d = Driver::new();
             d.p.resume_code = Some("ABCDEF".into());
             d.p.resume_key = Some("k".into());
             d.p.left_at = Some(d.now - 1);
             d.p.room_ticket = ticket;
-            let params = Driver::connect_of(&d.feed(Input::Start)).expect("connect");
+            let params = Driver::connect_of(&d.feed(Input::Resume)).expect("connect");
             assert_eq!(params.ticket, None);
         }
     }
 
     #[test]
-    fn startup_resume_failure_falls_through_to_start_flow() {
+    fn resume_server_error_is_silent_and_reports_failure() {
         let mut d = Driver::new();
         d.p.resume_code = Some("ABCDEF".into());
         d.p.resume_key = Some("k".into());
         d.p.left_at = Some(d.now - 1);
-        d.feed(Input::Start);
+        d.feed(Input::Resume);
         let fx = d.reply(1, &[error("room_full")]);
         assert!(notifies(&fx).is_empty(), "복귀 오류는 알리지 않는다");
-        assert!(fx.iter().any(|e| matches!(e, Effect::CheckReachable { .. })), "startFlow로 이어진다");
+        assert!(fx.contains(&Effect::ResumeFinished { joined: false }), "호스트가 시작 흐름을 잇는다");
     }
 
     #[test]
-    fn startup_expired_left_seat_is_cleared_and_not_resumed() {
+    fn enter_home_with_an_expired_or_recent_left_seat() {
+        // 만료된 자리는 지우고, 코드 없이 그대로 복귀를 시도한다 (enter_home의 FLAG).
         let mut d = Driver::new();
+        d.p.nickname = "닉".into();
         d.p.resume_code = Some("ABCDEF".into());
         d.p.resume_key = Some("k".into());
         d.p.left_at = Some(d.now - LEFT_GRACE_MS);
-        let fx = d.feed(Input::Start);
-        assert!(Driver::connect_of(&fx).is_none());
+        let fx = d.start_flow(true);
         assert_eq!(d.p.resume_key, None);
-        assert!(fx.iter().any(|e| matches!(e, Effect::CheckReachable { .. })));
+        assert_eq!(fx.iter().filter(|e| **e == Effect::Persist).count(), 1);
+        let params = Driver::connect_of(&fx).expect("connect");
+        assert_eq!((params.code, params.resume_key), (None, None));
+        // 방금 나간 자리면 기록을 두고 홈으로 간다.
+        let mut d = Driver::new();
+        d.p.nickname = "닉".into();
+        d.p.resume_code = Some("ABCDEF".into());
+        d.p.resume_key = Some("k".into());
+        d.p.left_at = Some(d.now - 1);
+        let fx = d.start_flow(true);
+        assert!(Driver::connect_of(&fx).is_none());
+        assert!(fx.contains(&Effect::View(ViewEffect::Changed(View::Home))));
+        assert_eq!(d.p.resume_key.as_deref(), Some("k"));
     }
 
     #[test]
-    fn startup_without_left_at_goes_to_start_flow_then_enter_home_resumes() {
+    fn enter_home_resumes_a_seat_without_left_at() {
         let mut d = Driver::new();
         d.p.resume_code = Some("ABCDEF".into());
         d.p.resume_key = Some("k".into());
         d.p.nickname = "닉".into();
-        let fx = d.feed(Input::Start);
-        assert!(Driver::connect_of(&fx).is_none(), "leftAt이 없으면 시작 때는 복귀하지 않는다 (L3234)");
-        let check = match &fx[..] {
-            [Effect::CheckReachable { check, .. }] => *check,
-            other => panic!("unexpected {other:?}"),
-        };
-        let fx = d.feed(Input::Reachable { check, ok: true });
+        let fx = d.start_flow(true);
         assert!(fx.contains(&Effect::CheckForUpdate));
         // enterHome(L2370)이 복귀를 시도한다.
         let params = Driver::connect_of(&fx).expect("enterHome resume");
-        assert_eq!(d.s.intent(), Intent::Resume);
+        assert_eq!(d.s.intent, Intent::Resume);
         assert_eq!(params.resume_key.as_deref(), Some("k"));
+        assert!(d.s.offline_busy);
         d.reply(1, &[joined("ABCDEF", 0, 0, 1)]);
-        assert!(d.s.is_joined());
+        assert!(d.s.is_joined() && !d.s.offline_busy);
     }
 
     #[test]
-    fn startup_flow_guest_goes_home_and_unreachable_shows_offline() {
+    fn start_flow_guest_goes_home_and_unreachable_shows_offline() {
         let mut d = Driver::new();
         d.p.nickname = "닉".into();
-        let fx = d.feed(Input::Start);
-        let check = if let Some(Effect::CheckReachable { check, server_url }) = fx.first() {
-            assert_eq!(server_url, URL);
-            *check
-        } else {
-            panic!("expected check")
-        };
-        let fx = d.feed(Input::Reachable { check, ok: false });
+        let fx = d.start_flow(false);
+        assert!(!d.s.offline_busy);
         assert!(fx.iter().any(|e| matches!(e, Effect::ShowOffline { reconnecting: false, view: View::Home })));
         assert!(d.s.is_offline());
         assert_eq!(timer_started(&fx, TimerId::OfflineTick), Some(1000));
 
         let mut d = Driver::new();
         d.p.nickname = "닉".into();
-        let fx = d.feed(Input::Start);
-        let check = if let Some(Effect::CheckReachable { check, .. }) = fx.first() { *check } else { panic!("check") };
-        let fx = d.feed(Input::Reachable { check, ok: true });
+        let fx = d.start_flow(true);
+        assert!(!d.s.offline_busy);
         // L2371: 토큰 없는 게스트는 저장 없이 바로 홈.
         assert!(!fx.contains(&Effect::Persist) && fx.contains(&Effect::View(ViewEffect::Changed(View::Home))));
         // 토큰이 있으면 openHome이 저장한 뒤 홈 (L758).
         let mut d = Driver::new();
         d.p.nickname = "닉".into();
         d.p.token = Some("tok".into());
-        d.feed(Input::Start);
-        let fx = d.feed(Input::Reachable { check: 1, ok: true });
+        let fx = d.start_flow(true);
         let persist_at = fx.iter().position(|e| *e == Effect::Persist).expect("persist");
         let home_at = fx.iter().position(|e| *e == Effect::View(ViewEffect::Changed(View::Home))).expect("home");
         assert!(persist_at < home_at);
     }
 
     #[test]
-    fn startup_token_flow_variants() {
+    fn start_flow_token_variants() {
         let run = |me: Result<Me, String>| {
             let mut d = Driver::new();
             d.p.is_guest = false;
             d.p.token = Some("tok".into());
             d.p.resume_code = Some("ABCDEF".into());
-            let fx = d.feed(Input::Start);
-            let check = if let Some(Effect::CheckReachable { check, .. }) = fx.first() { *check } else { panic!("check") };
-            let fx = d.feed(Input::Reachable { check, ok: true });
-            assert!(fx.contains(&Effect::FetchMe));
+            let fx = d.start_flow(true);
+            assert!(fx.contains(&Effect::FetchMe) && d.s.offline_busy);
             let fx = d.feed(Input::MeFetched(me));
+            assert!(!d.s.offline_busy);
             (d, fx)
         };
         let (d, fx) = run(Ok(Me { username: Some("u".into()), nickname: Some("닉".into()), handle: None }));
@@ -2659,7 +2481,7 @@ mod tests {
         }
         let fx = d.feed(Input::Reachable { check, ok: true });
         let params = Driver::connect_of(&fx).expect("resume connect");
-        assert_eq!(d.s.intent(), Intent::Resume);
+        assert_eq!(d.s.intent, Intent::Resume);
         assert_eq!((params.code.as_deref(), params.resume_key.as_deref()), (Some("ABCDEF"), Some("key1")));
         assert!(!fx.contains(&Effect::PromptInputAccess));
         // 연결 중에도 틱은 쉰다.
@@ -2928,7 +2750,7 @@ mod tests {
         assert_eq!((d.p.left_at, d.p.resume_key.as_deref()), (Some(d.now), Some("key1")));
         let fx = d.enter(Intent::Join, Some("ABCDEF"));
         assert!(Driver::connect_of(&fx).is_none(), "disconnect가 끝나야 연결한다");
-        assert_eq!(d.s.intent(), Intent::Rejoin);
+        assert_eq!(d.s.intent, Intent::Rejoin);
         let params = d.finish_disconnects().expect("connect after disconnect");
         assert_eq!(params.resume_key.as_deref(), Some("key1"));
         assert_eq!(params.connection_id, d.s.attempt_id());
@@ -3081,6 +2903,44 @@ mod tests {
     }
 
     #[test]
+    fn member_back_online_and_same_nick_host_logs() {
+        let mut d = Driver::new();
+        d.enter(Intent::Create, None);
+        d.reply(1, &[joined("ABCDEF", 0, 0, 0)]);
+        // 이전 목록이 비어 있으면 호스트 변경으로 보지 않는다.
+        let away = json!({"t": "members", "host": 0, "members": [{"slot": 0, "cid": "a", "nick": "A", "offline": true}, {"slot": 1, "cid": "b", "nick": "A"}]});
+        d.msg(away.to_string());
+        // 호스트 자리가 바뀌어도 이름이 같으면 남기지 않는다.
+        let back = json!({"t": "members", "host": 1, "members": [{"slot": 0, "cid": "a", "nick": "A"}, {"slot": 1, "cid": "b", "nick": "A"}]});
+        d.msg(back.to_string());
+        let logs = d.logs();
+        assert!(logs.contains(&"session: member came back online: A (slot 0)".to_string()), "{logs:?}");
+        assert!(!logs.iter().any(|l| l.contains("host changed")), "{logs:?}");
+    }
+
+    #[test]
+    fn chat_lock_without_time_left_locks_at_once() {
+        let mut d = Driver::new();
+        d.create_room("ABCDEF", "k");
+        for lock in [Value::Null, json!(-5), json!("abc")] {
+            let fx = d.msg(json!({"t": "members", "host": 0, "chat": true, "chatLock": lock, "members": members_json(1)}).to_string());
+            assert_eq!(d.s.chat_lock_at(), d.now);
+            assert_eq!(timer_started(&fx, TimerId::ChatLock), None);
+        }
+        d.msg(json!({"t": "members", "host": 0, "chat": false, "chatLock": 500, "members": members_json(1)}).to_string());
+        assert_eq!(d.s.chat_lock_at(), 0);
+    }
+
+    #[test]
+    fn joining_clears_the_session_volumes() {
+        let mut d = Driver::new();
+        d.feed(Input::SessionVolume { key: "c1".into(), volume: Some(0.0) });
+        d.create_room("ABCDEF", "k");
+        let fx = d.msg(json!({"t": "members", "host": 0, "members": members_json(2)}).to_string());
+        assert!(fx.contains(&Effect::PlayNotification("cloud_enter")), "지난 구름의 음소거는 남지 않는다");
+    }
+
+    #[test]
     fn logging_is_off_when_the_setting_is_off() {
         let mut d = Driver::new();
         d.p.log_enabled = false;
@@ -3128,7 +2988,7 @@ mod tests {
     // ----- 오프라인 보조 입력 -----
 
     #[test]
-    fn server_unreachable_guard_and_api_error_timer() {
+    fn server_unreachable_guard() {
         let mut d = Driver::new();
         let fx = d.feed(Input::ServerUnreachable);
         assert!(d.s.is_offline() && fx.iter().any(|e| matches!(e, Effect::ShowOffline { .. })));
@@ -3136,32 +2996,6 @@ mod tests {
         let mut d = Driver::new();
         in_room(&mut d, false);
         assert!(d.feed(Input::ServerUnreachable).is_empty(), "구름 안에서는 무시");
-        // callApi 네트워크 오류: 60ms 뒤 구름 밖일 때만.
-        let mut d = Driver::new();
-        assert_eq!(timer_started(&d.feed(Input::ApiNetworkError), TimerId::ApiOffline), Some(60));
-        d.feed(Input::Timer(TimerId::ApiOffline));
-        assert!(d.s.is_offline());
-        let mut d = Driver::new();
-        d.feed(Input::ApiNetworkError);
-        in_room_after_error(&mut d);
-        d.feed(Input::Timer(TimerId::ApiOffline));
-        assert!(!d.s.is_offline());
-    }
-
-    fn in_room_after_error(d: &mut Driver) {
-        d.enter(Intent::Create, None);
-        d.reply(d.s.attempt_id(), &[joined("ABCDEF", 0, 0, 1)]);
-    }
-
-    #[test]
-    fn update_starting_marks_the_current_room_for_resume() {
-        let mut d = Driver::new();
-        d.create_room("ABCDEF", "k");
-        let fx = d.feed(Input::UpdateStarting);
-        assert_eq!(fx, vec![Effect::Persist]);
-        assert_eq!((d.p.resume_code.as_deref(), d.p.left_at), (Some("ABCDEF"), Some(d.now)));
-        let mut d = Driver::new();
-        assert!(d.feed(Input::UpdateStarting).is_empty());
     }
 
     #[test]
@@ -3200,7 +3034,7 @@ mod tests {
         d.enter(Intent::Join, Some("ABCDEF"));
         let params = d.finish_disconnects().or_else(|| d.all.iter().rev().find_map(|e| if let Effect::Connect(p) = e { Some((**p).clone()) } else { None })).expect("connect");
         assert_eq!(params.resume_key, original_key);
-        assert_eq!(d.s.intent(), Intent::Rejoin);
+        assert_eq!(d.s.intent, Intent::Rejoin);
         d.reply(params.connection_id, &[joined("ABCDEF", room.slot, room.slot, 1), resume("ABCDEF", "renewed")]);
         assert_eq!(d.s.my_slot(), room.slot);
         assert_eq!(d.s.members().len(), 1);
@@ -3375,11 +3209,13 @@ mod tests {
 
     #[test]
     fn js_helpers_match_javascript() {
-        assert_eq!(js_number(&json!("12")), 12.0);
-        assert_eq!(js_number(&json!("abc")), 0.0);
-        assert_eq!(js_number(&json!(null)), 0.0);
-        assert_eq!(js_number(&json!(true)), 1.0);
-        assert_eq!(js_number(&json!([1])), 0.0);
+        // set_chat_lock이 읽는 모양: 숫자가 아니면 0.
+        let lock = |v: Value| js_number(&v).max(0.0);
+        assert_eq!(lock(json!("12")), 12.0);
+        assert_eq!(lock(json!("abc")), 0.0);
+        assert_eq!(lock(json!(null)), 0.0);
+        assert_eq!(lock(json!(true)), 1.0);
+        assert_eq!(lock(json!([1])), 0.0);
         assert_eq!(js_trim("\u{feff} a \n"), "a");
         assert_eq!(js_opt::<i64>(None), "undefined");
     }

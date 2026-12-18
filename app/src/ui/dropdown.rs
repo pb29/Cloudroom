@@ -6,8 +6,9 @@ use crate::font::AppFont;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::icon::{icon, Icon};
-use crate::ui::style::{lerp_rgba, Unit};
-use crate::ui::tip::{tip, TipState, TipStyle};
+use crate::ui::scroll::{on_wheel, scroll_range, Smooth};
+use crate::ui::style::{lerp_rgba, Layout, Unit};
+use crate::ui::tip::{self, tip, TipState, TipStyle};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -59,10 +60,8 @@ pub enum DropdownEvent {
 pub struct Dropdown {
     unit: Unit,
     theme: Theme,
-    width: f32,
     items: Vec<(SharedString, SharedString)>,
     selected: Option<SharedString>,
-    enabled: bool,
     open: bool,
     /// 목록 높이를 재고 방향을 정했는지. 그 전에는 목록을 보이지 않게 그린다.
     placed: bool,
@@ -75,7 +74,7 @@ pub struct Dropdown {
     bg: Transition,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    smooth: crate::ui::scroll::Smooth,
+    smooth: Smooth,
     /// 고를 수 없는 항목(어둡게 보이고, 올리면 안내가 뜬다). 항목 순서와 같은 칸 수의 안내 상태를 따로 가진다.
     unavailable: Vec<SharedString>,
     unavailable_tip: SharedString,
@@ -95,10 +94,8 @@ impl Dropdown {
         Self {
             unit,
             theme,
-            width: WIDTH,
             items,
             selected: None,
-            enabled: true,
             open: false,
             placed: false,
             up: false,
@@ -126,12 +123,6 @@ impl Dropdown {
         self
     }
 
-    /// 폭을 바꾼다 (디자인 단위).
-    pub fn with_width(mut self, w: f32) -> Self {
-        self.width = w;
-        self
-    }
-
     /// 고른 항목을 정해 돌려준다.
     pub fn with_selected(mut self, id: impl Into<SharedString>) -> Self {
         self.selected = Some(id.into());
@@ -147,11 +138,6 @@ impl Dropdown {
     /// 고른 항목의 id.
     pub fn selected(&self) -> Option<&SharedString> {
         self.selected.as_ref()
-    }
-
-    /// 열려 있는지.
-    pub fn is_open(&self) -> bool {
-        self.open
     }
 
     /// 항목을 바꾼다. 열려 있으면 다시 자리를 잡는다.
@@ -177,19 +163,9 @@ impl Dropdown {
         cx.notify();
     }
 
-    /// 사용 여부를 바꾼다. 꺼지면 닫힌다.
-    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.enabled = enabled;
-        if !enabled {
-            self.open = false;
-        }
-        self.retarget();
-        cx.notify();
-    }
-
     /// 목록을 연다.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.enabled || self.open {
+        if self.open {
             return;
         }
         self.open = true;
@@ -212,35 +188,16 @@ impl Dropdown {
         cx.notify();
     }
 
-    /// 방향을 강제로 정해 연다 (갤러리 캡처용).
-    pub fn force_open(&mut self, up: bool, cx: &mut Context<Self>) {
-        self.open = true;
-        self.placed = true;
-        self.up = up;
-        self.scroll_pending = true;
-        self.opened_at = None;
-        self.retarget();
-        cx.notify();
-    }
-
     fn selected_index(&self) -> Option<usize> {
         let id = self.selected.as_ref()?;
         self.items.iter().position(|(i, _)| i == id)
-    }
-
-    /// 고른 항목이 보이게 한다 (scrollIntoView nearest).
-    /// GPUI는 앞 프레임의 목록 위치로 계산하므로, 목록이 제자리에 한 번 그려진 뒤에 불러야 한다.
-    fn scroll_to_selected(&self) {
-        if let Some(ix) = self.selected_index() {
-            self.scroll.scroll_to_item(ix);
-        }
     }
 
     /// 지금 상태의 버튼 바탕색 (css L181, L475, L500).
     fn target_bg(&self) -> Rgba {
         if self.open {
             rgba(self.theme.pal.hl_soft)
-        } else if self.hovered && self.enabled {
+        } else if self.hovered {
             self.theme.hl_dark
         } else {
             self.theme.hl
@@ -306,10 +263,10 @@ impl Render for Dropdown {
         let watch = if self.open { self.opened_at } else { None };
         let watcher = cx.entity();
 
-        let mut button = div()
+        let button = div()
             .id("dd-button")
             .relative()
-            .w(px(self.width * k))
+            .w(px(WIDTH * k))
             .h(px(BUTTON_H * k))
             .pl(px(12.0 * k))
             .pr(px(36.0 * k))
@@ -322,6 +279,7 @@ impl Render for Dropdown {
             .font_weight(FontWeight::BOLD)
             .text_size(px(17.0 * k))
             .line_height(px(22.0 * k))
+            .cursor_pointer()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
                 this.retarget();
@@ -340,21 +298,13 @@ impl Render for Dropdown {
                     },
                     |_, _, _, _| (),
                 )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
+                .cover(),
             );
-        if self.enabled {
-            button = button.cursor_pointer();
-        } else {
-            button = button.opacity(0.5);
-        }
 
-        let mut root = div()
+        let root = div()
             .relative()
             .flex_none()
-            .w(px(self.width * k))
+            .w(px(WIDTH * k))
             .h(px(BUTTON_H * k))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -370,7 +320,7 @@ impl Render for Dropdown {
 
         let selected = self.selected_index();
         self.tips.resize_with(self.items.len(), TipState::hover);
-        let item_w = self.width * k - LIST_PAD * 2.0 * k;
+        let item_w = WIDTH * k - LIST_PAD * 2.0 * k;
         let tip_style = TipStyle::hl(&t);
         let mut items = Vec::with_capacity(self.items.len());
         for (ix, (id, name)) in self.items.iter().enumerate() {
@@ -403,12 +353,7 @@ impl Render for Dropdown {
                     .relative()
                     .w_full()
                     .mt(gap)
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if let Some(state) = this.tips.get_mut(ix) {
-                            if *hovered { state.show(Instant::now()) } else { state.hide(Instant::now()) }
-                        }
-                        cx.notify();
-                    }))
+                    .on_hover(tip::on_hover(cx, move |this: &mut Self| &mut this.tips[ix]))
                     .child(item)
                     .child(tip(&self.tips[ix], &tip_style, self.unavailable_tip.clone(), (item_w, 38.0 * k), k, now))
                     .into_any_element()
@@ -428,12 +373,11 @@ impl Render for Dropdown {
             .track_scroll(&self.scroll)
             .children(items);
 
-        if self.smooth.step(&self.scroll, std::time::Instant::now()) {
+        if self.smooth.step(&self.scroll, Instant::now()) {
             window.request_animation_frame();
         }
         let (placed, pending, scroll, entity) = (self.placed, self.scroll_pending, self.scroll.clone(), cx.entity());
         let for_wheel = entity.clone();
-        let wheel_handle = self.scroll.clone();
         let thumb_color = rgba(pal.hl_pale_2);
         // 목록 높이를 재고, 넘칠 때는 가는 손잡이를 그린다 (scrollbar-width: thin).
         let measure = canvas(
@@ -446,7 +390,11 @@ impl Render for Dropdown {
                     window.on_next_frame(move |_, cx| {
                         entity.update(cx, |this, cx| {
                             this.scroll_pending = false;
-                            this.scroll_to_selected();
+                            // 고른 항목이 보이게 한다 (scrollIntoView nearest).
+                            // GPUI는 앞 프레임의 목록 위치로 계산하므로, 목록이 제자리에 한 번 그려진 뒤에 부른다.
+                            if let Some(ix) = this.selected_index() {
+                                this.scroll.scroll_to_item(ix);
+                            }
                             cx.notify();
                         })
                     });
@@ -454,19 +402,11 @@ impl Render for Dropdown {
                 hitbox
             },
             move |b, hitbox, window, _| {
-                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
-                        if dy != 0.0 {
-                            let precise = ev.delta.precise();
-                            let max = crate::ui::scroll::scroll_range(&wheel_handle);
-                            for_wheel.update(cx, |this, cx| {
-                                this.smooth.wheel(&wheel_handle, dy, precise, max);
-                                cx.notify();
-                            });
-                            cx.stop_propagation();
-                        }
-                    }
+                on_wheel(window, hitbox, move |dy, precise, cx| {
+                    for_wheel.update(cx, |this, cx| {
+                        this.smooth.wheel(&this.scroll, dy, precise, scroll_range(&this.scroll));
+                        cx.notify();
+                    });
                 });
                 let max = f32::from(scroll.max_offset().y);
                 if max <= 0.0 {
@@ -482,10 +422,7 @@ impl Render for Dropdown {
                 window.paint_quad(fill(r, thumb_color).corner_radii(px(1.5 * k)));
             },
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        .cover();
 
         let button_bounds = self.button_bounds.clone();
         let mut list = div()
@@ -513,10 +450,9 @@ impl Render for Dropdown {
         if !placed || pending {
             list = list.opacity(0.0);
         }
-        let mut holder = div().absolute().left_0().w(px(self.width * k));
+        let mut holder = div().absolute().left_0().w(px(WIDTH * k));
         holder = if self.up { holder.bottom(px(LIST_TOP * k)) } else { holder.top(px(LIST_TOP * k)) };
-        root = root.child(deferred(holder.child(list)).with_priority(LIST_PRIORITY));
-        root
+        root.child(deferred(holder.child(list)).with_priority(LIST_PRIORITY))
     }
 }
 

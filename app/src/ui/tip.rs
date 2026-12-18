@@ -163,13 +163,7 @@ impl TipState {
     }
 
     fn retarget(&mut self, target: f32, ms: u64, now: Instant) {
-        if self.vis.target() == target {
-            return;
-        }
-        // 전환 시간이 방향마다 달라서 지금 값에서 새 전환을 만든다.
-        let mut t = Transition::new(self.vis.value(now), ms, Easing::EASE);
-        t.set(target, now);
-        self.vis = t;
+        self.vis.retarget(target, ms, Easing::EASE, now);
     }
 
     /// 나타내기.
@@ -192,7 +186,7 @@ impl TipState {
     /// 전환 없이 바로 보이게/안 보이게 한다 (캡처용).
     pub fn force(&mut self, visible: bool) {
         self.hold_until = None;
-        self.vis.jump(if visible { 1.0 } else { 0.0 });
+        self.vis.jump(f32::from(visible));
     }
 
     /// 알림: 나타내고 `hold_ms` 뒤 사라지게 한다. 0이면 계속 둔다. 흔들림은 멈춘다.
@@ -212,6 +206,12 @@ impl TipState {
         if self.hold_until.is_some_and(|t| now >= t) {
             self.hide(now);
         }
+    }
+
+    /// `tick`하고, 다음 프레임이 필요한지 돌려준다.
+    pub fn advance(&mut self, now: Instant) -> bool {
+        self.tick(now);
+        self.running(now)
     }
 
     /// 지금의 불투명도(0..1).
@@ -234,6 +234,17 @@ impl TipState {
         self.vis.running(now)
             || self.hold_until.is_some()
             || self.shake_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(SHAKE_MS))
+    }
+}
+
+/// 포인터가 오르내리면 안내를 나타내거나 숨기는 `on_hover` 핸들러.
+pub fn on_hover<T: 'static, F: Fn(&mut T) -> &mut TipState + 'static>(cx: &Context<T>, state: F) -> impl Fn(&bool, &mut Window, &mut App) + use<T, F> {
+    let me = cx.weak_entity();
+    move |hovered, _, cx| {
+        let _ = me.update(cx, |this, cx| {
+            state(this).set_visible(*hovered, Instant::now());
+            cx.notify();
+        });
     }
 }
 

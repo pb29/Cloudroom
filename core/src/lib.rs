@@ -1,9 +1,8 @@
-use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use std::{fs, io::Write, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}}};
 use futures_util::{SinkExt, StreamExt};
-use crate::shim::{Emitter, AppHandle};
+use crate::shim::{AppHandle, Emitter, async_runtime};
 use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL}, Message}, MaybeTlsStream, WebSocketStream};
 
-pub mod protocol;
 pub mod shim;
 pub mod input;
 #[cfg(target_os = "macos")]
@@ -20,6 +19,21 @@ pub mod audio;
 pub mod soundcore;
 pub mod cachefile;
 pub mod secrets;
+pub use audio::list_devices as list_output_devices;
+pub use input::set_split_clicks;
+
+/// 잠그던 스레드가 패닉했어도 값을 그대로 쓴다.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Windows API에 넘길, 0으로 끝나는 UTF-16 문자열.
+#[cfg(windows)]
+pub(crate) fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
 // 서버와 주고받는 입력 프레임 형식. 접속할 때 cloudroom-v2(세기 없는 형식)와 cloudroom-v1(옛 형식)을 함께 제안하고, 서버가 고른 쪽을 따른다.
 //  - v1: 보낼 때 [종류, 세기], 받을 때 [자리, 종류, 세기]
 //  - v2: 보낼 때 [종류], 받을 때 [자리, 종류]
@@ -29,7 +43,7 @@ const EVENT_VELOCITY: u8 = 255;
 
 // 서버가 v2로 보낸 [자리, 종류]들을 [자리, 종류, 세기]로 펼친다. (끝에 남는 한 바이트는 버린다)
 pub fn expand_compact_events(data: &[u8]) -> Vec<u8> {
-    data.chunks_exact(2).flat_map(|event| [event[0], event[1], EVENT_VELOCITY]).collect()
+    data.as_chunks::<2>().0.iter().flat_map(|event| [event[0], event[1], EVENT_VELOCITY]).collect()
 }
 
 // 보낼 입력 [종류, 세기]들을 현재 연결의 형식으로 바꾼다. v2면 종류만 남긴다.
@@ -38,8 +52,6 @@ pub fn wire_client_events(data: Vec<u8>) -> Vec<u8> {
 }
 
 static MINIMIZE_TO_TRAY: AtomicBool = AtomicBool::new(true);
-// macOS: "앱을 닫으면 메뉴 막대에서만 표시". 창을 닫아 숨길 때 Dock 아이콘도 함께 숨긴다. (메뉴 막대 아이콘이 켜져 있을 때만 의미가 있다)
-static MENU_BAR_ONLY_ON_CLOSE: AtomicBool = AtomicBool::new(false);
 // 설정의 "메시지 수신 시" 항목. 창이 숨겨진 동안에는 Rust가 직접 알려야 하므로 값을 Rust도 들고 있는다.
 static CHAT_TRAY_NOTIFY: AtomicBool = AtomicBool::new(true);
 static CHAT_TASKBAR_FLASH: AtomicBool = AtomicBool::new(true);
@@ -75,12 +87,6 @@ pub fn remember_room(text: &str) {
     }
 }
 
-/// 서버 메시지를 화면으로 보낸다. 창이 숨겨져 있어도 바로 보낸다. 화면은 숨겨진 창을 그리지 않으므로 미룰 이유가 없고,
-/// 미뤄 두었다가 창이 보일 때 한꺼번에 내보내면 채팅이 몰려서 나타난다. (미루는 쪽이 메모리를 아끼지도 않았다)
-pub fn deliver_session_message(app: &crate::shim::AppHandle, payload: serde_json::Value) {
-    let _ = app.emit("session-message", payload);
-}
-
 /// 쓰지 않는 메모리 페이지를 시스템에 돌려준다 (Windows의 작업 집합 비우기). 값은 지우지 않고, 다시 쓰면 메모리에서 되돌아온다.
 /// 창이 한동안 숨겨져 있을 때 작업 관리자의 메모리를 줄이려고 부른다. 다른 운영체제에서는 하는 일이 없다.
 pub fn trim_working_set() {
@@ -91,24 +97,20 @@ pub fn trim_working_set() {
     }
 }
 
-/// 창이 다시 보일 때 숨겨진 동안 못 알린 것을 알린다.
-pub(crate) fn flush_pending_messages(app: &AppHandle) {
-    flush_unreachable(app);
-    soundcore::sync_presence(app);
-}
-
 // 창이 숨겨진 동안 서버가 끊겼다는 알림은 모아 둔다. 창이 보일 때 아직 끊겨 있으면 한 번만 알린다.
 // (화면 쪽은 팝업과 1초 타이머를 돌리는 데 이 이벤트를 쓴다. 숨겨진 동안에는 아무도 보지 못한다.)
 static UNREACHABLE_PENDING: AtomicBool = AtomicBool::new(false);
-static UNREACHABLE_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static UNREACHABLE_FAILURES: AtomicU32 = AtomicU32::new(0);
 
-pub fn flush_unreachable(app: &AppHandle) {
+/// 창이 다시 보일 때 숨겨진 동안 못 알린 것을 알린다.
+fn flush_pending_messages(app: &AppHandle) {
     if UNREACHABLE_PENDING.swap(false, Ordering::Relaxed) {
         let failures = UNREACHABLE_FAILURES.load(Ordering::Relaxed);
         if failures >= 2 {
             let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
         }
     }
+    soundcore::sync_presence(app);
 }
 
 static DIAGNOSTIC_LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -250,9 +252,8 @@ pub fn legacy_settings_paths() -> Vec<PathBuf> {
 pub fn migrate_settings_file(new_path: &std::path::Path, legacy: &[PathBuf]) {
     if new_path.exists() { return; }
     let Some(old_path) = legacy.iter().find(|path| path.is_file()) else { return; };
-    if let Some(parent) = new_path.parent() {
-        if fs::create_dir_all(parent).is_err() { return; }
-    }
+    if let Some(parent) = new_path.parent()
+        && fs::create_dir_all(parent).is_err() { return; }
     let copied = fs::copy(old_path, new_path).ok();
     let old_len = fs::metadata(old_path).map(|meta| meta.len()).ok();
     let new_len = fs::metadata(new_path).map(|meta| meta.len()).ok();
@@ -263,7 +264,7 @@ pub fn migrate_settings_file(new_path: &std::path::Path, legacy: &[PathBuf]) {
     let _ = fs::remove_file(old_path);
     let mut dir = old_path.parent();
     while let Some(current) = dir {
-        if current.file_name().map_or(true, |name| !name.eq_ignore_ascii_case("config") && !name.eq_ignore_ascii_case("Cloudroom")) { break; }
+        if current.file_name().is_none_or(|name| !name.eq_ignore_ascii_case("config") && !name.eq_ignore_ascii_case("Cloudroom")) { break; }
         if fs::remove_dir(current).is_err() { break; }
         dir = current.parent();
     }
@@ -313,44 +314,18 @@ pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
     }
 }
 
-pub fn list_output_devices() -> Vec<audio::DeviceInfo> {
-    audio::list_devices()
-}
-
 pub async fn set_output_device(engine: std::sync::Arc<audio::AudioEngine>, name: Option<String>) -> Result<bool, String> {
     Ok(engine.set_device(name.filter(|value| !value.is_empty())))
 }
 
-pub(crate) fn load_sound_bytes(app: &crate::shim::AppHandle, url: &str) -> Result<Vec<u8>, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    if let Some(rest) = url.strip_prefix("data:") {
-        let (_, payload) = rest.split_once(',').ok_or_else(|| "invalid_data_url".to_owned())?;
-        return STANDARD.decode(payload.trim()).map_err(|e| e.to_string());
-    }
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let resolver = app.asset_resolver();
-    for candidate in [path.to_owned(), path.trim_start_matches('/').to_owned()] {
-        if let Some(asset) = resolver.get(candidate) {
-            return Ok(asset.bytes.to_vec());
-        }
-    }
-    Err("asset_not_found".into())
+pub(crate) fn load_sound_bytes(app: &AppHandle, url: &str) -> Result<Vec<u8>, String> {
+    app.asset(url).ok_or_else(|| "asset_not_found".to_owned())
 }
 
-pub async fn play_sound(app: crate::shim::AppHandle, engine: std::sync::Arc<audio::AudioEngine>, url: String, gain: f32, left: Option<f32>, right: Option<f32>, azimuth: Option<f32>, depth: Option<f32>, spread: Option<f32>, eq: Option<bool>) -> Result<(), String> {
-    let placement = mixer::Placement {
-        left: left.unwrap_or(1.0),
-        right: right.unwrap_or(1.0),
-        azimuth: azimuth.unwrap_or(0.0),
-        depth: depth.unwrap_or(0.0),
-        spread: spread.unwrap_or(0.0),
-        eq: eq.unwrap_or(false),
-    };
-    engine.play(&url, gain, placement, || load_sound_bytes(&app, &url))
+pub async fn play_sound(app: AppHandle, engine: std::sync::Arc<audio::AudioEngine>, url: String, gain: f32, placement: Option<mixer::Placement>) -> Result<(), String> {
+    engine.play(&url, gain, placement.unwrap_or_default(), || load_sound_bytes(&app, &url))
 }
 
-// 구름 안 목록과 채팅이 들어갈 자리가 필요하므로 화면(JS)이 계산한 최소 창 크기를 적용한다.
-// 지금 창이 그보다 작으면 최소 크기까지 키운다. (논리 픽셀)
 pub fn set_random_alpha_rows(enabled: bool) {
     RANDOM_ALPHA_ROWS.store(enabled, Ordering::Relaxed);
 }
@@ -362,9 +337,8 @@ pub fn set_input_logging(enabled: bool) {
 pub fn set_logging(enabled: bool) {
     let Ok(_guard) = DIAGNOSTIC_LOG_LOCK.lock() else { return; };
     LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
-    if !enabled {
-        if let Ok(path) = diagnostic_log_path() { let _ = fs::remove_file(path); }
-    }
+    if !enabled
+        && let Ok(path) = diagnostic_log_path() { let _ = fs::remove_file(path); }
 }
 
 pub fn open_log_folder() -> Result<(), String> {
@@ -432,11 +406,7 @@ pub async fn log_network_probe(url: &reqwest::Url) {
 static PING_FAILING: AtomicBool = AtomicBool::new(false);
 
 pub async fn ping_server(server_url: String) -> bool {
-    ping(&server_url).await
-}
-
-pub async fn ping(server_url: &str) -> bool {
-    let url = match updater::base_url(server_url).and_then(|base| base.join("health").map_err(|e| e.to_string())) {
+    let url = match updater::base_url(&server_url).and_then(|base| base.join("health").map_err(|e| e.to_string())) {
         Ok(url) => url,
         Err(error) => { diagnostic_log(format!("network: invalid server url {server_url:?}: {error}")); return false; }
     };
@@ -481,19 +451,17 @@ pub fn session_path() -> Result<PathBuf, String> {
 }
 
 // 설정과 세션 값을 하나로 합친다. session.json이 있으면 그 값이 우선하고, 없으면(예전 버전) settings.json에 있던 값을 그대로 쓴다.
-pub fn merge_session(settings: serde_json::Value, session: Option<serde_json::Value>) -> serde_json::Value {
-    let mut merged = settings;
-    if let (Some(target), Some(serde_json::Value::Object(session))) = (merged.as_object_mut(), session) {
+pub fn merge_session(mut settings: serde_json::Value, session: Option<serde_json::Value>) -> serde_json::Value {
+    if let (Some(target), Some(serde_json::Value::Object(session))) = (settings.as_object_mut(), session) {
         for key in SESSION_KEYS {
             if let Some(value) = session.get(key) { target.insert(key.to_owned(), value.clone()); }
         }
     }
-    merged
+    settings
 }
 
 // 저장할 설정을 settings.json에 쓸 것과 session.json에 쓸 것으로 나눈다.
-pub fn split_session(all: serde_json::Value) -> (serde_json::Value, serde_json::Value) {
-    let mut settings = all;
+pub fn split_session(mut settings: serde_json::Value) -> (serde_json::Value, serde_json::Value) {
     let mut session = serde_json::Map::new();
     if let Some(object) = settings.as_object_mut() {
         for key in SESSION_KEYS {
@@ -541,9 +509,12 @@ mod guest_emoji_tests {
     }
 }
 
+pub(crate) fn read_json(path: impl AsRef<std::path::Path>) -> Option<serde_json::Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
 pub fn load_settings() -> Preferences {
-    let read = |path: Result<PathBuf, String>| path.ok().and_then(|path| fs::read_to_string(path).ok()).and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
-    let Some(settings) = read(settings_path()) else { return Preferences::default() };
+    let Some(settings) = settings_path().ok().and_then(read_json) else { return Preferences::default() };
     // 게스트 이모지를 따로 두기 전의 파일은 게스트가 고른 이모지가 emoji에 들어 있다. 게스트용으로 이어받는다.
     let had_guest_emoji = settings.get("emojiGuest").is_some();
     // 형식이 틀린 키만 기본값으로 두고 나머지는 살린다.
@@ -552,11 +523,10 @@ pub fn load_settings() -> Preferences {
     // 로그인 토큰은 운영체제 보안 저장소에 둔다. 이전 버전이 설정 파일에 남긴 토큰은 저장소로 옮기고 파일에서는 지운다.
     let (token, move_out_of_file) = secrets::load(prefs.token.take(), prefs.username.as_deref());
     prefs.token = token;
-    if move_out_of_file {
-        if let Err(error) = save_settings(prefs.clone()) {
+    if move_out_of_file
+        && let Err(error) = save_settings(prefs.clone()) {
             diagnostic_log(format!("secrets: could not rewrite settings.json without the token: {error}"));
         }
-    }
     prefs
 }
 
@@ -571,9 +541,8 @@ pub fn save_settings(settings: Preferences) -> Result<(), String> {
     }
     let (mut settings_value, session_value) = split_session(serde_json::to_value(&for_file).map_err(|e| e.to_string())?);
     // 토큰을 파일에 쓰지 않을 때는 `"token": null`도 남기지 않고 항목 자체를 뺀다.
-    if for_file.token.is_none() {
-        if let Some(object) = settings_value.as_object_mut() { object.remove("token"); }
-    }
+    if for_file.token.is_none()
+        && let Some(object) = settings_value.as_object_mut() { object.remove("token"); }
     write_if_changed(&path, &serde_json::to_string_pretty(&settings_value).map_err(|e| e.to_string())?)?;
     cachefile::set_session_values(session_value)
 }
@@ -585,21 +554,7 @@ pub async fn api_request(
     token: Option<String>,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    let address = server_url.trim();
-    let address = if address.contains("://") {
-        address.to_owned()
-    } else if address.starts_with("localhost") || address.starts_with("127.0.0.1") || address.starts_with("[::1]") {
-        format!("http://{address}")
-    } else {
-        format!("https://{address}")
-    };
-    let mut base = reqwest::Url::parse(&address).map_err(|_| "invalid_server_url".to_owned())?;
-    if !matches!(base.scheme(), "http" | "https") {
-        return Err("invalid_server_url".into());
-    }
-    if !base.path().ends_with('/') {
-        base.set_path(&format!("{}/", base.path()));
-    }
+    let base = updater::base_url(&server_url)?;
     if !path.starts_with("api/") {
         return Err("invalid_api_path".into());
     }
@@ -628,24 +583,9 @@ pub async fn api_request(
 }
 
 pub async fn connect_session(
-    app: crate::shim::AppHandle,
+    app: AppHandle,
     session: std::sync::Arc<SessionState>,
-    server_url: String,
-    nickname: String,
-    token: Option<String>,
-    key_sound: String,
-    mouse_sound: String,
-    pen_sound: String,
-    create: bool,
-    code: Option<String>,
-    random: Option<bool>,
-    emoji: Option<String>,
-    resume_key: Option<String>,
-    ticket: Option<String>,
-    gid: Option<String>,
-    public: Option<bool>,
-    chat: Option<bool>,
-    connection_id: u64,
+    params: cloudroom_logic::session::ConnectParams,
 ) -> Result<Vec<String>, String> {
     let generation = {
         let mut guard = session.writer.lock().await;
@@ -655,7 +595,7 @@ pub async fn connect_session(
         }
         generation
     };
-    let mut address = reqwest::Url::parse(&if server_url.contains("://") { server_url.clone() } else { format!("https://{server_url}") })
+    let mut address = reqwest::Url::parse(&if params.server_url.contains("://") { params.server_url.clone() } else { format!("https://{}", params.server_url) })
         .map_err(|_| "invalid_server_url".to_owned())?;
     let socket_scheme = match address.scheme() {
         "https" => "wss",
@@ -666,10 +606,10 @@ pub async fn connect_session(
     let base_path = address.path().trim_end_matches('/');
     address.set_path(&format!("{base_path}/ws"));
     address.set_query(None);
-    address.query_pairs_mut().append_pair("nick", &nickname);
+    address.query_pairs_mut().append_pair("nick", &params.nickname);
 
     let mut request = address.as_str().into_client_request().map_err(|e| e.to_string())?;
-    if let Some(token) = token.filter(|value| !value.is_empty()) {
+    if let Some(token) = params.token.filter(|value| !value.is_empty()) {
         let value = format!("Bearer {token}");
         request.headers_mut().insert(AUTHORIZATION, value.parse().map_err(|_| "invalid_token".to_owned())?);
     }
@@ -686,9 +626,9 @@ pub async fn connect_session(
     let compact = response.headers().get(SEC_WEBSOCKET_PROTOCOL).is_some_and(|protocol| protocol.as_bytes() == b"cloudroom-v2");
     let (mut writer, mut reader) = stream.split();
     // 이모지(자리비움 여부)와 소리 팩은 Rust의 상태로 정한다. 화면이 넘긴 값은 아직 Rust에 상태가 없을 때만 쓴다.
-    let sounds = soundcore::current_sounds_message().unwrap_or_else(|| serde_json::json!({"t":"sounds", "key":key_sound, "mouse":mouse_sound, "pen":pen_sound, "emoji":emoji}).to_string());
+    let sounds = soundcore::current_sounds_message().unwrap_or_else(|| serde_json::json!({"t":"sounds", "key":params.key_sound, "mouse":params.mouse_sound, "pen":params.pen_sound, "emoji":params.emoji}).to_string());
     writer.send(Message::Text(sounds.into())).await.map_err(|e| format!("websocket_send: {e}"))?;
-    let control = if let Some(key) = resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":code, "key":key, "ticket":ticket, "gid":gid}) } else if random.unwrap_or(false) { serde_json::json!({"t":"join_random", "gid":gid}) } else if create { serde_json::json!({"t":"create", "public":public.unwrap_or(false), "chat":chat.unwrap_or(false), "gid":gid}) } else { serde_json::json!({"t":"join", "code":code, "gid":gid, "ticket":ticket}) };
+    let control = if let Some(key) = params.resume_key.filter(|value| !value.is_empty()) { serde_json::json!({"t":"resume", "code":params.code, "key":key, "ticket":params.ticket, "gid":params.gid}) } else if params.random { serde_json::json!({"t":"join_random", "gid":params.gid}) } else if params.create { serde_json::json!({"t":"create", "public":params.public, "chat":params.chat, "gid":params.gid}) } else { serde_json::json!({"t":"join", "code":params.code, "gid":params.gid, "ticket":params.ticket}) };
     writer.send(Message::Text(control.to_string().into())).await.map_err(|e| format!("websocket_send: {e}"))?;
     // Return the joined response and its new return key together. The UI must not
     // allow leaving before the key that owns the newly occupied seat is known.
@@ -730,7 +670,7 @@ pub async fn connect_session(
     }
 
     let app_for_reader = app.clone();
-    crate::shim::async_runtime::spawn(async move {
+    async_runtime::spawn(async move {
         let mut close_reason = "closed".to_owned();
         while let Some(frame) = reader.next().await {
             if app_for_reader.state::<SessionState>().generation.load(Ordering::Relaxed) != generation { break; }
@@ -741,7 +681,8 @@ pub async fn connect_session(
                     remember_room(text.as_str());
                     cachefile::record_chat(&current_room(), text.as_str());
                     let toasted = alert_hidden_chat(&app_for_reader, text.as_str());
-                    deliver_session_message(&app_for_reader, serde_json::json!({"connectionId":connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}));
+                    // 창이 숨겨져 있어도 바로 보낸다. 미뤄 두었다가 창이 보일 때 한꺼번에 내보내면 채팅이 몰려서 나타난다.
+                    let _ = app_for_reader.emit("session-message", serde_json::json!({"connectionId":params.connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}));
                 }
                 Ok(Message::Binary(data)) => {
                     let data = if compact { expand_compact_events(&data) } else { data.to_vec() };
@@ -749,7 +690,7 @@ pub async fn connect_session(
                     let played = soundcore::on_session_binary(&app_for_reader, &data);
                     // 소리를 Rust가 이미 재생했고 창이 보이지 않으면, 화면 표시용 이벤트로 WebView를 깨울 필요가 없다.
                     if played && !window_shown() { continue; }
-                    let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":connection_id, "data":data, "played":played}));
+                    let _ = app_for_reader.emit("session-binary", serde_json::json!({"connectionId":params.connection_id, "data":data, "played":played}));
                 }
                 Ok(Message::Close(frame)) => {
                     close_reason = frame.map(|close| format!("{} ({})", close.reason, close.code)).unwrap_or_else(|| "closed".into());
@@ -771,12 +712,12 @@ pub async fn connect_session(
             cachefile::mark_left(&current_room());
             flush_pending_messages(&app_for_reader);
             diagnostic_log(format!("session socket closed: {close_reason}"));
-            let _ = app_for_reader.emit("session-closed", serde_json::json!({"connectionId":connection_id, "reason":close_reason}));
+            let _ = app_for_reader.emit("session-closed", serde_json::json!({"connectionId":params.connection_id, "reason":close_reason}));
             *guard = None;
         }
     });
     let app_for_ping = app.clone();
-    crate::shim::async_runtime::spawn(async move {
+    async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
             let state = app_for_ping.state::<SessionState>();
@@ -790,7 +731,6 @@ pub async fn connect_session(
             }
         }
     });
-    let _ = response;
     diagnostic_log("session socket connected");
     Ok(initial_messages)
 }
@@ -801,23 +741,13 @@ pub async fn send_session_text(session: std::sync::Arc<SessionState>, text: Stri
     writer.send(Message::Text(text.into())).await.map_err(|e| format!("websocket_send: {e}"))
 }
 
-pub async fn send_session_binary(session: std::sync::Arc<SessionState>, data: Vec<u8>) -> Result<(), String> {
-    let mut guard = session.writer.lock().await;
-    let writer = guard.as_mut().ok_or_else(|| "session_not_connected".to_owned())?;
-    writer.send(Message::Binary(wire_client_events(data).into())).await.map_err(|e| format!("websocket_send: {e}"))
-}
-
 // Rust가 직접 서버로 보내는 텍스트 메시지. 연결되어 있지 않으면 조용히 무시한다.
-pub(crate) async fn send_text(app: &crate::shim::AppHandle, text: String) {
-    let session = app.state::<SessionState>();
-    let mut guard = session.writer.lock().await;
-    if let Some(writer) = guard.as_mut() {
-        let _ = writer.send(Message::Text(text.into())).await;
-    }
+pub(crate) async fn send_text(app: &AppHandle, text: String) {
+    let _ = send_session_text(app.state(), text).await;
 }
 
 // Rust가 직접 서버로 보내는 입력 이벤트. 연결되어 있지 않으면 조용히 무시한다.
-pub(crate) async fn send_binary(app: &crate::shim::AppHandle, data: Vec<u8>) {
+pub(crate) async fn send_binary(app: &AppHandle, data: Vec<u8>) {
     let session = app.state::<SessionState>();
     let mut guard = session.writer.lock().await;
     if let Some(writer) = guard.as_mut() {
@@ -842,8 +772,6 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BuildInfo {
     pub hash: String,
     pub commit_time: Option<u64>,
@@ -879,7 +807,7 @@ async fn find_update(server_url: &str) -> Result<Option<updater::UpdateInfo>, St
 //   status: "downloading"(받는 중) 또는 "error"(실패, 다시 시도 가능)
 static UPDATE_STATE: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 
-pub fn emit_update_state(app: &crate::shim::AppHandle, status: &str, info: &updater::UpdateInfo, error: Option<&str>) {
+pub fn emit_update_state(app: &AppHandle, status: &str, info: &updater::UpdateInfo, error: Option<&str>) {
     let state = serde_json::json!({ "status": status, "info": info, "error": error });
     if let Ok(mut guard) = UPDATE_STATE.lock() { *guard = Some(state.clone()); }
     let _ = app.emit("update-state", state);
@@ -892,7 +820,7 @@ pub fn update_state() -> Option<serde_json::Value> {
 // 앱을 켤 때: 서버에 더 높은 버전이 있으면 자동으로 받아 설치한다. (정식 빌드만)
 // 설치 프로그램이 업데이트에 실패해 이전 버전을 다시 켠 경우(--update-failed)에는 자동으로 하지 않고, 재시도 팝업만 띄운다.
 // 받는 데 실패해도 이전 버전이 계속 실행 중이므로 같은 팝업을 띄운다.
-pub async fn startup_update(app: &crate::shim::AppHandle) -> Option<updater::UpdateInfo> {
+pub async fn startup_update(app: &AppHandle) -> Option<updater::UpdateInfo> {
     if is_dev_build() { return None; }
     let server_url = load_settings().server_url;
     let info = match find_update(&server_url).await {
@@ -912,29 +840,24 @@ pub async fn startup_update(app: &crate::shim::AppHandle) -> Option<updater::Upd
     Some(info)
 }
 
-pub async fn apply_update(app: crate::shim::AppHandle, info: updater::UpdateInfo) -> Result<(), String> {
+pub async fn apply_update(app: AppHandle, info: updater::UpdateInfo) -> Result<(), String> {
     download_and_install(&app, &info).await
 }
 
-pub async fn download_and_install(app: &crate::shim::AppHandle, info: &updater::UpdateInfo) -> Result<(), String> {
+pub async fn download_and_install(app: &AppHandle, info: &updater::UpdateInfo) -> Result<(), String> {
+    let emitter = app.clone();
+    let progress = move |received, total| {
+        let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
+    };
     // Velopack 업데이트: 변경분을 받고 재시작하면서 적용한다. 성공하면 이 프로세스는 여기서 끝난다.
     #[cfg(any(windows, target_os = "macos"))]
     if velopack_update::is_velopack_update(info) {
-        let emitter = app.clone();
-        let result = velopack_update::download_and_restart(&load_settings().server_url, info, move |received, total| {
-            let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
-        })
-        .await;
+        let result = velopack_update::download_and_restart(&load_settings().server_url, info, progress).await;
         if let Err(error) = &result { diagnostic_log(format!("velopack update failed: {error}")); }
         return result;
     }
     let staging = updater::staging_path(&info.url)?;
-    let emitter = app.clone();
-    let downloaded = updater::download(info, &staging, move |received, total| {
-        let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
-    })
-    .await;
-    if let Err(error) = downloaded {
+    if let Err(error) = updater::download(info, &staging, progress).await {
         let _ = fs::remove_file(&staging);
         diagnostic_log(format!("update download failed: {error}"));
         return Err(error);
@@ -944,7 +867,8 @@ pub async fn download_and_install(app: &crate::shim::AppHandle, info: &updater::
         return Err(error);
     }
     diagnostic_log(format!("update installer started: {}", info.version));
-    app.exit(0);
+    // 종료는 UI가 처리한다.
+    let _ = app.emit("exit", serde_json::Value::Null);
     Ok(())
 }
 
@@ -959,7 +883,7 @@ pub fn input_access() -> bool {
 // macOS가 입력 모니터링 답을 아직 기록하지 않았을 때만 시스템 프롬프트를 띄울 수 있다.
 // 한 번 답한 뒤에는 요청해도 아무 일도 없으므로, 그때는 시스템 설정의 입력 모니터링 화면을 직접 연다.
 // 허용 직후에는 입력 감지 스레드가 알아서 이어받는다. 반환값은 요청 뒤 권한 상태다.
-pub async fn request_input_access(app: crate::shim::AppHandle, open_settings: bool) -> Result<bool, String> {
+pub async fn request_input_access(app: AppHandle, open_settings: bool) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         if macos_input::has_input_access() {
@@ -969,7 +893,7 @@ pub async fn request_input_access(app: crate::shim::AppHandle, open_settings: bo
             // The system prompt is only shown when requested from the main thread.
             let (tx, rx) = std::sync::mpsc::channel();
             app.run_on_main_thread(move || { let _ = tx.send(macos_input::request_input_access()); }).map_err(|e| e.to_string())?;
-            let granted = crate::shim::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false)).await.unwrap_or(false);
+            let granted = async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false)).await.unwrap_or(false);
             diagnostic_log(format!("macOS Input Monitoring prompt requested; granted={granted}"));
             return Ok(granted);
         }
@@ -1050,7 +974,7 @@ pub fn save_chat_icon(id: String, png: Vec<u8>) {
 }
 
 // 채팅 알림을 알림 센터에 띄운다.
-pub fn notify_chat(app: &crate::shim::AppHandle, title: &str, body: &str, emoji: &str) {
+pub fn notify_chat(app: &AppHandle, title: &str, body: &str, emoji: &str) {
     let icon = chat_icon_path(emoji);
     #[cfg(windows)]
     {
@@ -1063,13 +987,13 @@ pub fn notify_chat(app: &crate::shim::AppHandle, title: &str, body: &str, emoji:
     show_plugin_notification(app, title, body, icon);
 }
 
-pub fn show_chat_notification(app: crate::shim::AppHandle, title: String, body: String, emoji: Option<String>) {
+pub fn show_chat_notification(app: AppHandle, title: String, body: String, emoji: Option<String>) {
     notify_chat(&app, &title, &body, emoji.as_deref().unwrap_or(""));
 }
 
 // 창이 보이지 않아 WebView가 채팅을 받지 못하는 동안, Rust가 직접 알림을 띄우고 작업표시줄을 점멸한다.
 // 처리했으면 true. (이후 창이 보일 때 화면이 같은 알림을 또 띄우지 않도록 알려 준다)
-pub fn alert_hidden_chat(app: &crate::shim::AppHandle, text: &str) -> bool {
+pub fn alert_hidden_chat(app: &AppHandle, text: &str) -> bool {
     if window_shown() { return false; }
     let Some((nick, body, emoji)) = soundcore::chat_alert(text) else { return false };
     if CHAT_TRAY_NOTIFY.load(Ordering::Relaxed) {
@@ -1095,18 +1019,16 @@ const TOAST_APP_ID: &str = "com.cloudroom.desktop";
 // 설치 여부와 상관없이 되도록 HKCU에 직접 등록한다.
 #[cfg(windows)]
 pub fn register_toast_app_id() {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
-    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let Some(dir) = cache_dir() else { return };
     let icon = dir.join("toast-icon.png");
     let up_to_date = std::fs::read(&icon).map(|bytes| bytes == TRAY_ICON_PNG).unwrap_or(false);
     if !up_to_date && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&icon, TRAY_ICON_PNG).is_err()) {
         return;
     }
-    let key = wide(std::ffi::OsStr::new(&format!(r"Software\Classes\AppUserModelId\{TOAST_APP_ID}")));
+    let key = wide(format!(r"Software\Classes\AppUserModelId\{TOAST_APP_ID}"));
     for (name, value) in [("DisplayName", std::ffi::OsString::from("Cloudroom")), ("IconUri", icon.into_os_string())] {
-        let name = wide(std::ffi::OsStr::new(name));
+        let name = wide(name);
         let value = wide(&value);
         unsafe {
             RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
@@ -1129,7 +1051,7 @@ pub fn show_windows_toast(title: &str, body: &str, icon: Option<PathBuf>) {
 
 // macOS는 알림 플러그인이 알림 이미지를 지원하지 않아 notify-rust를 직접 쓴다. 이미지는 알림 오른쪽에 표시된다.
 #[cfg(target_os = "macos")]
-pub fn show_mac_notification(_app: &crate::shim::AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
+pub fn show_mac_notification(_app: &AppHandle, title: &str, body: &str, icon: Option<PathBuf>) {
     let _ = notify_rust::set_application("com.cloudroom.desktop");
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body);
@@ -1142,7 +1064,7 @@ pub fn show_mac_notification(_app: &crate::shim::AppHandle, title: &str, body: &
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn show_plugin_notification(_app: &crate::shim::AppHandle, title: &str, _body: &str, _icon: Option<PathBuf>) {
+pub fn show_plugin_notification(_app: &AppHandle, title: &str, _body: &str, _icon: Option<PathBuf>) {
     diagnostic_log(format!("chat notification unsupported on this platform: {title}"));
 }
 
@@ -1158,13 +1080,10 @@ pub fn clear_chat_notifications() {
         }
     }
 }
-pub fn set_split_clicks(kinds: Vec<u8>) {
-    input::set_split_clicks(kinds);
-}
 // 서버 연결 확인(10초마다)과 업데이트 확인(6시간마다)은 Rust가 하고, 알릴 일이 생겼을 때만 WebView에 이벤트를 보낸다.
 //  - server-unreachable: 서버가 연속 2번 이상 응답하지 않을 때(그 뒤로 30초마다 다시 알림)
 //  - update-info: 새 업데이트가 있거나 업데이트 정보가 바뀌었을 때
-pub async fn background_checks(app: crate::shim::AppHandle) {
+pub async fn background_checks(app: AppHandle) {
     let mut failures = 0u32;
     let mut ticks = 0u64;
     let mut announced: Option<updater::UpdateInfo> = startup_update(&app).await;
@@ -1172,17 +1091,17 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         ticks += 1;
         // 나간 지 36시간이 지난 구름의 채팅 기록은 앱이 켜져 있는 동안 30분마다 확인해서 지운다. (10초마다 한 칸)
-        if ticks % (cachefile::EXPIRE_INTERVAL_MS / 10_000) == 0 { cachefile::expire_chat_logs(); }
+        if ticks.is_multiple_of(cachefile::EXPIRE_INTERVAL_MS / 10_000) { cachefile::expire_chat_logs(); }
         // 서버 주소는 화면(JS)이 시작할 때 알려 준다.
         let Some(server_url) = soundcore::server_url() else { continue };
-        if ping(&server_url).await {
+        if ping_server(server_url.clone()).await {
             failures = 0;
             UNREACHABLE_FAILURES.store(0, Ordering::Relaxed);
             UNREACHABLE_PENDING.store(false, Ordering::Relaxed);
         } else {
             failures += 1;
             UNREACHABLE_FAILURES.store(failures, Ordering::Relaxed);
-            if failures >= 2 && (failures - 2) % 3 == 0 {
+            if failures >= 2 && (failures - 2).is_multiple_of(3) {
                 if window_shown() {
                     let _ = app.emit("server-unreachable", serde_json::json!({ "failures": failures }));
                 } else {
@@ -1192,7 +1111,7 @@ pub async fn background_checks(app: crate::shim::AppHandle) {
             }
         }
         // 업데이트 확인은 6시간(10초 x 2160)마다. 개발 빌드는 확인하지 않는다.
-        if ticks % UPDATE_CHECK_TICKS == 0 && !is_dev_build() {
+        if ticks.is_multiple_of(UPDATE_CHECK_TICKS) && !is_dev_build() {
             match find_update(&server_url).await {
                 Ok(Some(info)) => {
                     let changed = announced.as_ref().is_none_or(|old| old.version != info.version || old.sha256 != info.sha256 || old.url != info.url);
@@ -1240,17 +1159,15 @@ pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedRece
     let startup = load_settings();
     LOGGING_ENABLED.store(startup.log_enabled, Ordering::Relaxed);
     INPUT_LOGGING_ENABLED.store(startup.input_log_enabled, Ordering::Relaxed);
-    CHAT_TRAY_NOTIFY.store(startup.chat_tray_notify, Ordering::Relaxed);
-    CHAT_TASKBAR_FLASH.store(startup.chat_taskbar_flash, Ordering::Relaxed);
+    set_chat_alerts(startup.chat_tray_notify, startup.chat_taskbar_flash);
     MINIMIZE_TO_TRAY.store(startup.minimize_to_tray, Ordering::Relaxed);
-    MENU_BAR_ONLY_ON_CLOSE.store(startup.menu_bar_only_on_close, Ordering::Relaxed);
-    RANDOM_ALPHA_ROWS.store(startup.random_alpha_rows, Ordering::Relaxed);
+    set_random_alpha_rows(startup.random_alpha_rows);
     let (app, receiver) = shim::init(resources);
     app.manage(SessionState::default());
     app.manage(audio::AudioEngine::new());
     diagnostic_log(format!("application started; diagnostic log: {}", diagnostic_log_path().unwrap_or_default().display()));
     input::start(app.clone());
-    shim::async_runtime::spawn(background_checks(app.clone()));
+    async_runtime::spawn(background_checks(app.clone()));
     (app, receiver)
 }
 

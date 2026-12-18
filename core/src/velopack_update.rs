@@ -152,14 +152,10 @@ enum Answer {
     Cancel,
 }
 
-#[cfg(windows)]
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// "사용자 설정도 삭제할까요?"를 묻는다. [삭제] [유지] [취소]이고, 창을 닫는 것도 취소로 본다. 대화 상자를 띄우지 못하면 지우지 않는다.
 #[cfg(windows)]
 fn ask_delete_user_data() -> Answer {
+    use crate::wide;
     use windows_sys::Win32::{
         Foundation::HWND,
         System::LibraryLoader::{GetProcAddress, LoadLibraryW},
@@ -245,6 +241,7 @@ fn cancel_uninstall() {
 /// TaskDialog를 쓸 수 없을 때의 대체. "예"가 삭제, "아니요"가 유지, "취소"가 제거 취소이다.
 #[cfg(windows)]
 fn fallback_message_box() -> Answer {
+    use crate::wide;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDCANCEL, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNOCANCEL};
     let text = wide("사용자 설정도 삭제할까요?\n\n[예] 삭제   [아니요] 유지   [취소] 제거 취소");
     let title = wide("Cloudroom");

@@ -38,11 +38,10 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     let mut names: Vec<String> = Vec::new();
     if let Ok(devices) = host.output_devices() {
         for device in devices {
-            if let Ok(name) = device.name() {
-                if !names.contains(&name) {
+            if let Ok(name) = device.name()
+                && !names.contains(&name) {
                     names.push(name);
                 }
-            }
         }
     }
     names.into_iter().map(|name| DeviceInfo { id: name.clone(), name }).collect()
@@ -50,13 +49,11 @@ pub fn list_devices() -> Vec<DeviceInfo> {
 
 fn find_device(wanted: &Option<String>) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    if let Some(name) = wanted {
-        if let Ok(mut devices) = host.output_devices() {
-            if let Some(device) = devices.find(|device| device.name().ok().as_deref() == Some(name.as_str())) {
+    if let Some(name) = wanted
+        && let Ok(mut devices) = host.output_devices()
+            && let Some(device) = devices.find(|device| device.name().ok().as_deref() == Some(name.as_str())) {
                 return Some(device);
             }
-        }
-    }
     host.default_output_device()
 }
 
@@ -213,5 +210,11 @@ impl AudioEngine {
         }
         active.push(voice);
         Ok(())
+    }
+}
+
+impl Default for AudioEngine {
+    fn default() -> Self {
+        Self::new()
     }
 }

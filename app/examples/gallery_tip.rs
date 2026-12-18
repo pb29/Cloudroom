@@ -4,9 +4,8 @@ use cloudroom_app::font::AppFont;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use cloudroom_app::ui::style::Unit;
-use cloudroom_app::ui::tip::{tip, Align, Side, TipState, TipStyle, NOTICE_HOLD_MS};
+use cloudroom_app::ui::tip::{on_hover, tip, Align, Side, TipState, TipStyle, NOTICE_HOLD_MS};
 use gpui::*;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -38,8 +37,8 @@ fn items() -> Vec<Item> {
         it("코드 입력 (클릭: 알림)", (120.0, 540.0, 282.0, 80.0), |t| TipStyle::notice(t).place(Above, End, 18.0), "구름 코드를 6자리로 입력해 주세요.", TipState::hover()),
         // 2: 물방울 (.droplet .tip)
         it("", (880.0, 16.0, 35.0, 49.0), |t| TipStyle::surface(t).place(Below, End, 8.0), "설정", TipState::hover()),
-        // 3: 개발 빌드 배지 (.dev-badge .tip)
-        it("개발 빌드", (10.0, 8.0, 110.0, 24.0), |t| TipStyle { bg: rgba_white(), ..TipStyle::surface(t) }.place(Below, Start, 6.0).font(15.0).pre(), "3분 전 빌드\n2026. 11. 11. 오후 3:00", TipState::hover()),
+        // 3: 개발 빌드 배지 (.dev-badge .tip). 바탕은 흰색이다 (style.css L238).
+        it("개발 빌드", (10.0, 8.0, 110.0, 24.0), |t| TipStyle { bg: rgb(0xffffff), ..TipStyle::surface(t) }.place(Below, Start, 6.0).font(15.0).pre(), "3분 전 빌드\n2026. 11. 11. 오후 3:00", TipState::hover()),
         // 4: 코드 복사 (.code-wrap .tip)
         it("K7XM2P", (760.0, 250.0, 110.0, 30.0), |t| TipStyle::hl(t).place(Above, End, 8.0), "클릭해 복사", TipState::hover()),
         // 5: 핀 스위치 (.pin-tip, 클릭: 흔들기)
@@ -55,20 +54,8 @@ fn items() -> Vec<Item> {
     ]
 }
 
-/// .dev-badge .tip 의 흰 배경 (style.css L238).
-fn rgba_white() -> Rgba {
-    rgb(0xffffff).into()
-}
-
 fn find_face() -> FaceFn {
     Rc::new(|f: &Face, _, _| div().size_full().rounded(px(18.0 * f.u)).bg(rgb(0xbbe1fd)).into_any_element())
-}
-
-impl Gallery {
-    fn on_item_hover(&mut self, i: usize, hovered: bool, cx: &mut Context<Self>) {
-        self.items[i].state.set_visible(hovered, Instant::now());
-        cx.notify();
-    }
 }
 
 impl Render for Gallery {
@@ -78,20 +65,18 @@ impl Render for Gallery {
         let mut busy = false;
         // 위쪽 띠는 하늘, 나머지는 구름 색 위에 올려 본다.
         let mut root = div().size_full().relative().bg(theme.sky).app_font()
-            .child(div().absolute().left(px(0.0)).top(px(110.0)).w_full().h(px(582.0)).bg(theme.cloud_base));
-        for i in 0..self.items.len() {
-            self.items[i].state.tick(now);
-            busy |= self.items[i].state.running(now);
-            let (x, y, w, h) = self.items[i].rect;
-            let (label, text) = (self.items[i].label, self.items[i].text);
-            let style = (self.items[i].style)(&theme);
-            let bubble = tip(&self.items[i].state, &style, text, (w, h), 1.0, now);
+            .child(div().absolute().left(px(0.0)).top(px(110.0)).w_full().h(px(582.0)).bg(cloudroom_app::theme::rgba(theme.pal.cloud_base)));
+        for (i, item) in self.items.iter_mut().enumerate() {
+            busy |= item.state.advance(now);
+            let (label, (x, y, w, h)) = (item.label, item.rect);
+            let style = (item.style)(&theme);
+            let bubble = tip(&item.state, &style, item.text, (w, h), 1.0, now);
             let mut anchor = div().id(("anchor", i)).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.on_item_hover(i, *hovered, cx)));
+                .on_hover(on_hover(cx, move |this: &mut Self| &mut this.items[i].state));
             anchor = if i == 0 {
                 anchor.child(self.find.clone())
             } else {
-                anchor.rounded(px(10.0)).bg(rgba_of(&theme)).text_color(theme.hl_text).text_size(px(14.0)).flex().items_center().justify_center().child(label)
+                anchor.rounded(px(10.0)).bg(theme.entry).text_color(theme.hl_text).text_size(px(14.0)).flex().items_center().justify_center().child(label)
             };
             // 알림(1번)은 클릭, 흔들기(5번)는 클릭.
             if i == 1 || i == 5 {
@@ -111,35 +96,23 @@ impl Render for Gallery {
     }
 }
 
-fn rgba_of(theme: &Theme) -> Rgba {
-    theme.entry
-}
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = common::window_options(Some("gallery_tip"), cx);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
+    common::gallery(
+        |cx| common::window_options(Some("gallery_tip"), cx),
+        |_, cx| {
             let find = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.08, 140, Unit::Fixed), find_face()));
             cx.new(|_| Gallery { theme: Theme::get(ThemeId::Cloudroom), items: items(), find })
-        }).expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        },
+        async |cx, shots, gallery| {
             for (name, id) in common::themes() {
-                let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
+                cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.theme = Theme::get(id);
                     for item in g.items.iter_mut() { item.state.force(true); }
                     cx.notify();
                 }));
-                common::wait(cx, 600).await;
-                let p = dir.join(format!("tip_{name}.png"));
-                if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                shots.take(cx, &format!("tip_{name}"), 600).await;
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }

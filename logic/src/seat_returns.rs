@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::settings::Settings;
+use crate::{fields::js_trim, links::percent_decode, settings::Settings};
 
 /// 명시적으로 나갔을 때 서버가 자리를 맡아 두는 시간(ms). server/src/main.rs의 LEAVE_GRACE와 같아야 한다.
 pub const LEFT_GRACE_MS: i64 = 5 * 60 * 1000;
@@ -44,14 +44,9 @@ impl Scope {
     }
 }
 
-/// JS의 trim과 같은 공백 기준.
-fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
-}
-
 /// 현재 설정의 서버 주소와 계정으로 구분 값을 만든다.
 fn scope(settings: &Settings) -> Scope {
-    let address = settings.server_url.trim_matches(is_js_space);
+    let address = js_trim(&settings.server_url);
     let owner = if settings.is_guest {
         "guest".to_string()
     } else {
@@ -193,27 +188,6 @@ fn userinfo_set(b: u8) -> bool {
     path_set(b) || matches!(b, b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
 }
 
-/// 퍼센트 인코딩을 풀어 UTF-8 문자열로 만든다.
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        let hex = |k: usize| bytes.get(i + k).and_then(|&c| char::from(c).to_digit(16));
-        match (b, hex(1), hex(2)) {
-            (b'%', Some(hi), Some(lo)) => {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-            }
-            _ => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 /// IPv4 주소의 한 부분(10진, 0x 16진, 0 시작 8진)을 읽는다.
 fn ipv4_part(part: &str) -> Option<u64> {
     if part.is_empty() {
@@ -238,19 +212,11 @@ fn parse_ipv4(host: &str) -> Result<Option<String>, ()> {
     if parts.last() == Some(&"") && parts.len() > 1 {
         parts.pop();
     }
-    let numeric = |p: &str| ipv4_part(p).is_some();
-    match parts.last() {
-        Some(last) if numeric(last) => {}
-        _ => return Ok(None),
-    }
+    let Some(last) = parts.last().and_then(|p| ipv4_part(p)) else { return Ok(None) };
     if parts.len() > 4 {
         return Err(());
     }
-    let mut numbers = Vec::with_capacity(parts.len());
-    for part in &parts {
-        numbers.push(ipv4_part(part).ok_or(())?);
-    }
-    let Some(last) = numbers.pop() else { return Err(()) };
+    let numbers = parts[..parts.len() - 1].iter().map(|part| ipv4_part(part).ok_or(())).collect::<Result<Vec<u64>, ()>>()?;
     if numbers.iter().any(|&n| n > 255) || last >= 256u64.pow((5 - parts.len()) as u32) {
         return Err(());
     }
@@ -299,15 +265,11 @@ fn normalize_path(path: &str, special: bool) -> String {
         let double = matches!(lower.as_str(), ".." | ".%2e" | "%2e." | "%2e%2e");
         if double {
             segments.pop();
-            if i == last {
-                segments.push(String::new());
-            }
-        } else if single {
-            if i == last {
-                segments.push(String::new());
-            }
-        } else {
+        }
+        if !single && !double {
             segments.push(encode(piece, path_set));
+        } else if i == last {
+            segments.push(String::new());
         }
     }
     format!("/{}", segments.join("/"))
@@ -381,9 +343,7 @@ fn normalize_href(input: &str) -> Option<String> {
             let h = if host_raw.is_empty() { Some(String::new()) } else { parse_host(host_raw) };
             h.map(|h| if h == "localhost" { String::new() } else { h })?
         } else {
-            if host_raw.is_empty() || (userinfo.is_some() && host_raw.is_empty()) {
-                return None;
-            }
+            // 빈 호스트는 None이다.
             parse_host(host_raw)?
         }
     } else {
@@ -512,7 +472,6 @@ mod tests {
             serde_json::json!({"server":"http://127.0.0.1:8080","owner":"guest","code":"ABCDEF","key":"k","public":true,"leftAt":1000,"expiresAt":1000 + LEFT_GRACE_MS})
         );
     }
-
 
     #[test]
     fn invalid_codes_and_empty_keys_are_pruned() {

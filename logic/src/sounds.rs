@@ -1,11 +1,10 @@
-//! 소리 팩 목록 만들기와 소리 재생 계산. (main.js discoverSoundPacks/discoverNotifications/sendSoundCatalog/syncSoundState/receiveSoundEvents/playSound)
+//! 소리 팩 목록 만들기와 백엔드로 보낼 소리 상태. (main.js discoverSoundPacks/discoverNotifications/sendSoundCatalog/syncSoundState)
 //!
-//! 시계, 파일, 난수 원천을 쓰지 않는다. 파일 목록과 pack.json 내용은 호출자가 `(경로, 내용)` 쌍으로 넘기고, 난수는 `Rand`로 받는다.
+//! 시계와 파일을 쓰지 않는다. 파일 목록과 pack.json 내용은 호출자가 `(경로, 내용)` 쌍으로 넘긴다.
 //! 카탈로그 주소는 `snd:<resources/sounds 기준 상대 경로>` 이다. `files[].path`는 백엔드(soundcore.rs)가 `/sounds/<폴더>/<팩>/`을 포함하는지로
 //! 찾으므로 JS와 같이 `../resources/sounds/<상대 경로>` 모양으로 보낸다.
 
-use crate::format::sound_kind_name;
-use crate::room::{DEFAULT_EMOJI, Placement, Rand, RoomState, SpatialSettings, Who, js_num, pick};
+use crate::room::{DEFAULT_EMOJI, RoomState, js_num};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -24,12 +23,6 @@ pub const NO_ORDER: f64 = 9_007_199_254_740_991.0;
 pub const IDLE_CHOICES: [u32; 3] = [15, 30, 60];
 /// 자리비움 기본 시간(분).
 pub const IDLE_DEFAULT: u32 = 30;
-/// 공간 음향 저역 통과의 가장 밝은 쪽(깊이 0) 차단 주파수(Hz). main.js L2615.
-pub const EQ_CUTOFF_NEAR_HZ: f64 = 18_000.0;
-/// 공간 음향 저역 통과의 가장 먼 쪽(깊이 1) 차단 주파수(Hz). main.js L2615.
-pub const EQ_CUTOFF_FAR_HZ: f64 = 5_500.0;
-/// 내 입력을 서버로 보내는 최소 간격(ms). main.js L2650.
-pub const INPUT_SEND_INTERVAL_MS: i64 = 100;
 
 /// 입력 장치 분류. JS의 "Key" | "Mouse" | "Pen".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -70,25 +63,9 @@ impl Category {
     }
 }
 
-/// `resources/sounds` 아래 첫 폴더의 종류: 장치 소리 팩, Notifications, System.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SoundFolder {
-    /// Device_Keyboard / Device_Mouse / Device_Pen.
-    Device(Category),
-    /// Notifications.
-    Notifications,
-    /// System.
-    System,
-}
-
-impl SoundFolder {
-    /// 폴더 이름(대소문자 무시)을 분류한다.
-    pub fn parse(name: &str) -> Option<Self> {
-        if let Some(category) = Category::from_folder(name) { return Some(Self::Device(category)); }
-        if name.eq_ignore_ascii_case(NOTIFICATION_FOLDER) { return Some(Self::Notifications); }
-        if name.eq_ignore_ascii_case(SYSTEM_FOLDER) { return Some(Self::System); }
-        None
-    }
+/// `resources/sounds` 아래 첫 폴더로 쓰는 이름인가 (장치 소리 팩, Notifications, System. 대소문자 무시).
+fn is_sound_folder(name: &str) -> bool {
+    Category::from_folder(name).is_some() || name.eq_ignore_ascii_case(NOTIFICATION_FOLDER) || name.eq_ignore_ascii_case(SYSTEM_FOLDER)
 }
 
 /// 카탈로그를 만들 때의 오류.
@@ -130,11 +107,6 @@ impl SoundFile {
     fn new(rel: String) -> Self {
         let path = format!("{JS_PATH_PREFIX}{rel}");
         Self { url: format!("{SND_SCHEME}{rel}"), lower: path.to_lowercase(), path, rel }
-    }
-
-    /// 어느 폴더(장치/알림/시스템)의 파일인가.
-    pub fn folder(&self) -> Option<SoundFolder> {
-        self.rel.split('/').next().and_then(SoundFolder::parse)
     }
 }
 
@@ -233,7 +205,7 @@ fn sound_rel(path: &str) -> Option<String> {
         &norm[norm.len() - rest.len()..]
     } else {
         let trimmed = norm.trim_start_matches("./").trim_start_matches('/');
-        trimmed.split('/').next().and_then(SoundFolder::parse)?;
+        if !trimmed.split('/').next().is_some_and(is_sound_folder) { return None; }
         trimmed
     };
     let rel = rel.trim_start_matches('/');
@@ -277,11 +249,7 @@ impl SoundCatalog {
         // 장치 팩: <Device_*>/<폴더>/pack.json
         if let (3, Some(category)) = (segments.len(), Category::from_folder(segments[0])) {
             let folder = segments[1];
-            let name = match metadata.get("name") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(other) => localized_name(other),
-                None => String::new(),
-            };
+            let name = metadata.get("name").map(localized_name).unwrap_or_default();
             let display_name = if name.is_empty() { strip_order(folder).to_string() } else { name };
             self.packs.entry(category).or_default().push(Pack { id: strip_order(folder).to_lowercase(), folder: folder.to_string(), order: order_of(folder), display_name });
             return;
@@ -315,16 +283,6 @@ impl SoundCatalog {
             .collect();
         items.sort_by(|a, b| a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal).then_with(|| locale_compare(&a.stem, &b.stem)));
         items
-    }
-
-    /// 모든 소리 파일 (`.wav`).
-    pub fn files(&self) -> &[SoundFile] {
-        &self.files
-    }
-
-    /// 한 폴더의 파일 수.
-    pub fn count_files(&self, folder: SoundFolder) -> usize {
-        self.files.iter().filter(|f| f.folder() == Some(folder)).count()
     }
 
     /// 한 장치의 팩 목록 (순서대로, 오디오가 없는 팩 포함).
@@ -384,18 +342,6 @@ impl SoundCatalog {
     pub fn pack_choices(&self, category: Category) -> Vec<(String, String)> {
         self.packs(category).iter().filter(|p| self.pack_has_audio(category, &p.id)).map(|p| (p.id.clone(), p.display_name.clone())).collect()
     }
-
-    /// 파일 이름 stem에 맞는 파일들 (`dir` 안). matchesStem, main.js L2542.
-    fn matches<'a>(files: &[&'a SoundFile], stem: &str) -> Vec<&'a SoundFile> {
-        let stem = stem.to_lowercase();
-        files.iter().copied().filter(|f| stem_matches(f.lower.rsplit('/').next().unwrap_or(""), &stem)).collect()
-    }
-}
-
-/// 선택된 소리 팩 id: 저장된 값이 비면 첫 선택지.
-// 선택지가 없으면 "". `settings[key] || choices[0][0]`, main.js L1801.
-pub fn selected_pack(choices: &[(String, String)], saved: &str) -> String {
-    if !saved.is_empty() { saved.to_string() } else { choices.first().map(|c| c.0.clone()).unwrap_or_default() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -497,7 +443,7 @@ pub struct AudioSettings {
 
 impl Default for AudioSettings {
     /// 설정 파일에 값이 없을 때의 기본값.
-    // 소리 팩 id는 비어 있다 (`with_default_packs`로 채운다). defaultSoundSettings, main.js L103.
+    // 소리 팩 id는 비어 있다. defaultSoundSettings, main.js L103.
     fn default() -> Self {
         Self {
             volume: 30.0,
@@ -534,54 +480,6 @@ pub fn idle_minutes(setting: f64) -> u32 {
 }
 
 impl AudioSettings {
-    /// 소리 팩 id를 카탈로그의 기본 팩으로 채운 기본 설정.
-    pub fn defaults_for(catalog: &SoundCatalog) -> Self {
-        let mut settings = Self::default();
-        settings.with_default_packs(catalog);
-        settings
-    }
-
-    /// 소리 팩 id를 카탈로그의 기본 팩으로 채운다.
-    pub fn with_default_packs(&mut self, catalog: &SoundCatalog) {
-        self.keyboard_sound = catalog.default_pack(Category::Key);
-        self.mouse_sound = catalog.default_pack(Category::Mouse);
-        self.tablet_sound = catalog.default_pack(Category::Pen);
-    }
-
-    /// 저장된 팩이 사라졌거나 오디오가 없으면 기본 팩으로 바꾼다. 하나라도 바꾸면 true (저장해야 한다). 시작할 때 한 번만 한다. main.js L3213.
-    pub fn correct_packs(&mut self, catalog: &SoundCatalog) -> bool {
-        let mut changed = false;
-        for (category, field) in [(Category::Key, &mut self.keyboard_sound), (Category::Mouse, &mut self.mouse_sound), (Category::Pen, &mut self.tablet_sound)] {
-            if !catalog.pack_has_audio(category, field) {
-                *field = catalog.default_pack(category);
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    /// 설정에서 고른 팩 id.
-    pub fn pack_of(&self, category: Category) -> &str {
-        match category {
-            Category::Key => &self.keyboard_sound,
-            Category::Mouse => &self.mouse_sound,
-            Category::Pen => &self.tablet_sound,
-        }
-    }
-
-    /// 장치별 음량.
-    pub fn device_volume(&self, category: Category) -> f64 {
-        match category {
-            Category::Key => self.keyboard_volume,
-            Category::Mouse => self.mouse_volume,
-            Category::Pen => self.tablet_volume,
-        }
-    }
-
-    /// 공간 음향 설정.
-    pub fn spatial(&self) -> SpatialSettings {
-        SpatialSettings { spatial_audio: self.spatial_audio, channel_balance_enabled: self.channel_balance_enabled, channel_balance: self.channel_balance }
-    }
 }
 
 /// 상태에 실리는 멤버 한 줄. soundcore.rs `MemberSound`.
@@ -664,28 +562,18 @@ pub struct SetSoundStateArgs {
     pub state: SoundStatePayload,
 }
 
-fn non_empty(value: &Option<String>) -> Option<String> {
-    value.clone().filter(|v| !v.is_empty())
-}
-
 /// 지금 설정과 구름 상태로 `set_sound_state` 인자를 만든다.
 // 호출자가 한 틱에 모아 한 번만 보낸다 (JS의 `soundStateQueued`). syncSoundState, main.js L3062.
 pub fn build_sound_state(settings: &AudioSettings, room: &RoomState) -> SetSoundStateArgs {
-    let members = if room.joined {
-        room.members
-            .iter()
-            .map(|m| MemberSoundPayload {
-                slot: m.slot,
-                key: non_empty(&m.key),
-                mouse: non_empty(&m.mouse),
-                pen: non_empty(&m.pen),
-                volume: room.volumes.of(Some(m)),
-                seat: room.seats.get(&m.slot).copied(),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let pack = |id: &Option<String>| id.clone().filter(|v| !v.is_empty());
+    let members = room.members.iter().filter(|_| room.joined).map(|m| MemberSoundPayload {
+        slot: m.slot,
+        key: pack(&m.key),
+        mouse: pack(&m.mouse),
+        pen: pack(&m.pen),
+        volume: room.volumes.of(Some(m)),
+        seat: room.seats.get(&m.slot).copied(),
+    });
     let balance = num_or_zero(settings.channel_balance);
     SetSoundStateArgs {
         state: SoundStatePayload {
@@ -704,7 +592,7 @@ pub fn build_sound_state(settings: &AudioSettings, room: &RoomState) -> SetSound
             tablet_sound: settings.tablet_sound.clone(),
             joined: room.joined,
             idle_minutes: idle_minutes(settings.idle_minutes),
-            members,
+            members: members.collect(),
             emoji: if settings.emoji.is_empty() { DEFAULT_EMOJI.to_string() } else { settings.emoji.clone() },
             mute_others: settings.mute_others,
             mute_on_idle: settings.mute_on_idle,
@@ -736,7 +624,7 @@ pub fn split_click_kinds(catalog: &SoundCatalog, settings: &AudioSettings) -> Ve
         .iter()
         .filter(|(_, category, stem)| {
             let pack = if *category == Category::Mouse { &settings.mouse_sound } else { &settings.keyboard_sound };
-            catalog.pack_has_sound(*category, pack, stem) && catalog.pack_has_sound(*category, pack, &format!("{stem}_hold")) && catalog.pack_has_sound(*category, pack, &format!("{stem}_release"))
+            ["", "_hold", "_release"].iter().all(|suffix| catalog.pack_has_sound(*category, pack, &format!("{stem}{suffix}")))
         })
         .map(|(kind, _, _)| *kind)
         .collect()
@@ -752,328 +640,23 @@ pub struct SetSplitClicksArgs {
 /// 마지막으로 보낸 목록을 기억해 같으면 다시 보내지 않는다 (`splitClicksKey`). 처음에는 빈 목록도 한 번 보낸다.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SplitClicksSync {
-    last_key: Option<String>,
+    last: Option<Vec<i64>>,
 }
 
 impl SplitClicksSync {
     /// 보낼 호출이 있으면 돌려준다.
     pub fn sync(&mut self, catalog: &SoundCatalog, settings: &AudioSettings) -> Option<SetSplitClicksArgs> {
         let kinds = split_click_kinds(catalog, settings);
-        let key = kinds.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        if self.last_key.as_deref() == Some(key.as_str()) { return None; }
-        self.last_key = Some(key);
+        if self.last.as_ref() == Some(&kinds) { return None; }
+        self.last = Some(kinds.clone());
         Some(SetSplitClicksArgs { kinds })
-    }
-
-    /// 보내기에 실패했다. 다음에 다시 보내도록 기억을 지운다.
-    pub fn failed(&mut self) {
-        self.last_key = None;
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// 소리 재생 계산
-// ---------------------------------------------------------------------------------------------------------------------
-
-/// 재생 환경.
-#[derive(Debug, Clone, Copy)]
-pub struct SoundEnv<'a> {
-    /// 소리 카탈로그.
-    pub catalog: &'a SoundCatalog,
-    /// 소리 설정.
-    pub settings: &'a AudioSettings,
-    /// 자리비움 중인가.
-    pub sleeping: bool,
-}
-
-/// `play_sound`의 인자. 위치가 있으면 left/right/azimuth/depth/spread/eq가 같은 단계에 펼쳐진다. main.js L2581.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PlaySoundArgs {
-    /// 재생 주소.
-    pub url: String,
-    /// 이득 0~1.
-    #[serde(serialize_with = "js_num")]
-    pub gain: f64,
-    /// 위치 (알림음과 안내음에는 없다).
-    #[serde(flatten)]
-    pub placement: Option<Placement>,
-}
-
-/// 재생하지 않는 이유.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SkipReason {
-    /// 자리비움 중이고 "자리비움이면 소리 끄기"가 켜져 있다.
-    MutedOnIdle,
-    /// 모르는 소리 번호.
-    UnknownKind,
-    /// hold/release 쌍이 갖춰지지 않은 팩의 release 소리.
-    UnpairedRelease,
-    /// 맞는 파일이 없다. 진단 로그 `sound missing: ...`.
-    Missing {
-        /// 분류.
-        category: Category,
-        /// 팩 id.
-        pack: String,
-        /// 소리 이름.
-        kind: String,
-        /// 찾은 폴더.
-        directory: String,
-    },
-}
-
-impl SkipReason {
-    /// 진단 로그 문구가 있으면 돌려준다.
-    pub fn log_line(&self) -> Option<String> {
-        match self {
-            Self::Missing { category, pack, kind, directory } => Some(format!("sound missing: category={}, pack={pack}, kind={kind}, directory={directory}", category.name())),
-            _ => None,
-        }
-    }
-}
-
-/// 재생하기로 한 소리.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundPlan {
-    /// 고른 파일 주소.
-    pub url: String,
-    /// 최종 소리 이름 (대체되었으면 대체 후 이름).
-    pub name: String,
-    /// 쓴 팩 id.
-    pub pack: String,
-    /// 이득 0~1.
-    pub gain: f64,
-    /// 위치. 자리를 못 구하면 None.
-    pub placement: Option<Placement>,
-    /// 남길 로그 줄 (대체 소리를 쓴 경우).
-    pub notes: Vec<String>,
-}
-
-impl SoundPlan {
-    /// `play_sound` 인자.
-    pub fn args(&self) -> PlaySoundArgs {
-        PlaySoundArgs { url: self.url.clone(), gain: self.gain, placement: self.placement }
-    }
-}
-
-/// 재생 결정.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PlayOutcome {
-    /// 재생한다.
-    Play(SoundPlan),
-    /// 재생하지 않는다.
-    Skip(SkipReason),
-}
-
-fn category_of(kind: i64, name: &str) -> Category {
-    if name == "alpha_fallback" || (40..=49).contains(&kind) {
-        Category::Key
-    } else if kind < 16 {
-        Category::Mouse
-    } else if kind < 32 {
-        Category::Key
-    } else {
-        Category::Pen
-    }
-}
-
-/// JS `[...].sort(() => Math.random() - 0.5)` 대신 Fisher-Yates를 쓴다. (JS의 정렬 기반 섞기는 고르지 않다)
-fn shuffle(items: &mut [&'static str], rng: &mut dyn Rand) {
-    for i in (1..items.len()).rev() {
-        let j = pick(rng, i + 1);
-        items.swap(i, j);
-    }
-}
-
-/// 입력 소리 하나의 파일, 이득, 위치를 정한다. playSound, main.js L2527.
-// `velocity`는 0~255. 자리가 아직 없으면 자리를 맞추는 부작용이 있어 `room`은 가변이다.
-pub fn plan_sound(env: &SoundEnv<'_>, room: &mut RoomState, rng: &mut dyn Rand, who: Who, kind: i64, velocity: f64) -> PlayOutcome {
-    let SoundEnv { catalog, settings, sleeping } = *env;
-    if settings.mute_on_idle && sleeping { return PlayOutcome::Skip(SkipReason::MutedOnIdle); }
-    let Some(base_name) = sound_kind_name(kind) else { return PlayOutcome::Skip(SkipReason::UnknownKind) };
-    let mut name = base_name.to_string();
-    let local = who == Who::Local;
-    let category = category_of(kind, &name);
-    let member = match who {
-        Who::Slot(slot) => room.member(slot),
-        Who::Local => None,
-    };
-    let pack = if local || settings.others_use_my_sounds {
-        settings.pack_of(category).to_string()
-    } else {
-        let from_member = member.and_then(|m| match category {
-            Category::Mouse => m.mouse.as_deref(),
-            Category::Key => m.key.as_deref(),
-            Category::Pen => m.pen.as_deref(),
-        });
-        match from_member.filter(|p| !p.is_empty()) {
-            Some(p) => p.to_string(),
-            None => catalog.default_pack(category),
-        }
-    };
-    let pack_info = catalog.pack_info(category, &pack);
-    let pack_id = pack_info.map_or(pack.as_str(), |p| p.id.as_str()).to_string();
-    let expected_directory = match pack_info {
-        Some(p) => SoundCatalog::pack_dir(category, p),
-        None => format!("/sounds/{}/__missing_pack__/", category.folder()),
-    };
-    let dir_files = catalog.files_in_dir(&expected_directory);
-    let full_stem = format!("{pack_id}_{name}").to_lowercase();
-    let mut notes = Vec::new();
-    let mut found = if name == "alpha_fallback" { Vec::new() } else { SoundCatalog::matches(&dir_files, &full_stem) };
-    // 일부 팩은 mod_esc라는 이름을 쓴다. 이때는 `packId`가 아니라 `pack`을 쓴다 (JS 그대로).
-    if found.is_empty() && name == "mod_escape" {
-        found = SoundCatalog::matches(&dir_files, &format!("{pack}_mod_esc"));
-    }
-    if name.ends_with("_hold") || name.ends_with("_release") {
-        let base = name.strip_suffix("_hold").or_else(|| name.strip_suffix("_release")).unwrap_or(&name).to_string();
-        let has_hold = !SoundCatalog::matches(&dir_files, &format!("{pack_id}_{base}_hold")).is_empty();
-        let has_release = !SoundCatalog::matches(&dir_files, &format!("{pack_id}_{base}_release")).is_empty();
-        if !has_hold || !has_release {
-            if name.ends_with("_release") { return PlayOutcome::Skip(SkipReason::UnpairedRelease); }
-            found = SoundCatalog::matches(&dir_files, &format!("{pack_id}_{base}"));
-            if !found.is_empty() { notes.push(format!("hold/release pair incomplete; using base sound: {name} -> {base}")); }
-        }
-    }
-    let is_alpha_row = matches!(name.as_str(), "alpha_R1" | "alpha_R2" | "alpha_R3" | "alpha_R4");
-    if found.is_empty() && (name == "alpha_fallback" || is_alpha_row) {
-        let mut rows: Vec<&'static str> = vec!["alpha_R1", "alpha_R2", "alpha_R3"];
-        shuffle(&mut rows, rng);
-        if name != "alpha_fallback" {
-            // splice(indexOf(name), 1): alpha_R4는 목록에 없어 indexOf가 -1이고, splice(-1, 1)은 마지막 항목을 지운다. (JS 버그를 그대로 옮김)
-            match rows.iter().position(|row| *row == name) {
-                Some(position) => { rows.remove(position); }
-                None => { rows.pop(); }
-            }
-        }
-        for row in rows {
-            let candidates = SoundCatalog::matches(&dir_files, &format!("{pack}_{row}"));
-            if !candidates.is_empty() {
-                found = candidates;
-                notes.push(format!("alpha sound fallback: {name} -> {row}"));
-                name = row.to_string();
-                break;
-            }
-        }
-    }
-    if found.is_empty() {
-        return PlayOutcome::Skip(SkipReason::Missing { category, pack, kind: name, directory: expected_directory });
-    }
-    found.sort_by(|a, b| locale_compare(&a.path, &b.path));
-    let chosen = found[pick(rng, found.len())];
-    let sender_volume = if local { 1.0 } else { room.volumes.of(member) / 100.0 };
-    let device_volume = settings.device_volume(category);
-    let gain = (settings.volume / 100.0 * device_volume / 100.0 * sender_volume * (velocity / 255.0)).clamp(0.0, 1.0);
-    let url = chosen.url.clone();
-    let placement = room.placement_for(who, &settings.spatial(), rng);
-    PlayOutcome::Play(SoundPlan { url, name, pack, gain, placement, notes })
-}
-
-/// 알림음 재생 계산: 자리비움/음소거/개별 끔이면 None.
-// `force`(미리 듣기)는 그 검사를 건너뛴다. 이득은 스피커 음량 그대로(0이면 재생 안 함). playNotification, main.js L2411.
-pub fn plan_notification(env: &SoundEnv<'_>, id: &str, force: bool) -> Option<PlaySoundArgs> {
-    let settings = env.settings;
-    if !force && settings.mute_on_idle && env.sleeping { return None; }
-    if !force && settings.mute_others && settings.mute_notifications_on_mute { return None; }
-    let url = env.catalog.notification_url(id)?;
-    if !force && settings.notification_sounds.get(id) == Some(&false) { return None; }
-    let gain = (settings.volume / 100.0).clamp(0.0, 1.0);
-    if gain <= 0.0 { return None; }
-    Some(PlaySoundArgs { url: url.to_string(), gain, placement: None })
-}
-
-/// 안내음(음소거/음소거 해제) 재생 계산: 음소거나 알림음 설정과 상관없이 스피커 음량으로.
-// 음량 0이면 None. playSystemSound, main.js L2427.
-pub fn plan_system_sound(env: &SoundEnv<'_>, id: &str) -> Option<PlaySoundArgs> {
-    let url = env.catalog.system_sound_url(id)?;
-    let gain = (env.settings.volume / 100.0).clamp(0.0, 1.0);
-    if gain <= 0.0 { return None; }
-    Some(PlaySoundArgs { url: url.to_string(), gain, placement: None })
-}
-
-/// 공간 음향 저역 통과 차단 주파수(Hz): `18000 * (5500/18000)^depth`. playWebAudio, main.js L2615.
-pub fn eq_cutoff_hz(depth: f64) -> f64 {
-    EQ_CUTOFF_NEAR_HZ * (EQ_CUTOFF_FAR_HZ / EQ_CUTOFF_NEAR_HZ).powf(depth)
-}
-
-/// 받은 소리 이벤트 한 건의 처리 계획.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SoundEvent {
-    /// 보낸 슬롯.
-    pub slot: i64,
-    /// 소리 번호.
-    pub kind: i64,
-    /// 세기 0~255.
-    pub velocity: u8,
-    /// 말하는 중 표시를 켤지. (음소거한 사용자는 켜지 않는다)
-    pub flash: bool,
-    /// 소리를 낼 대상. 내 슬롯이면 `Local`. 낼 필요가 없으면 None.
-    pub play: Option<Who>,
-}
-
-/// 서버의 소리 이벤트 묶음(3바이트: 슬롯, 종류, 세기)을 처리 계획으로 바꾼다.
-// 개발 빌드의 최근 입력 기록(`RecentInputs::record`)은 음소거와 상관없이 모든 이벤트에 한다. receiveSoundEvents, main.js L2508.
-// `played`는 백엔드가 이미 소리를 냈다는 표시. 끝에 3바이트가 안 되는 나머지는 버린다.
-pub fn receive_sound_events(data: &[u8], played: bool, room: &RoomState, settings: &AudioSettings, sleeping: bool) -> Vec<SoundEvent> {
-    let mut out = Vec::new();
-    for triple in data.chunks_exact(3) {
-        let slot = i64::from(triple[0]);
-        let mut event = SoundEvent { slot, kind: i64::from(triple[1]), velocity: triple[2], flash: false, play: None };
-        if room.is_muted(room.member(slot)) {
-            out.push(SoundEvent { flash: false, ..event });
-            continue;
-        }
-        event.flash = true;
-        let mine = slot == room.my_slot;
-        let blocked = played
-            || (mine && (!settings.listen_self || settings.mute_others))
-            || (!mine && settings.mute_others)
-            || (settings.mute_on_idle && sleeping);
-        if !blocked { event.play = Some(if mine { Who::Local } else { Who::Slot(slot) }); }
-        out.push(event);
-    }
-    out
-}
-
-/// 내 키보드/마우스 입력에 대한 할 일.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalInputPlan {
-    /// 내 소리를 JS(UI)가 직접 낸다.
-    pub play_local: bool,
-    /// 내 말하는 중 표시를 켠다.
-    pub flash_self: bool,
-    /// 서버로 입력을 보낸다 (`send_session_binary { data: [kind, velocity] }`).
-    pub send_binary: bool,
-}
-
-/// 입력을 서버로 보내는 간격 제한(100ms)을 기억한다. `lastInputSent`, main.js L2650.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InputGate {
-    last_sent: i64,
-}
-
-/// 입력 세기 `velocity || 255`.
-pub fn local_velocity(velocity: Option<u8>) -> u8 {
-    velocity.filter(|v| *v != 0).unwrap_or(255)
-}
-
-impl InputGate {
-    /// 전역 입력 이벤트 하나를 처리한다.
-    // `sound_done`/`send_done`은 백엔드가 이미 처리했다는 표시. global-input 리스너, main.js L2645.
-    pub fn on_input(&mut self, settings: &AudioSettings, room_connected: bool, room_joined: bool, sound_done: bool, send_done: bool, now_ms: i64) -> LocalInputPlan {
-        let play_local = settings.listen_self && !settings.mute_others && !sound_done;
-        let mut plan = LocalInputPlan { play_local, flash_self: false, send_binary: false };
-        if !room_connected || now_ms - self.last_sent < INPUT_SEND_INTERVAL_MS { return plan; }
-        self.last_sent = now_ms;
-        plan.flash_self = room_joined;
-        plan.send_binary = !send_done;
-        plan
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room::{Member, RoomUpdate, XorShift64};
+    use crate::room::{Member, XorShift64};
 
     const LISTING: &str = include_str!("../testdata/asset-listing.txt");
     const KEY_PLASTIC: &str = include_str!("../../assets/sounds/Device_Keyboard/01_Plastic/pack.json");
@@ -1115,18 +698,20 @@ mod tests {
         SoundCatalog::build(assets).unwrap()
     }
 
-    fn env_of<'a>(c: &'a SoundCatalog, s: &'a AudioSettings, sleeping: bool) -> SoundEnv<'a> {
-        SoundEnv { catalog: c, settings: s, sleeping }
-    }
-
     fn mem(slot: i64, key: Option<&str>) -> Member {
         Member { slot, cid: Some(format!("c{slot}")), nick: Some(format!("n{slot}")), key: key.map(str::to_string), ..Member::default() }
     }
 
     fn room_with(me: i64, members: Vec<Member>) -> RoomState {
         let mut room = RoomState::new();
-        room.on_joined(&RoomUpdate { me: Some(me), host: Some(me), members, ..RoomUpdate::default() }, true, 0, &mut XorShift64(5));
+        (room.joined, room.my_slot, room.host, room.members) = (true, me, me, members);
+        room.sync_seats(&mut XorShift64(5));
         room
+    }
+
+    /// 소리 팩을 카탈로그의 기본 팩으로 채운 설정.
+    fn defaults_for(c: &SoundCatalog) -> AudioSettings {
+        AudioSettings { keyboard_sound: c.default_pack(Category::Key), mouse_sound: c.default_pack(Category::Mouse), tablet_sound: c.default_pack(Category::Pen), ..AudioSettings::default() }
     }
 
     // ---- 실제 자산으로 카탈로그 ----
@@ -1135,12 +720,10 @@ mod tests {
     fn real_assets_counts_per_category() {
         let c = real_catalog();
         // asset-listing.txt 기준 (pack.json 제외한 .wav)
-        assert_eq!(c.count_files(SoundFolder::Device(Category::Key)), 65);
-        assert_eq!(c.count_files(SoundFolder::Device(Category::Mouse)), 36);
-        assert_eq!(c.count_files(SoundFolder::Device(Category::Pen)), 6);
-        assert_eq!(c.count_files(SoundFolder::Notifications), 2);
-        assert_eq!(c.count_files(SoundFolder::System), 2);
-        assert_eq!(c.files().len(), 111, "이모지(assets/…)는 포함하지 않는다");
+        for (folder, count) in [("Device_Keyboard/", 65), ("Device_Mouse/", 36), ("Device_Pen/", 6), ("Notifications/", 2), ("System/", 2)] {
+            assert_eq!(c.files.iter().filter(|f| f.rel.starts_with(folder)).count(), count, "{folder}");
+        }
+        assert_eq!(c.files.len(), 111, "이모지(assets/…)는 포함하지 않는다");
         assert_eq!(c.packs(Category::Key).len(), 3);
         assert_eq!(c.packs(Category::Mouse).len(), 3);
         assert_eq!(c.packs(Category::Pen).len(), 1);
@@ -1175,45 +758,37 @@ mod tests {
     #[test]
     fn real_assets_urls_are_snd_relative_forward_slash() {
         let c = real_catalog();
-        for f in c.files() {
+        for f in &c.files {
             assert!(f.url.starts_with("snd:") && !f.url.contains('\\') && !f.url.starts_with("snd:/"), "{}", f.url);
             assert_eq!(f.url, format!("snd:{}", f.rel));
             assert!(!f.rel.starts_with("resources") && !f.rel.starts_with('/') && f.rel.ends_with(".wav"), "{}", f.rel);
             assert_eq!(f.path, format!("../resources/sounds/{}", f.rel));
-            assert!(f.folder().is_some());
+            assert!(f.rel.split('/').next().is_some_and(is_sound_folder));
         }
-        assert!(c.files().iter().any(|f| f.url == "snd:Device_Keyboard/01_Plastic/plastic_alpha_R1.wav"));
+        assert!(c.files.iter().any(|f| f.url == "snd:Device_Keyboard/01_Plastic/plastic_alpha_R1.wav"));
     }
 
     #[test]
-    fn real_assets_every_pack_has_audio_and_fallback_works() {
+    fn real_assets_every_pack_has_audio() {
         let c = real_catalog();
         for category in Category::ALL {
             for pack in c.packs(category) {
                 assert!(c.pack_has_audio(category, &pack.id), "{category:?} {}", pack.id);
             }
         }
-        let mut s = AudioSettings { keyboard_sound: "gone".into(), mouse_sound: "rubber".into(), tablet_sound: String::new(), ..AudioSettings::default() };
-        assert!(s.correct_packs(&c));
-        assert_eq!((s.keyboard_sound.as_str(), s.mouse_sound.as_str(), s.tablet_sound.as_str()), ("plastic", "rubber", "paper"));
-        assert!(!s.correct_packs(&c));
-        assert_eq!(AudioSettings::defaults_for(&c).keyboard_sound, "plastic");
-        assert_eq!(selected_pack(&c.pack_choices(Category::Key), ""), "plastic");
-        assert_eq!(selected_pack(&c.pack_choices(Category::Key), "walnut"), "walnut");
-        assert_eq!(selected_pack(&[], ""), "");
     }
 
     #[test]
     fn real_assets_split_clicks() {
         let c = real_catalog();
-        let mut s = AudioSettings::defaults_for(&c);
+        let mut s = defaults_for(&c);
         // 플라스틱: 마우스 left/middle/right와 키보드 shift/ctrl/alt에 hold/release가 모두 있다
         assert_eq!(split_click_kinds(&c, &s), [0, 1, 3, 24, 25, 26]);
         // 호두 마우스에도 모두 있다. 고무 마우스는 목록에 따라 달라진다 -> 계산이 일치하는지만 본다
         s.mouse_sound = "walnut".into();
         assert_eq!(split_click_kinds(&c, &s), [0, 1, 3, 24, 25, 26]);
         s.mouse_sound = "rubber".into();
-        let rubber_has = |stem: &str| ["", "_hold", "_release"].iter().all(|suffix| c.files().iter().any(|f| f.rel == format!("Device_Mouse/02_Rubber/rubber_{stem}{suffix}.wav")));
+        let rubber_has = |stem: &str| ["", "_hold", "_release"].iter().all(|suffix| c.files.iter().any(|f| f.rel == format!("Device_Mouse/02_Rubber/rubber_{stem}{suffix}.wav")));
         let expect: Vec<i64> = [(0, "left"), (1, "middle"), (3, "right")].iter().filter(|(_, stem)| rubber_has(stem)).map(|(k, _)| *k).chain([24, 25, 26]).collect();
         assert_eq!(split_click_kinds(&c, &s), expect);
     }
@@ -1232,27 +807,6 @@ mod tests {
         assert_eq!(back, c.payload());
     }
 
-    #[test]
-    fn real_assets_every_kind_finds_a_file_for_default_packs() {
-        let c = real_catalog();
-        let settings = AudioSettings::defaults_for(&c);
-        let env = SoundEnv { catalog: &c, settings: &settings, sleeping: false };
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let mut rng = XorShift64(7);
-        let mut played = 0;
-        for kind in 0..=49 {
-            if sound_kind_name(kind).is_none() { continue; }
-            if let PlayOutcome::Play(plan) = plan_sound(&env, &mut room, &mut rng, Who::Local, kind, 255.0) {
-                assert!(plan.url.starts_with("snd:Device_"), "{}", plan.url);
-                played += 1;
-            }
-        }
-        // 마우스 wheel(2)·펜(32,33) 중 파일이 있는 것은 반드시 재생된다
-        assert!(played >= 30);
-        let PlayOutcome::Play(pen) = plan_sound(&env, &mut room, &mut rng, Who::Local, 32, 255.0) else { panic!("pen_tap") };
-        assert!(pen.url.starts_with("snd:Device_Pen/01_Paper/paper_pen_tap_"), "{}", pen.url);
-    }
-
     // ---- 카탈로그 만들기 (작은 입력) ----
 
     #[test]
@@ -1269,7 +823,7 @@ mod tests {
             ("resources/sounds/Device_Keyboard/01_Plastic/plastic_left.wav", None),
         ])
         .unwrap();
-        let rels: Vec<_> = a.files().iter().map(|f| f.rel.as_str()).collect();
+        let rels: Vec<_> = a.files.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(rels, ["Device_Keyboard/01_Plastic/plastic_left.wav", "Device_Keyboard/01_Plastic/plastic_right.wav", "Device_Keyboard/01_Plastic/plastic_middle.wav", "Device_Keyboard/01_Plastic/plastic_wheel.wav", "Device_Keyboard/01_Plastic/plastic_x.wav"]);
     }
 
@@ -1349,8 +903,7 @@ mod tests {
         assert_eq!(localized_name(&serde_json::json!({"ja": "J"})), "");
         assert_eq!(localized_name(&serde_json::json!(5)), "");
         assert_eq!(Category::from_folder("DEVICE_MOUSE"), Some(Category::Mouse));
-        assert_eq!(SoundFolder::parse("system"), Some(SoundFolder::System));
-        assert_eq!(SoundFolder::parse("nope"), None);
+        assert!(is_sound_folder("system") && !is_sound_folder("nope"));
     }
 
     #[test]
@@ -1401,7 +954,7 @@ mod tests {
         assert_eq!(keys(&json["catalog"]["packs"]["Key"][0]), backend_fields("CatalogPack"));
 
         let room = room_with(1, vec![mem(1, Some("plastic")), mem(2, None)]);
-        let state = serde_json::to_value(build_sound_state(&AudioSettings::defaults_for(&c), &room)).unwrap();
+        let state = serde_json::to_value(build_sound_state(&defaults_for(&c), &room)).unwrap();
         let camel_fields: Vec<String> = { let mut v: Vec<String> = backend_fields("SoundState").iter().map(|f| camel(f)).collect(); v.sort(); v };
         assert_eq!(keys(&state["state"]), camel_fields, "SoundState 필드 이름이 soundcore.rs와 같아야 한다");
         let member_fields: Vec<String> = { let mut v: Vec<String> = backend_fields("MemberSound").iter().map(|f| camel(f)).collect(); v.sort(); v };
@@ -1452,16 +1005,6 @@ mod tests {
     }
 
     #[test]
-    fn play_sound_args_json() {
-        let with = PlaySoundArgs { url: "snd:a.wav".into(), gain: 0.5, placement: Some(Placement { left: 1.0, right: 0.75, azimuth: -1.0, depth: 0.0, spread: 1.0, eq: true }) };
-        assert_eq!(serde_json::to_value(&with).unwrap(), serde_json::json!({"url": "snd:a.wav", "gain": 0.5, "left": 1, "right": 0.75, "azimuth": -1, "depth": 0, "spread": 1, "eq": true}));
-        let without = PlaySoundArgs { url: "snd:a.wav".into(), gain: 1.0, placement: None };
-        assert_eq!(serde_json::to_value(&without).unwrap(), serde_json::json!({"url": "snd:a.wav", "gain": 1}));
-        assert_eq!(serde_json::to_string(&without).unwrap(), r#"{"url":"snd:a.wav","gain":1}"#);
-        assert_eq!(serde_json::to_value(SetSplitClicksArgs { kinds: vec![0, 3] }).unwrap(), serde_json::json!({"kinds": [0, 3]}));
-    }
-
-    #[test]
     fn audio_settings_deserialize_from_settings_json() {
         let s: AudioSettings = serde_json::from_str(r#"{"volume":50,"keyboardSound":"walnut","listenSelf":true,"notificationSounds":{"cloud_chat":false},"idleMinutes":60,"unrelated":1}"#).unwrap();
         assert_eq!((s.volume, s.keyboard_sound.as_str(), s.listen_self, s.idle_minutes), (50.0, "walnut", true, 60.0));
@@ -1485,8 +1028,6 @@ mod tests {
         assert_eq!(sync.sync(&c, &s), None, "같은 목록은 다시 보내지 않는다");
         let other = AudioSettings { mouse_sound: "nope".into(), ..s.clone() };
         assert_eq!(sync.sync(&c, &other), Some(SetSplitClicksArgs { kinds: vec![24] }));
-        sync.failed();
-        assert_eq!(sync.sync(&c, &other), Some(SetSplitClicksArgs { kinds: vec![24] }), "실패하면 다시 보낸다");
         // 처음에는 빈 목록도 한 번 보낸다
         let mut fresh = SplitClicksSync::default();
         let empty = AudioSettings::default();
@@ -1496,293 +1037,5 @@ mod tests {
         assert!(!c.pack_has_sound(Category::Mouse, "plastic", "left_h"));
         assert!(c.pack_has_sound(Category::Mouse, "plastic", "right_hold"));
         assert!(!c.pack_has_sound(Category::Pen, "plastic", "left"));
-    }
-
-    // ---- 재생 계산 ----
-
-    fn full_pack_catalog() -> SoundCatalog {
-        mini(&[
-            "Device_Keyboard/01_Plastic/plastic_alpha_R1.wav", "Device_Keyboard/01_Plastic/plastic_alpha_R2.wav", "Device_Keyboard/01_Plastic/plastic_alpha_R3.wav",
-            "Device_Keyboard/01_Plastic/plastic_mod_esc.wav", "Device_Keyboard/01_Plastic/plastic_mod_space_2.wav", "Device_Keyboard/01_Plastic/plastic_mod_space.wav",
-            "Device_Keyboard/01_Plastic/plastic_mod_shift.wav", "Device_Keyboard/01_Plastic/plastic_mod_shift_hold.wav",
-            "Device_Keyboard/01_Plastic/plastic_mod_ctrl.wav", "Device_Keyboard/01_Plastic/plastic_mod_ctrl_hold.wav", "Device_Keyboard/01_Plastic/plastic_mod_ctrl_release.wav",
-            "Device_Mouse/01_Plastic/plastic_left.wav", "Device_Mouse/01_Plastic/plastic_left_hold.wav", "Device_Mouse/01_Plastic/plastic_left_release.wav",
-            "Device_Mouse/01_Plastic/plastic_right.wav", "Device_Mouse/01_Plastic/plastic_right_release.wav",
-        ])
-    }
-
-    fn plain_settings(c: &SoundCatalog) -> AudioSettings {
-        AudioSettings { volume: 100.0, keyboard_volume: 100.0, mouse_volume: 100.0, tablet_volume: 100.0, ..AudioSettings::defaults_for(c) }
-    }
-
-    fn play(c: &SoundCatalog, s: &AudioSettings, room: &mut RoomState, who: Who, kind: i64, velocity: f64) -> PlayOutcome {
-        let env = SoundEnv { catalog: c, settings: s, sleeping: false };
-        plan_sound(&env, room, &mut XorShift64(11), who, kind, velocity)
-    }
-
-    fn url_of(outcome: PlayOutcome) -> String {
-        match outcome {
-            PlayOutcome::Play(plan) => plan.url,
-            PlayOutcome::Skip(reason) => panic!("skipped: {reason:?}"),
-        }
-    }
-
-    #[test]
-    fn gain_formula_and_clamp() {
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None), mem(1, None)]);
-        let mut s = plain_settings(&c);
-        s.volume = 50.0;
-        s.mouse_volume = 80.0;
-        s.keyboard_volume = 40.0;
-        let gain = |o: PlayOutcome| match o { PlayOutcome::Play(p) => p.gain, other => panic!("{other:?}") };
-        let expected = 50.0 / 100.0 * 80.0 / 100.0 * 1.0 * (128.0 / 255.0);
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Local, 0, 128.0)), expected);
-        // 키보드 장치 음량, 다른 사람 음량
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Local, 44, 255.0)), 50.0 / 100.0 * 40.0 / 100.0 * 1.0 * 1.0);
-        room.set_user_volume(1, 50.0);
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Slot(1), 0, 255.0)), 50.0 / 100.0 * 80.0 / 100.0 * 0.5 * 1.0);
-        // 내 소리는 내 사용자 음량을 쓰지 않는다
-        room.set_user_volume(0, 10.0);
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Local, 0, 255.0)), 50.0 / 100.0 * 80.0 / 100.0);
-        // 음량 0이면 0, 100%를 넘기면 1로 자른다
-        s.volume = 0.0;
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Local, 0, 255.0)), 0.0);
-        s.volume = 500.0;
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Local, 0, 255.0)), 1.0);
-        // 목록에 없는 슬롯은 사용자 음량 100%
-        s.volume = 50.0;
-        assert_eq!(gain(play(&c, &s, &mut room, Who::Slot(9), 0, 255.0)), 50.0 / 100.0 * 80.0 / 100.0);
-    }
-
-    #[test]
-    fn placement_in_plan() {
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None), mem(1, None)]);
-        room.seats.insert(1, 3);
-        let s = plain_settings(&c);
-        let PlayOutcome::Play(local) = play(&c, &s, &mut room, Who::Local, 0, 255.0) else { panic!() };
-        assert_eq!(local.placement, Some(crate::room::local_placement(&s.spatial())));
-        let PlayOutcome::Play(other) = play(&c, &s, &mut room, Who::Slot(1), 0, 255.0) else { panic!() };
-        let p = other.placement.unwrap();
-        assert!((p.left - 40.0 / 60.0).abs() < 1e-12 && p.right == 1.0 && p.azimuth == 1.0 && p.depth == 0.0 && p.spread == 1.0 && p.eq);
-        // 자리가 없고 목록에도 없는 슬롯: 위치 없음
-        let PlayOutcome::Play(unknown) = play(&c, &s, &mut room, Who::Slot(9), 0, 255.0) else { panic!() };
-        assert_eq!(unknown.placement, None);
-        assert_eq!(serde_json::to_value(unknown.args()).unwrap().as_object().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn eq_cutoff_values() {
-        assert_eq!(eq_cutoff_hz(0.0), 18_000.0);
-        assert!((eq_cutoff_hz(1.0) - 5_500.0).abs() < 1e-9);
-        assert!((eq_cutoff_hz(0.5) - (18_000.0f64 * 5_500.0).sqrt()).abs() < 1e-6);
-    }
-
-    #[test]
-    fn variants_and_escape_alias() {
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let s = plain_settings(&c);
-        // mod_space(44)는 plastic_mod_space와 plastic_mod_space_2 중 하나
-        let urls: std::collections::BTreeSet<String> = (0..20)
-            .map(|seed| {
-                let env = SoundEnv { catalog: &c, settings: &s, sleeping: false };
-                url_of(plan_sound(&env, &mut room, &mut XorShift64(seed + 1), Who::Local, 44, 255.0))
-            })
-            .collect();
-        assert_eq!(urls.into_iter().collect::<Vec<_>>(), ["snd:Device_Keyboard/01_Plastic/plastic_mod_space.wav", "snd:Device_Keyboard/01_Plastic/plastic_mod_space_2.wav"]);
-        // mod_escape(23) -> plastic_mod_esc
-        assert_eq!(url_of(play(&c, &s, &mut room, Who::Local, 23, 255.0)), "snd:Device_Keyboard/01_Plastic/plastic_mod_esc.wav");
-        // 모르는 번호
-        assert_eq!(play(&c, &s, &mut room, Who::Local, 6, 255.0), PlayOutcome::Skip(SkipReason::UnknownKind));
-    }
-
-    #[test]
-    fn hold_release_pairing() {
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let s = plain_settings(&c);
-        // left: 일반+hold+release 모두 있음 -> hold(11)와 release(8)는 자기 소리
-        assert!(url_of(play(&c, &s, &mut room, Who::Local, 11, 255.0)).ends_with("plastic_left_hold.wav"));
-        assert!(url_of(play(&c, &s, &mut room, Who::Local, 8, 255.0)).ends_with("plastic_left_release.wav"));
-        // right: hold가 없어 쌍이 아님 -> release(10)는 소리 없음, hold(13)는 일반 소리로 대체
-        assert_eq!(play(&c, &s, &mut room, Who::Local, 10, 255.0), PlayOutcome::Skip(SkipReason::UnpairedRelease));
-        let PlayOutcome::Play(plan) = play(&c, &s, &mut room, Who::Local, 13, 255.0) else { panic!() };
-        assert!(plan.url.ends_with("plastic_right.wav"));
-        assert_eq!(plan.notes, ["hold/release pair incomplete; using base sound: right_hold -> right"]);
-        // mod_shift: hold만 있고 release 없음 -> hold(19)가 일반 소리로 대체 (hold 파일이 있어도 JS는 그렇게 한다)
-        assert!(url_of(play(&c, &s, &mut room, Who::Local, 19, 255.0)).ends_with("plastic_mod_shift.wav"));
-        assert_eq!(play(&c, &s, &mut room, Who::Local, 46, 255.0), PlayOutcome::Skip(SkipReason::UnpairedRelease));
-        // 쌍이 완전한 ctrl
-        assert!(url_of(play(&c, &s, &mut room, Who::Local, 20, 255.0)).ends_with("plastic_mod_ctrl_hold.wav"));
-    }
-
-    #[test]
-    fn alpha_rows_fall_back_to_other_rows() {
-        // R4 파일은 없다 -> R1~R3 중 하나로 대체
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let s = plain_settings(&c);
-        let PlayOutcome::Play(plan) = play(&c, &s, &mut room, Who::Local, 43, 255.0) else { panic!() };
-        assert!(plan.name.starts_with("alpha_R") && plan.name != "alpha_R4");
-        assert_eq!(plan.notes.len(), 1);
-        // alpha_fallback(49)은 처음부터 대체 경로
-        let PlayOutcome::Play(plan) = play(&c, &s, &mut room, Who::Local, 49, 255.0) else { panic!() };
-        assert!(["alpha_R1", "alpha_R2", "alpha_R3"].contains(&plan.name.as_str()));
-        // R1이 없는 팩에서 R1을 누르면 자기 자신(R1)은 후보에서 빠진다
-        let c2 = mini(&["Device_Keyboard/01_Plastic/plastic_alpha_R2.wav"]);
-        let s2 = plain_settings(&c2);
-        let PlayOutcome::Play(plan) = play(&c2, &s2, &mut room, Who::Local, 40, 255.0) else { panic!() };
-        assert_eq!(plan.name, "alpha_R2");
-    }
-
-    #[test]
-    fn alpha_r4_fallback_drops_last_row_js_bug() {
-        // 파일이 R3만 있다. R4 -> JS는 splice(-1,1)로 섞인 목록의 마지막을 지우므로, R3가 마지막에 오는 섞기에서는 소리가 없다.
-        let c = mini(&["Device_Keyboard/01_Plastic/plastic_alpha_R3.wav"]);
-        let s = plain_settings(&c);
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let (mut played, mut silent) = (0, 0);
-        for seed in 1..200u64 {
-            let env = SoundEnv { catalog: &c, settings: &s, sleeping: false };
-            match plan_sound(&env, &mut room, &mut XorShift64(seed), Who::Local, 43, 255.0) {
-                PlayOutcome::Play(_) => played += 1,
-                PlayOutcome::Skip(SkipReason::Missing { .. }) => silent += 1,
-                other => panic!("{other:?}"),
-            }
-        }
-        assert!(played > 0 && silent > 0, "R3가 마지막에 섞이면 지워져 소리가 안 난다: played={played} silent={silent}");
-        // R1~R3를 누르는 경우는 자기 자신만 빠지므로 R3 파일이 있으면 R1을 눌러도 항상 난다
-        for seed in 1..50u64 {
-            let env = SoundEnv { catalog: &c, settings: &s, sleeping: false };
-            assert!(matches!(plan_sound(&env, &mut room, &mut XorShift64(seed), Who::Local, 40, 255.0), PlayOutcome::Play(_)));
-        }
-    }
-
-    #[test]
-    fn pack_choice_rules() {
-        let c = SoundCatalog::build([
-            ("Device_Mouse/01_Plastic/pack.json", Some(br#"{}"#.as_slice())),
-            ("Device_Mouse/02_Metal/pack.json", Some(br#"{}"#.as_slice())),
-            ("Device_Keyboard/01_Plastic/pack.json", Some(br#"{}"#.as_slice())),
-            ("Device_Mouse/01_Plastic/plastic_left.wav", None),
-            ("Device_Mouse/02_Metal/metal_left.wav", None),
-            ("Device_Keyboard/01_Plastic/plastic_alpha_R1.wav", None),
-        ])
-        .unwrap();
-        let mut s = plain_settings(&c);
-        let mut room = room_with(0, vec![mem(0, None), { let mut m = mem(1, None); m.mouse = Some("metal".into()); m }, { let mut m = mem(2, None); m.mouse = Some("ghost".into()); m }, mem(3, None)]);
-        // 남의 소리는 그 사람이 고른 팩, 모르면 기본 팩, 없는 팩이면 소리 없음(백엔드와 다르다)
-        assert!(url_of(play(&c, &s, &mut room, Who::Slot(1), 0, 255.0)).contains("Device_Mouse/02_Metal/metal_left"));
-        assert!(url_of(play(&c, &s, &mut room, Who::Slot(3), 0, 255.0)).contains("Device_Mouse/01_Plastic/plastic_left"));
-        let ghost = play(&c, &s, &mut room, Who::Slot(2), 0, 255.0);
-        assert!(matches!(&ghost, PlayOutcome::Skip(SkipReason::Missing { pack, directory, .. }) if pack == "ghost" && directory == "/sounds/Device_Mouse/__missing_pack__/"));
-        assert!(matches!(ghost, PlayOutcome::Skip(ref r) if r.log_line().unwrap().starts_with("sound missing: category=Mouse, pack=ghost, kind=left")));
-        // othersUseMySounds면 남의 소리도 내 팩
-        s.others_use_my_sounds = true;
-        s.mouse_sound = "metal".into();
-        assert!(url_of(play(&c, &s, &mut room, Who::Slot(3), 0, 255.0)).contains("Device_Mouse/02_Metal/metal_left"));
-        // 저장된 내 팩이 사라졌다면 시작할 때 고친다
-        s.mouse_sound = "gone".into();
-        assert!(s.correct_packs(&c));
-        assert_eq!(s.mouse_sound, "plastic");
-    }
-
-    #[test]
-    fn mute_on_idle_blocks_input_sounds() {
-        let c = full_pack_catalog();
-        let mut room = room_with(0, vec![mem(0, None)]);
-        let s = AudioSettings { mute_on_idle: true, ..plain_settings(&c) };
-        let env = SoundEnv { catalog: &c, settings: &s, sleeping: true };
-        assert_eq!(plan_sound(&env, &mut room, &mut XorShift64(1), Who::Local, 0, 255.0), PlayOutcome::Skip(SkipReason::MutedOnIdle));
-        let awake = SoundEnv { sleeping: false, ..env };
-        assert!(matches!(plan_sound(&awake, &mut room, &mut XorShift64(1), Who::Local, 0, 255.0), PlayOutcome::Play(_)));
-    }
-
-    #[test]
-    fn notification_and_system_plans() {
-        let c = real_catalog();
-        let mut s = AudioSettings { volume: 40.0, ..AudioSettings::defaults_for(&c) };
-        let plan = plan_notification(&env_of(&c, &s, false), "cloud_chat", false).unwrap();
-        assert_eq!((plan.url.as_str(), plan.gain, plan.placement), ("snd:Notifications/01_cloud_chat.wav", 0.4, None));
-        assert!(plan_notification(&env_of(&c, &s, false), "missing", false).is_none());
-        s.notification_sounds.insert("cloud_chat".into(), false);
-        assert!(plan_notification(&env_of(&c, &s, false), "cloud_chat", false).is_none());
-        assert!(plan_notification(&env_of(&c, &s, false), "cloud_chat", true).is_some(), "미리 듣기는 개별 끔을 무시");
-        s.notification_sounds.clear();
-        s.mute_on_idle = true;
-        assert!(plan_notification(&env_of(&c, &s, true), "cloud_enter", false).is_none());
-        assert!(plan_notification(&env_of(&c, &s, true), "cloud_enter", true).is_some());
-        s.mute_on_idle = false;
-        s.mute_others = true;
-        assert!(plan_notification(&env_of(&c, &s, false), "cloud_enter", false).is_some(), "음소거만으로는 알림음을 끄지 않는다");
-        s.mute_notifications_on_mute = true;
-        assert!(plan_notification(&env_of(&c, &s, false), "cloud_enter", false).is_none());
-        // 음량 0이면 미리 듣기도 없다
-        s.volume = 0.0;
-        assert!(plan_notification(&env_of(&c, &s, false), "cloud_enter", true).is_none());
-        // 안내음은 음소거 설정과 무관
-        s.volume = 150.0;
-        let sys = plan_system_sound(&env_of(&c, &s, true), "mute").unwrap();
-        assert_eq!((sys.url.as_str(), sys.gain), ("snd:System/mute.wav", 1.0));
-        s.volume = 0.0;
-        assert!(plan_system_sound(&env_of(&c, &s, false), "mute").is_none());
-        assert!(plan_system_sound(&env_of(&c, &s, false), "missing").is_none());
-    }
-
-    // ---- 받은 소리 이벤트 ----
-
-    #[test]
-    fn receive_events_table() {
-        let c = full_pack_catalog();
-        let mut room = room_with(2, vec![mem(1, None), mem(2, None), mem(3, None)]);
-        room.set_user_volume(3, 0.0);
-        let s = plain_settings(&c);
-        // 슬롯1(남), 슬롯2(나), 슬롯3(음소거), 슬롯9(목록에 없음); 마지막 2바이트는 버린다
-        let data = [1, 0, 200, 2, 0, 200, 3, 0, 200, 9, 3, 7, 5, 5];
-        let events = receive_sound_events(&data, false, &room, &s, false);
-        let summary: Vec<_> = events.iter().map(|e| (e.slot, e.flash, e.play)).collect();
-        assert_eq!(summary, [(1, true, Some(Who::Slot(1))), (2, true, None), (3, false, None), (9, true, Some(Who::Slot(9)))]);
-        assert_eq!((events[3].kind, events[3].velocity), (3, 7));
-        // 내 소리 듣기를 켜면 Local
-        let listen = AudioSettings { listen_self: true, ..s.clone() };
-        let events = receive_sound_events(&[2, 1, 99], false, &room, &listen, false);
-        assert_eq!(events[0].play, Some(Who::Local));
-        // 음소거(muteOthers)면 남의 소리도 내 소리도 없지만 표시는 켠다
-        let muted = AudioSettings { mute_others: true, listen_self: true, ..s.clone() };
-        let events = receive_sound_events(&[1, 0, 1, 2, 0, 1], false, &room, &muted, false);
-        assert!(events.iter().all(|e| e.flash && e.play.is_none()));
-        // 이미 백엔드가 재생했다
-        let events = receive_sound_events(&[1, 0, 1], true, &room, &s, false);
-        assert!(events[0].flash && events[0].play.is_none());
-        // 자리비움 + 자리비움이면 소리 끄기
-        let idle = AudioSettings { mute_on_idle: true, ..s.clone() };
-        assert!(receive_sound_events(&[1, 0, 1], false, &room, &idle, true)[0].play.is_none());
-        assert!(receive_sound_events(&[1, 0, 1], false, &room, &idle, false)[0].play.is_some());
-        assert!(receive_sound_events(&[], false, &room, &s, false).is_empty());
-        assert!(receive_sound_events(&[1, 2], false, &room, &s, false).is_empty());
-    }
-
-    #[test]
-    fn local_input_gate() {
-        let s = AudioSettings { listen_self: true, ..AudioSettings::default() };
-        let mut gate = InputGate::default();
-        let p = gate.on_input(&s, true, true, false, false, 1000);
-        assert_eq!(p, LocalInputPlan { play_local: true, flash_self: true, send_binary: true });
-        // 100ms 안에는 소리만, 표시와 전송은 건너뛴다
-        let p = gate.on_input(&s, true, true, false, false, 1099);
-        assert_eq!(p, LocalInputPlan { play_local: true, flash_self: false, send_binary: false });
-        let p = gate.on_input(&s, true, true, true, true, 1100);
-        assert_eq!(p, LocalInputPlan { play_local: false, flash_self: true, send_binary: false });
-        // 연결이 없으면 소리만
-        let p = gate.on_input(&s, false, false, false, false, 5000);
-        assert_eq!(p, LocalInputPlan { play_local: true, flash_self: false, send_binary: false });
-        // 연결만 되고 입장 전이면 표시 없이 전송
-        let p = gate.on_input(&AudioSettings::default(), true, false, false, false, 6000);
-        assert_eq!(p, LocalInputPlan { play_local: false, flash_self: false, send_binary: true });
-        let muted = AudioSettings { listen_self: true, mute_others: true, ..AudioSettings::default() };
-        assert!(!InputGate::default().on_input(&muted, true, true, false, false, 100).play_local);
-        assert_eq!((local_velocity(None), local_velocity(Some(0)), local_velocity(Some(9))), (255, 255, 9));
     }
 }

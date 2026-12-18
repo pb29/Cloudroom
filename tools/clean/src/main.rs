@@ -8,6 +8,7 @@
 //!  1. deps의 빌드 결과 중 크레이트 버전이 Cargo.lock에 없는 것 (의존성을 올리거나 내린 뒤에 남은 옛 버전).
 //!  2. deps의 빌드 결과 중 작업공간 소스 파일이 사라진 것 (없어지거나 이름이 바뀐 크레이트, 예제, 시험).
 //!  3. incremental의 폴더 중 이름이 가리키는 크레이트나 대상이 더 이상 없는 것.
+//!
 //! 같은 크레이트가 기능이나 프로필이 달라 여러 벌 있는 것은 어느 쪽이 쓰이는지 알 수 없으므로 지우지 않는다.
 use std::{
     collections::{HashMap, HashSet},
@@ -38,12 +39,11 @@ pub fn read_lock(text: &str) -> (HashSet<String>, HashSet<String>) {
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("name = \"") {
             name = value.strip_suffix('"').map(str::to_owned);
-        } else if let Some(value) = line.strip_prefix("version = \"") {
-            if let (Some(name), Some(version)) = (name.as_ref(), value.strip_suffix('"')) {
+        } else if let Some(value) = line.strip_prefix("version = \"")
+            && let (Some(name), Some(version)) = (name.as_ref(), value.strip_suffix('"')) {
                 versions.insert(format!("{name}-{version}"));
                 names.insert(name.replace('-', "_"));
             }
-        }
     }
     (versions, names)
 }
@@ -73,41 +73,17 @@ pub fn registry_component(dep_info: &str) -> Option<String> {
 /// 의존 정보(.d)에서 첫 소스 파일 경로(.rs)를 찾는다. 빌드 폴더 안의 생성 파일은 건너뛴다.
 pub fn first_source(dep_info: &str, target_dir: &Path) -> Option<PathBuf> {
     let target = target_dir.to_string_lossy().replace('\\', "/");
-    for token in dep_info.split_whitespace() {
-        let token = token.trim_end_matches(':');
-        if !token.ends_with(".rs") {
-            continue;
-        }
+    dep_info.split_whitespace().map(|token| token.trim_end_matches(':')).filter(|token| token.ends_with(".rs")).find(|token| {
         let normalized = token.replace('\\', "/");
-        if normalized.starts_with(&target) || normalized.contains("/target/") {
-            continue;
-        }
-        return Some(PathBuf::from(token));
-    }
-    None
+        !normalized.starts_with(&target) && !normalized.contains("/target/")
+    }).map(PathBuf::from)
 }
 
 /// 프로필 폴더(예: target/debug, target/x86_64-pc-windows-msvc/dist)를 모두 찾는다.
 fn profile_dirs(target: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir(target) else { return found };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.join("deps").is_dir() && path.join(".fingerprint").is_dir() {
-            found.push(path);
-        } else if let Ok(inner) = fs::read_dir(&path) {
-            for sub in inner.flatten() {
-                let sub = sub.path();
-                if sub.join("deps").is_dir() && sub.join(".fingerprint").is_dir() {
-                    found.push(sub);
-                }
-            }
-        }
-    }
-    found
+    let children = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+    let is_profile = |dir: &PathBuf| dir.join("deps").is_dir() && dir.join(".fingerprint").is_dir();
+    children(target).into_iter().flat_map(|path| if is_profile(&path) { vec![path] } else { children(&path).into_iter().filter(is_profile).collect() }).collect()
 }
 
 /// deps 안에서 지울 단위를 모은다.
@@ -211,8 +187,7 @@ fn main() {
         eprintln!("cloudroom-clean: Cargo.lock에서 읽은 크레이트가 너무 적어 아무것도 지우지 않았습니다.");
         std::process::exit(1);
     }
-    let mut known = names;
-    known.extend(targets);
+    let known = &names | &targets;
     let mut removed = 0u64;
     let mut count = 0usize;
     for profile in profile_dirs(&target) {

@@ -7,12 +7,10 @@
 pub const USERNAME_MAX: usize = 32;
 /// 비밀번호 입력칸 최대 길이 (maxlength, UTF-16 유닛).
 pub const PASSWORD_MAX: usize = 32;
-/// 로그인/비밀번호 확인 단계의 검증 상한 (UTF-16 유닛).
+/// 로그인/비밀번호 확인 단계의 입력칸 최대 길이이자 검증 상한 (UTF-16 유닛).
 pub const LOGIN_PASSWORD_MAX: usize = 128;
 /// 사용자명 입력칸 최대 길이 (maxlength, UTF-16 유닛).
 pub const HANDLE_MAX: usize = 16;
-/// 별명 입력칸 최대 길이 (maxlength, UTF-16 유닛). 실제 검증 상한은 코드 포인트 128개.
-pub const NICKNAME_INPUT_MAX_UNITS: usize = 512;
 /// 별명 검증 상한 (코드 포인트, `Array.from(trimmed).length`).
 pub const NICKNAME_MAX_CODE_POINTS: usize = 128;
 /// 구름 코드 길이 (UTF-16 유닛, `code.length !== 6`).
@@ -33,9 +31,11 @@ impl PromptStep {
     /// 입력칸 maxlength (UTF-16 유닛).
     pub fn max_len(self) -> usize {
         match self {
-            Self::Username | Self::Password | Self::PasswordConfirm => 32,
-            Self::Login => 128,
-            Self::Handle => 16,
+            Self::Username => USERNAME_MAX,
+            Self::Password | Self::PasswordConfirm => PASSWORD_MAX,
+            Self::Login => LOGIN_PASSWORD_MAX,
+            Self::Handle => HANDLE_MAX,
+            // 검증 상한은 코드 포인트 128개지만 입력칸은 넉넉히 받는다.
             Self::Nickname => 512,
         }
     }
@@ -78,8 +78,6 @@ pub enum FieldError {
     NicknameTooLong,
     /// 별명에 제어 문자 또는 방향 제어 문자가 있음.
     NicknameForbiddenChar,
-    /// 구름 코드가 6자리(UTF-16 유닛)가 아님.
-    RoomCodeLength,
 }
 
 impl FieldError {
@@ -96,7 +94,6 @@ impl FieldError {
             Self::HandleFormat => PromptStep::Handle.hint(),
             Self::NicknameEmpty | Self::NicknameForbiddenChar => PromptStep::Nickname.hint(),
             Self::NicknameTooLong => "별명은 최대 128자까지 설정할 수 있습니다.",
-            Self::RoomCodeLength => "구름 코드를 6자리로 입력해 주세요.",
         }
     }
 }
@@ -154,71 +151,50 @@ pub fn normalize_live(step: PromptStep, raw: &str) -> String {
     }
 }
 
-/// ID 검증: `/^[a-z0-9_.]{3,32}$/`. 허용 문자가 모두 ASCII라 글자 수 = UTF-16 유닛 수.
+fn check(ok: bool, error: FieldError) -> Result<(), FieldError> {
+    if ok { Ok(()) } else { Err(error) }
+}
+
+/// `/^[a-z0-9_.]{3,max}$/`. 허용 문자가 모두 ASCII라 글자 수 = UTF-16 유닛 수.
+fn is_id(value: &str, max: usize) -> bool {
+    (3..=max).contains(&code_point_len(value)) && value.chars().all(is_id_char)
+}
+
+/// ID 검증: `/^[a-z0-9_.]{3,32}$/`.
 pub fn validate_username(value: &str) -> Result<(), FieldError> {
-    let n = value.chars().count();
-    if (3..=USERNAME_MAX).contains(&n) && value.chars().all(is_id_char) {
-        Ok(())
-    } else {
-        Err(FieldError::UsernameFormat)
-    }
+    check(is_id(value, USERNAME_MAX), FieldError::UsernameFormat)
 }
 
 /// 사용자명 검증: `/^[a-z0-9_.]{3,16}$/`.
 pub fn validate_handle(value: &str) -> Result<(), FieldError> {
-    let n = value.chars().count();
-    if (3..=HANDLE_MAX).contains(&n) && value.chars().all(is_id_char) {
-        Ok(())
-    } else {
-        Err(FieldError::HandleFormat)
-    }
+    check(is_id(value, HANDLE_MAX), FieldError::HandleFormat)
 }
 
 /// 비밀번호 입력 단계 검증 (promptValid): 길이만 본다. UTF-16 유닛 8~32.
 pub fn validate_password_input(value: &str) -> Result<(), FieldError> {
-    let n = utf16_len(value);
-    if (8..=PASSWORD_MAX).contains(&n) {
-        Ok(())
-    } else {
-        Err(FieldError::PasswordLength)
-    }
+    check((8..=PASSWORD_MAX).contains(&utf16_len(value)), FieldError::PasswordLength)
 }
 
 /// 비밀번호 제출 검증: 길이, 출력 가능한 ASCII만, 영문+숫자 포함 순서로 검사한다. (submitPrompt)
 pub fn validate_password_submit(value: &str) -> Result<(), FieldError> {
     validate_password_input(value)?;
-    if value.is_empty() || !value.chars().all(|c| ('\u{21}'..='\u{7e}').contains(&c)) {
-        return Err(FieldError::PasswordChars);
-    }
-    if !value.chars().any(|c| c.is_ascii_alphabetic()) || !value.chars().any(|c| c.is_ascii_digit()) {
-        return Err(FieldError::PasswordWeak);
-    }
-    Ok(())
+    check(value.chars().all(|c| c.is_ascii_graphic()), FieldError::PasswordChars)?;
+    check(value.chars().any(|c| c.is_ascii_alphabetic()) && value.chars().any(|c| c.is_ascii_digit()), FieldError::PasswordWeak)
 }
 
 /// 비밀번호 확인 단계 입력 검증: 비어 있지 않고 128 유닛 이하 (UTF-16).
 pub fn validate_confirm_input(value: &str) -> Result<(), FieldError> {
-    let n = utf16_len(value);
-    if n > 0 && n <= LOGIN_PASSWORD_MAX {
-        Ok(())
-    } else {
-        Err(FieldError::ConfirmLength)
-    }
+    check((1..=LOGIN_PASSWORD_MAX).contains(&utf16_len(value)), FieldError::ConfirmLength)
 }
 
 /// 비밀번호 확인 제출 검증: 처음 입력한 비밀번호와 같아야 한다.
 pub fn validate_confirm_match(value: &str, original: &str) -> Result<(), FieldError> {
-    if value == original { Ok(()) } else { Err(FieldError::PasswordMismatch) }
+    check(value == original, FieldError::PasswordMismatch)
 }
 
 /// 로그인 비밀번호 검증: 비어 있지 않고 128 유닛 이하 (UTF-16).
 pub fn validate_login_password(value: &str) -> Result<(), FieldError> {
-    let n = utf16_len(value);
-    if n > 0 && n <= LOGIN_PASSWORD_MAX {
-        Ok(())
-    } else {
-        Err(FieldError::LoginLength)
-    }
+    check((1..=LOGIN_PASSWORD_MAX).contains(&utf16_len(value)), FieldError::LoginLength)
 }
 
 /// 별명에 쓸 수 없는 문자: C0, DEL, C1 제어 문자와 U+202A~202E, U+2066~2069 방향 제어.
@@ -266,12 +242,6 @@ pub fn validate_step(step: PromptStep, value: &str) -> Result<(), FieldError> {
 /// 구름 코드 정규화: `trim().toUpperCase()`. 대문자화로 길이가 변할 수 있다(예: ß -> SS).
 pub fn normalize_room_code(raw: &str) -> String {
     js_trim(raw).to_uppercase()
-}
-
-/// 구름 코드 검증: 정규화 후 UTF-16 유닛 6개여야 한다. 허용 문자 검사는 JS에 없다.
-pub fn validate_room_code(raw: &str) -> Result<String, FieldError> {
-    let code = normalize_room_code(raw);
-    if utf16_len(&code) == ROOM_CODE_LEN { Ok(code) } else { Err(FieldError::RoomCodeLength) }
 }
 
 /// 쉼표 구분 단어 목록 파싱. 공백과 따옴표를 벗기고 빈 항목은 버린다. (main.js 인라인은 `split(",")`, txt 파일은 `'a', 'b'` 형식)
@@ -466,7 +436,6 @@ mod tests {
         assert_eq!(FieldError::PasswordChars.message(), "비밀번호에 사용할 수 없는 문자가 있어요.");
         assert_eq!(FieldError::PasswordWeak.message(), "영문과 숫자를 포함해주세요.");
         assert_eq!(FieldError::PasswordMismatch.message(), "비밀번호가 일치하지 않아요.");
-        assert_eq!(FieldError::RoomCodeLength.message(), "구름 코드를 6자리로 입력해 주세요.");
         assert_eq!(FieldError::UsernameFormat.message(), "3~32자, 영문, 숫자, 밑줄, 마침표만 사용할 수 있습니다.");
         assert_eq!(FieldError::HandleFormat.message(), "3~16자, 영문, 숫자, 밑줄, 마침표만 사용할 수 있습니다.");
         assert_eq!(FieldError::PasswordLength.message(), "8~32자, 영문과 숫자를 포함해야 하며 특수문자도 사용할 수 있습니다.");
@@ -479,19 +448,12 @@ mod tests {
 
     #[test]
     fn room_code() {
-        assert_eq!(validate_room_code("abc123"), Ok("ABC123".to_string()));
-        assert_eq!(validate_room_code("  abc123 \n"), Ok("ABC123".to_string()));
-        assert_eq!(validate_room_code("abc12"), Err(FieldError::RoomCodeLength));
-        assert_eq!(validate_room_code("abc1234"), Err(FieldError::RoomCodeLength));
-        assert_eq!(validate_room_code(""), Err(FieldError::RoomCodeLength));
-        // 허용 문자 검사는 JS에 없다 (서버가 거른다): 한글 6자도 통과
-        assert_eq!(validate_room_code("가나다라마바"), Ok("가나다라마바".to_string()));
+        assert_eq!(normalize_room_code("abc123"), "ABC123");
+        assert_eq!(normalize_room_code("  abc123 \n"), "ABC123");
         // 대문자화로 길이가 바뀐다: ß -> SS 이므로 "ßabcd"(5) -> "SSABCD"(6)
-        assert_eq!(validate_room_code("ßabcd"), Ok("SSABCD".to_string()));
-        // UTF-16 기준: 이모지 3개 = 6유닛
-        assert!(validate_room_code("😀😀😀").is_ok());
+        assert_eq!(normalize_room_code("ßabcd"), "SSABCD");
         // 내부 공백은 그대로 둔다
-        assert_eq!(validate_room_code("ab cd1"), Ok("AB CD1".to_string()));
+        assert_eq!(normalize_room_code("ab cd1"), "AB CD1");
     }
 
     #[test]

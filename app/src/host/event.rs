@@ -54,10 +54,6 @@ pub(super) fn of_startup(effect: &startup::Effect) -> Option<HostEvent> {
         E::Toast(text) => Some(HostEvent::Toast(text.clone())),
         E::RefreshUpdatePopup | E::MountDevBadge { .. } => Some(HostEvent::OverlaysChanged),
         E::OpenChangelog { index } => Some(HostEvent::OpenChangelog { index: *index }),
-        // 테마는 뿌리 화면이, 트레이와 시스템 시작은 플랫폼 셸이 설정을 보고 스스로 맞춘다.
-        E::ApplyTheme | E::ListenSystemTheme | E::SetStartWithSystem { .. } | E::SetMinimizeToTray { .. } => None,
-        // 네이티브에서는 할 일이 없다.
-        E::MigrateLegacyChatCache | E::ArmAudioUnlock | E::SetMinWindowSize { .. } => None,
         // 호스트가 한다.
         E::GetDiagnosticLogPath { .. }
         | E::InstallEventListeners { .. }
@@ -128,8 +124,6 @@ pub(super) fn of_session(effect: &session::Effect) -> Option<HostEvent> {
         E::View(V::ReturnDialog(open)) => Some(HostEvent::ReturnDialog(*open)),
         // 화면은 호스트가 바뀔 때마다 통째로 맞춘다. 연결 끊김 창은 `Screen::offline`을 본다.
         E::View(V::Render | V::UpdateSessionView { .. }) | E::ShowOffline { .. } | E::ClearOffline => None,
-        // 네이티브에서는 할 일이 없다.
-        E::UnlockAudio => None,
         // 호스트가 한다. 채팅과 프로필, 입력 소리는 호스트가 처리한 뒤 따로 알린다.
         E::Connect(_)
         | E::Disconnect { .. }

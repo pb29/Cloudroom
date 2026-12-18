@@ -16,13 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::account::{
-    ApiError, Method, OFFLINE_CHECK_MS, SESSION_EXPIRED, TimerId, has_text, left_seat_valid,
-    read, truthy_string,
+    ApiError, Method, OFFLINE_CHECK_MS, SESSION_EXPIRED, TimerId, has_text, left_seat_valid, read, seat_resumable, truthy_string,
 };
 use crate::changelog::{ChangelogEntry, plan_launch};
 use crate::fields::{PromptStep, js_trim};
-use crate::seat_returns::{LEFT_GRACE_MS, find_return_seat, remember_seat, return_seats};
-use crate::settings::Settings;
+use crate::seat_returns::{find_return_seat, remember_seat, return_seats};
+use crate::settings::{DEFAULT_SERVER_URL, Settings};
 
 /// 앱 버전을 읽지 못했을 때의 기본값 (`let appVersion = "0.1.0"`, L241).
 pub const DEFAULT_APP_VERSION: &str = "0.1.0";
@@ -30,12 +29,6 @@ pub const DEFAULT_APP_VERSION: &str = "0.1.0";
 pub const BALANCE_MIN: f64 = 55.0;
 /// 채널 밸런스 최대 (L34).
 pub const BALANCE_MAX: f64 = 90.0;
-/// 최소 창 크기를 정하는 기준 크기 (W, H, L10-L11)와 비율 (MIN_FIT, L390).
-pub const STAGE_W: f64 = 951.0;
-/// 기준 높이.
-pub const STAGE_H: f64 = 692.0;
-/// 최소 창 크기 비율.
-pub const MIN_FIT: f64 = 0.75;
 /// 채팅 알림 아이콘 만들기를 미루는 시간 ms (L3225).
 pub const CHAT_ICON_DELAY_MS: u64 = 3000;
 
@@ -160,7 +153,7 @@ pub struct UpdateStateData {
 
 /// 팝업 상태 (`updateStatus`, L239).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateStatus {
+enum UpdateStatus {
     /// 새 버전 안내.
     Idle,
     /// 받는 중.
@@ -238,8 +231,6 @@ pub enum Input {
     UpdateProgress { received: f64, total: f64 },
     /// 업데이트 버튼. 구름 안이면 그 구름 코드를 함께 준다 (`sessionJoined && roomCode`).
     StartUpdate { room_code: Option<String> },
-    /// 연결 끊김 재시도에서 서버에 닿았을 때 `startFlow`를 다시 한다 (L3288).
-    StartFlow,
     /// 타이머가 울림.
     Timer(TimerId),
     /// 호스트가 연결 끊김 팝업 상태를 알림.
@@ -267,28 +258,14 @@ pub enum Effect {
     MarkNoticeSeen(Notice),
     /// 설정 저장 (invoke `save_settings` + syncSplitClicks + syncSoundState, L3045). `request`가 있으면 끝난 뒤 `Done`.
     Persist { request: Option<u64> },
-    /// 예전 채팅 기록을 localStorage에서 `import_chat_cache`로 옮긴다 (L1213).
-    MigrateLegacyChatCache,
-    /// invoke `set_min_window_size` (applyMinWindowSize, L391). 기다리지 않는다.
-    SetMinWindowSize { width: u32, height: u32 },
-    /// 테마를 칠한다 (applyTheme, L329).
-    ApplyTheme,
-    /// 시스템 라이트/다크 변경을 듣는다 (`systemTheme`일 때만 반응, L3207).
-    ListenSystemTheme,
     /// invoke `set_sound_catalog` 뒤 소리 상태를 보낸다 (L3209). 기다리지 않는다.
     SendSoundCatalog,
-    /// 첫 pointerdown에서 `listenSelf`면 오디오를 깨운다 (L3210).
-    ArmAudioUnlock,
     /// invoke `list_output_devices` (loadAudioDevices, L3087).
     ListOutputDevices { request: u64 },
     /// 설정 창의 출력 장치 목록 (저장된 장치가 목록에 없으면 맨 앞에 끼워 넣은 것).
     SetAudioDevices(Vec<OutputDevice>),
     /// invoke `set_output_device` (applyAudioOutput, L3123).
     SetOutputDevice { request: u64, name: Option<String> },
-    /// invoke `set_minimize_to_tray` (L3220).
-    SetMinimizeToTray { request: u64, enabled: bool },
-    /// invoke `set_start_with_system` (L3222). 기다리지 않는다.
-    SetStartWithSystem { enabled: bool },
     /// invoke `set_chat_alerts` (syncChatAlerts, L1149). 기다리지 않는다.
     SetChatAlerts { tray: bool, flash: bool },
     /// 지연 뒤 채팅 알림 아이콘을 만든다 (ensureChatIcons, L1154).
@@ -347,7 +324,7 @@ pub enum FirstView {
 // ---------------------------------------------------------------------------------------------
 
 /// 응답을 기다리는 위치.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     LogPath,
     Listeners,
@@ -360,7 +337,6 @@ enum Step {
     Devices,
     AudioOutput,
     SoundPersist,
-    Tray,
     Alpha,
     SeenPersist,
     Resume,
@@ -411,25 +387,9 @@ impl Startup {
         }
     }
 
-    /// 요청 번호 시작값을 정한다. 계정 쪽과 겹치지 않게 호스트가 쓴다.
-    pub fn with_first_request(mut self, first: u64) -> Self {
-        self.next_request = first;
-        self
-    }
-
-    /// 읽은 앱 버전.
-    pub fn app_version(&self) -> &str {
-        &self.app_version
-    }
-
     /// 개발 빌드 해시. 정식 빌드는 "".
     pub fn build_hash(&self) -> &str {
         &self.build_hash
-    }
-
-    /// 열린 패치노트의 시작 위치.
-    pub fn changelog_index(&self) -> Option<usize> {
-        self.changelog_index
     }
 
     /// 시작 직후 처음 보인 화면. 아직 정해지지 않았으면 None.
@@ -437,33 +397,15 @@ impl Startup {
         self.first_view.as_ref()
     }
 
-    /// 업데이트 팝업 상태.
-    pub fn update_status(&self) -> UpdateStatus {
-        self.status
-    }
-
-    /// 받기 진행률 (0-100).
-    pub fn update_progress(&self) -> u32 {
-        self.progress
-    }
-
-    /// 새 업데이트 정보.
-    pub fn update_info(&self) -> Option<&UpdateInfo> {
-        self.info.as_ref()
-    }
-
     /// 업데이트 팝업 (updatePopupMarkup, L2924). 정보가 없으면 팝업이 없다.
     pub fn update_popup(&self) -> Option<UpdatePopupView> {
         self.info.as_ref()?;
-        let busy = self.status == UpdateStatus::Downloading;
-        let text = if busy {
-            if self.progress >= 100 { "설치하고 다시 시작하는 중...".to_string() } else { format!("업데이트 받는 중... {}%", self.progress) }
-        } else if self.status == UpdateStatus::Error {
-            "업데이트에 실패했어요.".to_string()
-        } else {
-            "새로운 버전을 사용할 수 있어요.".to_string()
+        let (text, button) = match self.status {
+            UpdateStatus::Downloading if self.progress >= 100 => ("설치하고 다시 시작하는 중...".to_string(), None),
+            UpdateStatus::Downloading => (format!("업데이트 받는 중... {}%", self.progress), None),
+            UpdateStatus::Error => ("업데이트에 실패했어요.".to_string(), Some("다시 시도")),
+            UpdateStatus::Idle => ("새로운 버전을 사용할 수 있어요.".to_string(), Some("업데이트")),
         };
-        let button = if busy { None } else if self.status == UpdateStatus::Error { Some("다시 시도") } else { Some("업데이트") };
         Some(UpdatePopupView { text, button })
     }
 
@@ -481,16 +423,16 @@ impl Startup {
 
     /// 입력 하나를 처리하고 호스트가 실행할 효과를 돌려준다.
     pub fn handle(&mut self, now_ms: i64, prefs: &mut Settings, input: Input) -> Vec<Effect> {
+        if !self.expected(&input) {
+            return Vec::new();
+        }
         match input {
             Input::Begin => {
                 // L3160: 진단 로그 위치부터 확인한다.
                 let request = self.alloc(Step::LogPath);
                 vec![Effect::GetDiagnosticLogPath { request }]
             }
-            Input::LogPath { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::LogPath)) {
-                    return Vec::new();
-                }
+            Input::LogPath { result, .. } => {
                 let mut fx = Vec::new();
                 match result {
                     // 설정을 읽기 전이라 logEnabled는 항상 false다 (JS 그대로).
@@ -503,10 +445,7 @@ impl Startup {
                 fx
             }
             Input::Done { request, result } => self.done(now_ms, prefs, request, result),
-            Input::VersionKnown { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::Version)) {
-                    return Vec::new();
-                }
+            Input::VersionKnown { result, .. } => {
                 let mut fx = Vec::new();
                 match result {
                     Ok(v) => self.app_version = v,
@@ -516,10 +455,7 @@ impl Startup {
                 fx.push(Effect::AppBuild { request });
                 fx
             }
-            Input::BuildKnown { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::Build)) {
-                    return Vec::new();
-                }
+            Input::BuildKnown { result, .. } => {
                 let mut fx = Vec::new();
                 match result {
                     Ok(info) => self.build_hash = info.and_then(|i| i.hash).unwrap_or_default(),
@@ -532,16 +468,8 @@ impl Startup {
                 fx.push(Effect::ListenUpdateProgress { request });
                 fx
             }
-            Input::SettingsLoaded { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::Settings)) {
-                    return Vec::new();
-                }
-                self.settings_loaded(now_ms, prefs, result)
-            }
-            Input::DevicesListed { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::Devices)) {
-                    return Vec::new();
-                }
+            Input::SettingsLoaded { result, .. } => self.settings_loaded(now_ms, prefs, result),
+            Input::DevicesListed { result, .. } => {
                 let mut fx = Vec::new();
                 match result {
                     Ok(mut list) => {
@@ -561,40 +489,17 @@ impl Startup {
                 fx.push(Effect::SetOutputDevice { request, name });
                 fx
             }
-            Input::Resumed { request, joined } => {
-                if !self.take(request, |s| matches!(s, Step::Resume)) {
-                    return Vec::new();
-                }
-                if joined {
-                    // L3236: 성공하면 startFlow를 건너뛴다.
-                    self.first_view = Some(FirstView::Session);
-                    return Vec::new();
-                }
-                self.start_flow(prefs)
+            Input::Resumed { joined: true, .. } => {
+                // L3236: 성공하면 startFlow를 건너뛴다.
+                self.first_view = Some(FirstView::Session);
+                Vec::new()
             }
-            Input::PingFinished { request, reachable } => {
-                if !self.take(request, |s| matches!(s, Step::Ping)) {
-                    return Vec::new();
-                }
-                self.after_ping(prefs, reachable)
-            }
-            Input::ApiFinished { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::ApiMe)) {
-                    return Vec::new();
-                }
-                self.after_me(prefs, result)
-            }
+            Input::Resumed { joined: false, .. } => vec![self.start_flow(prefs)],
+            Input::PingFinished { reachable, .. } => self.after_ping(prefs, reachable),
+            Input::ApiFinished { result, .. } => self.after_me(prefs, result),
             Input::UpdateChecked { request, result } => self.update_checked(prefs, request, result),
-            Input::UpdateStateFetched { request, result } => {
-                if !self.take(request, |s| matches!(s, Step::StartupUpdateState)) {
-                    return Vec::new();
-                }
-                // L3298: 오류는 삼킨다.
-                match result {
-                    Ok(state) => self.apply_update_state(state),
-                    Err(_) => Vec::new(),
-                }
-            }
+            // L3298: 오류는 삼킨다.
+            Input::UpdateStateFetched { result, .. } => self.apply_update_state(result.unwrap_or_default()),
             Input::UpdateApplied { request, result } => self.update_applied(prefs, request, result),
             Input::UpdateInfo(info) => self.apply_update_info(info),
             Input::UpdateState(state) => self.apply_update_state(state),
@@ -604,16 +509,12 @@ impl Startup {
                 if self.status == UpdateStatus::Downloading { vec![Effect::RefreshUpdatePopup] } else { Vec::new() }
             }
             Input::StartUpdate { room_code } => self.start_update(now_ms, prefs, room_code),
-            Input::StartFlow => self.start_flow(prefs),
-            Input::CheckForUpdate => self.check_for_update(prefs),
-            Input::Timer(TimerId::OfflineCheck) => {
-                if !self.offline {
-                    self.offline = true;
-                    return vec![Effect::ShowOffline];
-                }
-                Vec::new()
+            Input::CheckForUpdate => self.check_for_update(prefs).into_iter().collect(),
+            Input::Timer(TimerId::OfflineCheck) if !self.offline => {
+                self.offline = true;
+                vec![Effect::ShowOffline]
             }
-            Input::Timer(TimerId::Lock) => Vec::new(),
+            Input::Timer(_) => Vec::new(),
             Input::OfflineChanged(offline) => {
                 self.offline = offline;
                 Vec::new()
@@ -621,14 +522,44 @@ impl Startup {
         }
     }
 
-    /// 요청 번호가 기대한 위치의 것이면 꺼내고 true.
-    fn take(&mut self, request: u64, expect: impl Fn(&Step) -> bool) -> bool {
-        if self.pending.get(&request).is_some_and(&expect) {
-            self.pending.remove(&request);
-            true
-        } else {
-            false
+    /// 한 위치에서만 기다리는 응답이면 그 위치의 요청 번호일 때만 꺼내고 true. 그 밖의 입력은 항상 true.
+    fn expected(&mut self, input: &Input) -> bool {
+        let (request, step) = match input {
+            Input::LogPath { request, .. } => (request, Step::LogPath),
+            Input::VersionKnown { request, .. } => (request, Step::Version),
+            Input::BuildKnown { request, .. } => (request, Step::Build),
+            Input::SettingsLoaded { request, .. } => (request, Step::Settings),
+            Input::DevicesListed { request, .. } => (request, Step::Devices),
+            Input::Resumed { request, .. } => (request, Step::Resume),
+            Input::PingFinished { request, .. } => (request, Step::Ping),
+            Input::ApiFinished { request, .. } => (request, Step::ApiMe),
+            Input::UpdateStateFetched { request, .. } => (request, Step::StartupUpdateState),
+            _ => return true,
+        };
+        let known = self.pending.get(request) == Some(&step);
+        if known {
+            self.pending.remove(request);
         }
+        known
+    }
+
+    /// 처음 보이는 화면을 입력 단계로 정하고 연다.
+    fn first_prompt(&mut self, step: PromptStep, error: &str) -> Effect {
+        self.first_view = Some(FirstView::Prompt(step, error.to_string()));
+        Effect::ShowPrompt { step, error: error.to_string() }
+    }
+
+    /// 처음 보이는 화면을 홈으로 정하고 들어간다.
+    fn first_home(&mut self) -> Effect {
+        self.first_view = Some(FirstView::Home);
+        Effect::EnterHome
+    }
+
+    /// 처음 보이는 화면을 연결 끊김 팝업으로 정하고 띄운다.
+    fn first_offline(&mut self) -> Effect {
+        self.offline = true;
+        self.first_view = Some(FirstView::Offline);
+        Effect::ShowOffline
     }
 
     // ----- initialize 단계 -----
@@ -654,15 +585,9 @@ impl Startup {
                 fx.push(Effect::LoadSettings { request });
             }
             Step::MigratePersist => fx.extend(self.after_migration(now_ms, prefs)),
-            Step::HexPersist => fx.extend(self.load_devices()),
-            Step::AudioOutput => fx.extend(self.after_audio(now_ms, prefs)),
-            Step::SoundPersist => fx.extend(self.minimize_to_tray(prefs)),
-            Step::Tray => {
-                if let Err(e) = result {
-                    fx.push(Effect::Console(e));
-                }
-                fx.extend(self.after_tray(prefs));
-            }
+            Step::HexPersist => fx.push(self.load_devices()),
+            Step::AudioOutput => fx.extend(self.after_audio(prefs)),
+            Step::SoundPersist => fx.extend(self.after_sounds(prefs)),
             Step::Alpha => {
                 if let Err(e) = result {
                     fx.push(Effect::Console(e));
@@ -671,19 +596,9 @@ impl Startup {
             }
             Step::SeenPersist => fx.extend(self.after_seen(now_ms, prefs)),
             Step::UpdatePersist => fx.extend(self.begin_download(prefs)),
-            Step::MePersist { home } => {
-                if home {
-                    self.first_view = Some(FirstView::Home);
-                    fx.push(Effect::EnterHome);
-                } else {
-                    self.first_view = Some(FirstView::Prompt(PromptStep::Nickname, String::new()));
-                    fx.push(Effect::ShowPrompt { step: PromptStep::Nickname, error: String::new() });
-                }
-            }
-            Step::ExpiredPersist => {
-                self.first_view = Some(FirstView::Prompt(PromptStep::Username, SESSION_EXPIRED.to_string()));
-                fx.push(Effect::ShowPrompt { step: PromptStep::Username, error: SESSION_EXPIRED.to_string() });
-            }
+            Step::MePersist { home: true } => fx.push(self.first_home()),
+            Step::MePersist { home: false } => fx.push(self.first_prompt(PromptStep::Nickname, "")),
+            Step::ExpiredPersist => fx.push(self.first_prompt(PromptStep::Username, SESSION_EXPIRED)),
             _ => {}
         }
         fx
@@ -718,12 +633,8 @@ impl Startup {
             }
         }
         let muted = std::mem::take(&mut prefs.muted_users);
-        if !muted.is_empty() {
-            for uid in muted {
-                prefs.user_volumes.insert(uid, 0);
-            }
-            migrated = true;
-        }
+        migrated |= !muted.is_empty();
+        prefs.user_volumes.extend(muted.into_iter().map(|uid| (uid, 0)));
         if migrated {
             fx.push(self.persist(Step::MigratePersist));
         } else {
@@ -737,52 +648,39 @@ impl Startup {
         let mut fx = Vec::new();
         // returnSeats(settings): 만료된 자리를 지운다. 예전 클라이언트의 돌아갈 키를 자리 기록으로 옮긴다.
         return_seats(prefs, now_ms);
-        if let (Some(left_at), Some(code), Some(key)) = (prefs.left_at.filter(|&t| t != 0), prefs.resume_code.clone(), prefs.resume_key.clone())
-            && !code.is_empty()
-            && !key.is_empty()
+        if seat_resumable(now_ms, prefs)
+            && let (Some(left_at), Some(code), Some(key)) = (prefs.left_at, prefs.resume_code.clone(), prefs.resume_key.clone())
+            && find_return_seat(prefs, Some(&code), now_ms).is_none()
         {
-            let found = find_return_seat(prefs, Some(&code), now_ms).is_some();
-            // 유예 시간을 늘리지 않고 옮긴다 (L3194).
-            if !found && now_ms - left_at < LEFT_GRACE_MS {
-                remember_seat(prefs, &code, &key, false, true, left_at);
-            }
+            remember_seat(prefs, &code, &key, false, true, left_at); // 유예 시간을 늘리지 않는다 (L3194).
         }
-        fx.push(Effect::MigrateLegacyChatCache);
-        let width = (STAGE_W * MIN_FIT).ceil().max(517.0) as u32;
-        let height = (STAGE_H * MIN_FIT).ceil().max(450.0) as u32;
-        fx.push(Effect::SetMinWindowSize { width, height });
         // L3199-L3200: 채널 밸런스 보정.
         if prefs.channel_balance == 50 && !prefs.channel_balance_enabled {
             prefs.channel_balance = 60;
         }
         let n = if prefs.channel_balance == 0 { 60.0 } else { f64::from(prefs.channel_balance) };
         prefs.channel_balance = n.clamp(BALANCE_MIN, BALANCE_MAX) as u8;
-        fx.push(Effect::ApplyTheme);
-        fx.push(Effect::ListenSystemTheme);
         fx.push(Effect::SendSoundCatalog);
-        fx.push(Effect::ArmAudioUnlock);
         // L3211: 예전 형식(해시)의 출력 장치 id는 버린다.
         let speaker = prefs.speaker_device.as_deref().unwrap_or("");
         if speaker.len() >= 32 && speaker.bytes().all(|b| b.is_ascii_hexdigit()) {
             prefs.speaker_device = None;
             prefs.speaker_device_name = None;
             fx.push(self.persist(Step::HexPersist));
-            return fx;
+        } else {
+            fx.push(self.load_devices());
         }
-        fx.extend(self.load_devices());
         fx
     }
 
-    fn load_devices(&mut self) -> Vec<Effect> {
-        let request = self.alloc(Step::Devices);
-        vec![Effect::ListOutputDevices { request }]
+    fn load_devices(&mut self) -> Effect {
+        Effect::ListOutputDevices { request: self.alloc(Step::Devices) }
     }
 
     /// 출력 장치 적용 뒤 (L3214-L3219).
-    fn after_audio(&mut self, _now_ms: i64, prefs: &mut Settings) -> Vec<Effect> {
-        let mut fx = Vec::new();
+    fn after_audio(&mut self, prefs: &mut Settings) -> Vec<Effect> {
         if prefs.server_url.is_empty() {
-            prefs.server_url = crate::settings::DEFAULT_SERVER_URL.to_string();
+            prefs.server_url = DEFAULT_SERVER_URL.to_string();
         }
         let mut corrected = false;
         for (slot, set) in [
@@ -790,36 +688,21 @@ impl Startup {
             (&mut prefs.mouse_sound, &self.sounds.mouse),
             (&mut prefs.tablet_sound, &self.sounds.pen),
         ] {
-            if !set.valid.iter().any(|v| v == slot) {
+            if !set.valid.contains(slot) {
                 *slot = set.default.clone();
                 corrected = true;
             }
         }
-        if corrected {
-            fx.push(self.persist(Step::SoundPersist));
-        } else {
-            fx.extend(self.minimize_to_tray(prefs));
-        }
-        fx
+        if corrected { vec![self.persist(Step::SoundPersist)] } else { self.after_sounds(prefs) }
     }
 
-    fn minimize_to_tray(&mut self, prefs: &Settings) -> Vec<Effect> {
-        let request = self.alloc(Step::Tray);
-        vec![Effect::SetMinimizeToTray { request, enabled: prefs.minimize_to_tray }]
-    }
-
-    /// 트레이 설정 뒤 (L3221-L3226).
-    fn after_tray(&mut self, prefs: &Settings) -> Vec<Effect> {
-        let mut fx = Vec::new();
-        // 앱 경로가 바뀌었을 수 있어(업데이트) 켜져 있으면 등록을 다시 맞춘다.
-        if prefs.start_with_system {
-            fx.push(Effect::SetStartWithSystem { enabled: true });
-        }
-        fx.push(Effect::SetChatAlerts { tray: prefs.chat_tray_notify, flash: prefs.chat_taskbar_flash });
-        fx.push(Effect::EnsureChatIcons { delay_ms: CHAT_ICON_DELAY_MS });
-        let request = self.alloc(Step::Alpha);
-        fx.push(Effect::SetRandomAlphaRows { request, enabled: prefs.random_alpha_rows });
-        fx
+    /// 소리 묶음을 맞춘 뒤 (L3221-L3226).
+    fn after_sounds(&mut self, prefs: &Settings) -> Vec<Effect> {
+        vec![
+            Effect::SetChatAlerts { tray: prefs.chat_tray_notify, flash: prefs.chat_taskbar_flash },
+            Effect::EnsureChatIcons { delay_ms: CHAT_ICON_DELAY_MS },
+            Effect::SetRandomAlphaRows { request: self.alloc(Step::Alpha), enabled: prefs.random_alpha_rows },
+        ]
     }
 
     /// 버전 판정과 패치노트 (L3228-L3234).
@@ -831,9 +714,9 @@ impl Startup {
         if plan.save_seen_version {
             prefs.last_seen_version = Some(self.app_version.clone());
             fx.push(self.persist(Step::SeenPersist));
-            return fx;
+        } else {
+            fx.extend(self.after_seen(now_ms, prefs));
         }
-        fx.extend(self.after_seen(now_ms, prefs));
         fx
     }
 
@@ -844,9 +727,8 @@ impl Startup {
         }
         // L3235: 이어 들어갈 구름이 있으면 먼저 다시 들어가 본다.
         if has_text(&prefs.resume_code) && has_text(&prefs.resume_key) {
-            let mut inner = Vec::new();
-            let valid = left_seat_valid(now_ms, prefs, &mut inner);
-            if !inner.is_empty() {
+            let (valid, cleared) = left_seat_valid(now_ms, prefs);
+            if cleared {
                 fx.push(Effect::Persist { request: None });
             }
             if valid {
@@ -855,40 +737,32 @@ impl Startup {
                 return fx;
             }
         }
-        fx.extend(self.start_flow(prefs));
+        fx.push(self.start_flow(prefs));
         fx
     }
 
     // ----- startFlow -----
 
-    fn start_flow(&mut self, prefs: &Settings) -> Vec<Effect> {
-        let request = self.alloc(Step::Ping);
-        vec![Effect::PingServer { request, server_url: prefs.server_url.clone() }]
+    fn start_flow(&mut self, prefs: &Settings) -> Effect {
+        Effect::PingServer { request: self.alloc(Step::Ping), server_url: prefs.server_url.clone() }
     }
 
-    fn after_ping(&mut self, prefs: &mut Settings, reachable: bool) -> Vec<Effect> {
-        let mut fx = Vec::new();
+    fn after_ping(&mut self, prefs: &Settings, reachable: bool) -> Vec<Effect> {
         if !reachable {
-            self.offline = true;
-            self.first_view = Some(FirstView::Offline);
-            fx.push(Effect::ShowOffline);
-            return fx;
+            return vec![self.first_offline()];
         }
         // L3296-L3297: 업데이트 확인은 기다리지 않는다.
-        fx.extend(self.check_for_update(prefs));
+        let mut fx: Vec<Effect> = self.check_for_update(prefs).into_iter().collect();
         let request = self.alloc(Step::StartupUpdateState);
         fx.push(Effect::UpdateState { request });
-        let account = &*prefs;
-        if account.is_guest && !account.nickname.is_empty() {
-            self.first_view = Some(FirstView::Home);
-            fx.push(Effect::EnterHome);
-        } else if has_text(&account.token) {
-            let (server_url, token) = (account.server_url.clone(), account.token.clone());
+        if prefs.is_guest && !prefs.nickname.is_empty() {
+            fx.push(self.first_home());
+        } else if has_text(&prefs.token) {
+            let (server_url, token) = (prefs.server_url.clone(), prefs.token.clone());
             let request = self.alloc(Step::ApiMe);
             fx.push(Effect::Api { request, server_url, method: Method::Get, path: "api/me".to_string(), token, body: None });
         } else {
-            self.first_view = Some(FirstView::Prompt(PromptStep::Username, String::new()));
-            fx.push(Effect::ShowPrompt { step: PromptStep::Username, error: String::new() });
+            fx.push(self.first_prompt(PromptStep::Username, ""));
         }
         fx
     }
@@ -896,24 +770,22 @@ impl Startup {
     /// `/api/me` 응답 (L3302-L3316).
     fn after_me(&mut self, prefs: &mut Settings, result: Result<Value, ApiError>) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let account = &mut *prefs;
         let failure = match result {
             Ok(me) => match (read(&me, "username"), read(&me, "nickname"), read(&me, "handle")) {
                 (Ok(u), Ok(n), Ok(h)) => {
                     if let Some(name) = truthy_string(u) {
-                        account.username = Some(name);
+                        prefs.username = Some(name);
                     }
-                    account.nickname = truthy_string(n).unwrap_or_default();
-                    account.handle = truthy_string(h);
-                    let home = !account.nickname.is_empty() || has_text(&account.handle);
-                    fx.push(self.persist(Step::MePersist { home }));
-                    return fx;
+                    prefs.nickname = truthy_string(n).unwrap_or_default();
+                    prefs.handle = truthy_string(h);
+                    let home = !prefs.nickname.is_empty() || has_text(&prefs.handle);
+                    return vec![self.persist(Step::MePersist { home })];
                 }
                 (Err(m), _, _) | (_, Err(m), _) | (_, _, Err(m)) => m,
             },
             Err(e) => {
                 if e.is_network() {
-                    if account.log_enabled {
+                    if prefs.log_enabled {
                         fx.push(Effect::Log(format!("api: network error on GET api/me: {}", e.raw())));
                     }
                     if !self.offline {
@@ -925,14 +797,12 @@ impl Startup {
         };
         if failure.contains("unauthorized") || failure.contains("http_401") {
             // L3311-L3313: 로그인 만료. 자격 증명을 지우고 ID 단계로.
-            if account.clear_credentials() {
+            if prefs.clear_credentials() {
                 fx.push(Effect::Persist { request: None });
             }
             fx.push(self.persist(Step::ExpiredPersist));
         } else {
-            self.offline = true;
-            self.first_view = Some(FirstView::Offline);
-            fx.push(Effect::ShowOffline);
+            fx.push(self.first_offline());
         }
         fx
     }
@@ -940,12 +810,15 @@ impl Startup {
     // ----- 업데이트 -----
 
     /// checkForUpdate (L3007): 개발 빌드이거나 받는 중이면 하지 않는다. 기다리지 않는다.
-    fn check_for_update(&mut self, prefs: &Settings) -> Vec<Effect> {
+    fn check_for_update(&mut self, prefs: &Settings) -> Option<Effect> {
         if !self.build_hash.is_empty() || self.status == UpdateStatus::Downloading {
-            return Vec::new();
+            return None;
         }
-        let request = self.alloc(Step::StartupUpdateCheck);
-        vec![Effect::CheckUpdate { request, server_url: prefs.server_url.clone() }]
+        Some(self.request_update(prefs, Step::StartupUpdateCheck))
+    }
+
+    fn request_update(&mut self, prefs: &Settings, step: Step) -> Effect {
+        Effect::CheckUpdate { request: self.alloc(step), server_url: prefs.server_url.clone() }
     }
 
     fn update_checked(&mut self, prefs: &Settings, request: u64, result: Result<Option<UpdateInfo>, String>) -> Vec<Effect> {
@@ -973,8 +846,7 @@ impl Startup {
             return Vec::new();
         }
         let Some(info) = info else { return Vec::new() };
-        let changed = self.info.as_ref().is_none_or(|cur| cur.version != info.version || cur.sha256 != info.sha256);
-        if !changed {
+        if self.info.as_ref().is_some_and(|cur| cur.version == info.version && cur.sha256 == info.sha256) {
             return Vec::new();
         }
         self.info = Some(info);
@@ -984,14 +856,13 @@ impl Startup {
 
     /// applyUpdateState (L2998): 정보가 있으면 받는 중 또는 실패 팝업으로 바꾼다.
     fn apply_update_state(&mut self, state: Option<UpdateStateData>) -> Vec<Effect> {
-        let Some(state) = state else { return Vec::new() };
-        let Some(info) = state.info else { return Vec::new() };
+        let Some(UpdateStateData { info: Some(info), status, error }) = state else { return Vec::new() };
         self.info = Some(info);
-        self.status = if state.status.as_deref() == Some("downloading") { UpdateStatus::Downloading } else { UpdateStatus::Error };
+        self.status = if status.as_deref() == Some("downloading") { UpdateStatus::Downloading } else { UpdateStatus::Error };
         self.progress = 0;
         let mut fx = vec![Effect::RefreshUpdatePopup];
         if self.status == UpdateStatus::Error
-            && let Some(error) = state.error.filter(|e| !e.is_empty() && e != "update_failed")
+            && let Some(error) = error.filter(|e| !e.is_empty() && e != "update_failed")
         {
             fx.push(Effect::Toast(format!("업데이트에 실패했습니다. ({error})")));
         }
@@ -1015,21 +886,14 @@ impl Startup {
     fn begin_download(&mut self, prefs: &Settings) -> Vec<Effect> {
         self.status = UpdateStatus::Downloading;
         self.progress = 0;
-        let mut fx = vec![Effect::RefreshUpdatePopup];
-        fx.extend(self.fetch_latest(prefs, 0));
-        fx
-    }
-
-    /// fetchUpdateInfo (L2979): 받기 전에 서버의 최신 정보를 다시 읽는다.
-    fn fetch_latest(&mut self, prefs: &Settings, attempt: u8) -> Vec<Effect> {
-        let request = self.alloc(Step::UpdateLatest { attempt });
-        vec![Effect::CheckUpdate { request, server_url: prefs.server_url.clone() }]
+        // fetchUpdateInfo (L2979): 받기 전에 서버의 최신 정보를 다시 읽는다.
+        vec![Effect::RefreshUpdatePopup, self.request_update(prefs, Step::UpdateLatest { attempt: 0 })]
     }
 
     fn after_latest(&mut self, prefs: &Settings, attempt: u8, result: Result<Option<UpdateInfo>, String>) -> Vec<Effect> {
         let mut fx = Vec::new();
-        let latest = match result {
-            Ok(Some(info)) => Some(info),
+        match result {
+            Ok(Some(info)) => self.info = Some(info),
             // 새 버전이 없으면(false) 이미 최신이다.
             Ok(None) => {
                 self.info = None;
@@ -1043,11 +907,7 @@ impl Startup {
                 if prefs.log_enabled {
                     fx.push(Effect::Log(format!("update check failed: {e}")));
                 }
-                None
             }
-        };
-        if let Some(info) = latest {
-            self.info = Some(info);
         }
         if let Some(info) = self.info.clone() {
             let request = self.alloc(Step::UpdateApply { attempt });
@@ -1067,7 +927,7 @@ impl Startup {
         }
         // sha256이 맞지 않으면 한 번 더 최신 정보로 다시 시도한다.
         if e.contains("sha256_mismatch") && attempt == 0 {
-            fx.extend(self.fetch_latest(prefs, 1));
+            fx.push(self.request_update(prefs, Step::UpdateLatest { attempt: 1 }));
             return fx;
         }
         self.status = UpdateStatus::Error;
@@ -1085,6 +945,7 @@ mod tests {
 
     use super::*;
     use crate::changelog::ChangelogSection;
+    use crate::seat_returns::LEFT_GRACE_MS;
 
     const NOW: i64 = 10_000_000;
 
@@ -1180,7 +1041,6 @@ mod tests {
                 Effect::Persist { request: Some(r) } => Input::Done { request: *r, result: Ok(()) },
                 Effect::ListOutputDevices { request } => Input::DevicesListed { request: *request, result: Ok(h.devices.clone()) },
                 Effect::SetOutputDevice { request, .. }
-                | Effect::SetMinimizeToTray { request, .. }
                 | Effect::SetRandomAlphaRows { request, .. } => Input::Done { request: *request, result: Ok(()) },
                 Effect::ResumeSession { request } => Input::Resumed { request: *request, joined: h.resumed },
                 Effect::PingServer { request, .. } => Input::PingFinished { request: *request, reachable: h.reachable },
@@ -1224,10 +1084,9 @@ mod tests {
         // initialize + startFlow 의 모든 호출이 JS 순서 그대로 나온다.
         let expected = [
             "GetDiagnosticLogPath", "InstallEventListeners", "AppVersion", "AppBuild", "ListenUpdateProgress", "LoadSettings",
-            "MigrateLegacyChatCache", "SetMinWindowSize", "ApplyTheme", "ListenSystemTheme", "SendSoundCatalog", "ArmAudioUnlock",
-            "ListOutputDevices", "SetAudioDevices", "SetOutputDevice",
+            "SendSoundCatalog", "ListOutputDevices", "SetAudioDevices", "SetOutputDevice",
             // 소리 묶음은 기본값으로 채워져 유효하므로 따로 저장하지 않는다
-            "SetMinimizeToTray", "SetChatAlerts", "EnsureChatIcons", "SetRandomAlphaRows", "SyncSplitClicks",
+            "SetChatAlerts", "EnsureChatIcons", "SetRandomAlphaRows", "SyncSplitClicks",
             // lastSeenVersion 이 없으므로 저장 (계정이 없어 패치노트는 없음)
             "Persist", "PingServer", "CheckUpdate", "UpdateState", "ShowPrompt",
         ];
@@ -1235,8 +1094,7 @@ mod tests {
         assert_eq!(d.fx.last(), Some(&Effect::ShowPrompt { step: PromptStep::Username, error: String::new() }));
         assert_eq!(d.st.first_view(), Some(&FirstView::Prompt(PromptStep::Username, String::new())));
         assert_eq!(d.prefs.last_seen_version.as_deref(), Some("0.1.4"));
-        assert_eq!(d.st.changelog_index(), None);
-        assert!(d.fx.contains(&Effect::SetMinWindowSize { width: 714, height: 519 }));
+        assert_eq!(d.st.changelog_index, None);
         assert!(d.fx.contains(&Effect::SetChatAlerts { tray: true, flash: true }));
         assert!(d.fx.contains(&Effect::EnsureChatIcons { delay_ms: 3000 }));
         // 기본 소리 묶음이 채워진다
@@ -1251,9 +1109,7 @@ mod tests {
         let mut d = Drv::new(Host::new(json!({"serverUrl": "http://s/", "minimizeToTray": false, "randomAlphaRows": false, "startWithSystem": true, "chatTrayNotify": false, "speakerDevice": "dev1", "keyboardSound": "topre", "mouseSound": "basic", "tabletSound": "pen1", "lastSeenVersion": "0.1.4"})));
         d.boot();
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetOutputDevice { name: Some(n), .. } if n == "dev1")));
-        assert!(d.fx.iter().any(|e| matches!(e, Effect::SetMinimizeToTray { enabled: false, .. })));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetRandomAlphaRows { enabled: false, .. })));
-        assert!(d.fx.contains(&Effect::SetStartWithSystem { enabled: true }));
         assert!(d.fx.contains(&Effect::SetChatAlerts { tray: false, flash: true }));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::PingServer { server_url, .. } if server_url == "http://s/")));
         // 소리 묶음이 모두 유효하고 버전도 같으면 저장은 한 번도 없다
@@ -1371,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn server_unreachable_then_retry() {
+    fn server_unreachable_shows_offline() {
         let mut host = Host::new(json!({"lastSeenVersion": "0.1.4"}));
         host.reachable = false;
         let mut d = Drv::new(host);
@@ -1379,11 +1235,6 @@ mod tests {
         assert_eq!(d.fx.last(), Some(&Effect::ShowOffline));
         assert!(!d.names().contains(&"CheckUpdate".to_string()));
         assert_eq!(d.st.first_view(), Some(&FirstView::Offline));
-        // 재시도에서 닿으면 startFlow 를 다시 한다
-        d.host.reachable = true;
-        d.fx.clear();
-        d.run(Input::StartFlow);
-        assert_eq!(d.names(), ["PingServer", "CheckUpdate", "UpdateState", "ShowPrompt"]);
     }
 
     #[test]
@@ -1391,7 +1242,7 @@ mod tests {
         // 0.1.3 -> 0.1.4: 변경사항 팝업은 1번 항목(0.1.4)부터, lastSeenVersion 저장
         let mut d = Drv::new(Host::new(json!({"lastSeenVersion": "0.1.3", "nickname": "달"})));
         d.boot();
-        assert_eq!(d.st.changelog_index(), Some(1));
+        assert_eq!(d.st.changelog_index, Some(1));
         assert!(d.fx.contains(&Effect::OpenChangelog { index: 1 }));
         assert_eq!(d.prefs.last_seen_version.as_deref(), Some("0.1.4"));
         let n = d.names();
@@ -1405,16 +1256,16 @@ mod tests {
         // 기록이 없는 첫 실행은 계정이 있어야 "업데이트"로 본다
         let mut d = Drv::new(Host::new(json!({"token": "t"})));
         d.boot();
-        assert_eq!(d.st.changelog_index(), Some(1));
+        assert_eq!(d.st.changelog_index, Some(1));
         let mut d = Drv::new(Host::new(json!({"nickname": "   "})));
         d.boot();
-        assert_eq!(d.st.changelog_index(), None);
+        assert_eq!(d.st.changelog_index, None);
         // 앱 버전을 못 읽으면 0.1.0
         let mut host = Host::new(json!({"lastSeenVersion": "0.1.3"}));
         host.version = Err("boom".into());
         let mut d = Drv::new(host);
         d.boot();
-        assert_eq!(d.st.app_version(), "0.1.0");
+        assert_eq!(d.st.app_version, "0.1.0");
         assert_eq!(d.prefs.last_seen_version.as_deref(), Some("0.1.0"));
         assert!(d.fx.contains(&Effect::Console("boom".into())));
     }
@@ -1450,7 +1301,7 @@ mod tests {
         // 시작할 때 확인으로 팝업이 뜬다
         let p = d.st.update_popup().expect("popup");
         assert_eq!((p.text.as_str(), p.button), ("새로운 버전을 사용할 수 있어요.", Some("업데이트")));
-        assert_eq!(d.st.update_status(), UpdateStatus::Idle);
+        assert_eq!(d.st.status, UpdateStatus::Idle);
         // 같은 정보가 다시 오면 팝업을 다시 그리지 않는다
         d.fx.clear();
         d.run(Input::UpdateInfo(Some(info("0.2.0", "aa"))));
@@ -1466,7 +1317,7 @@ mod tests {
         assert_eq!(d.prefs.resume_code.as_deref(), Some("ABCDEF"));
         assert_eq!(d.prefs.left_at, Some(NOW));
         assert_eq!(d.names(), ["Persist", "RefreshUpdatePopup", "CheckUpdate"]);
-        assert_eq!(d.st.update_status(), UpdateStatus::Downloading);
+        assert_eq!(d.st.status, UpdateStatus::Downloading);
         let p = d.st.update_popup().expect("popup");
         assert_eq!((p.text.as_str(), p.button), ("업데이트 받는 중... 0%", None));
         // 받는 중 버튼을 또 눌러도 무시, 새 info 이벤트도 무시
@@ -1483,16 +1334,16 @@ mod tests {
         assert_eq!(d.st.update_popup().map(|p| p.text), Some("업데이트 받는 중... 25%".to_string()));
         assert_eq!(d.fx, vec![Effect::RefreshUpdatePopup]);
         d.run(Input::UpdateProgress { received: 999.0, total: 1000.0 });
-        assert_eq!(d.st.update_progress(), 99);
+        assert_eq!(d.st.progress, 99);
         d.run(Input::UpdateProgress { received: 1000.0, total: 1000.0 });
         assert_eq!(d.st.update_popup().map(|p| p.text), Some("설치하고 다시 시작하는 중...".to_string()));
         d.run(Input::UpdateProgress { received: 5.0, total: 0.0 });
-        assert_eq!(d.st.update_progress(), 0);
+        assert_eq!(d.st.progress, 0);
         // 적용 성공: 앱이 다시 시작되므로 팝업은 그대로
         d.fx.clear();
         d.answer_held(None, Some(Ok(())));
         assert!(d.fx.is_empty());
-        assert_eq!(d.st.update_status(), UpdateStatus::Downloading);
+        assert_eq!(d.st.status, UpdateStatus::Downloading);
     }
 
     #[test]
@@ -1511,10 +1362,10 @@ mod tests {
         // 두 번째 시도: 정보를 다시 읽고 다시 적용
         assert!(matches!(d.held.front(), Some(Effect::CheckUpdate { .. })));
         d.answer_held(Some(Ok(Some(info("0.2.0", "dd")))), None);
-        assert_eq!(d.st.update_info().map(|i| i.sha256.clone()), Some(json!("dd")));
+        assert_eq!(d.st.info.as_ref().map(|i| i.sha256.clone()), Some(json!("dd")));
         d.fx.clear();
         d.answer_held(None, Some(Err("sha256_mismatch".into())));
-        assert_eq!(d.st.update_status(), UpdateStatus::Error);
+        assert_eq!(d.st.status, UpdateStatus::Error);
         assert!(d.fx.contains(&Effect::Log("update failed (attempt 2): sha256_mismatch".into())));
         assert!(d.fx.contains(&Effect::Toast("업데이트에 실패했습니다. (sha256_mismatch)".into())));
         let p = d.st.update_popup().expect("popup");
@@ -1540,7 +1391,7 @@ mod tests {
         d.answer_held(Some(Ok(None)), None);
         assert_eq!(d.fx, vec![Effect::RefreshUpdatePopup, Effect::Toast("이미 최신 버전이에요.".into())]);
         assert!(d.st.update_popup().is_none());
-        assert_eq!(d.st.update_status(), UpdateStatus::Idle);
+        assert_eq!(d.st.status, UpdateStatus::Idle);
         // 확인 실패(null)면 가진 정보로 그대로 적용을 시도한다
         d.hold_updates = false;
         d.run(Input::UpdateInfo(Some(info("0.2.0", "aa"))));
@@ -1561,17 +1412,17 @@ mod tests {
         host.state = Ok(Some(UpdateStateData { info: Some(info("0.2.0", "aa")), status: Some("downloading".into()), error: None }));
         let mut d = Drv::new(host);
         d.boot();
-        assert_eq!(d.st.update_status(), UpdateStatus::Downloading);
+        assert_eq!(d.st.status, UpdateStatus::Downloading);
         assert_eq!(d.st.update_popup().map(|p| p.text), Some("업데이트 받는 중... 0%".to_string()));
         // 받는 중에는 시작 때의 업데이트 확인 결과가 팝업을 덮지 않는다 (확인이 먼저 시작돼도)
         d.run(Input::UpdateInfo(Some(info("0.3.0", "zz"))));
-        assert_eq!(d.st.update_info().map(|i| i.sha256.clone()), Some(json!("aa")));
+        assert_eq!(d.st.info.as_ref().map(|i| i.sha256.clone()), Some(json!("aa")));
         // 이전 업데이트가 실패한 채로 켜짐: 다시 시도 팝업, 사유가 있으면 토스트
         let mut host = Host::new(json!({"lastSeenVersion": "0.1.4"}));
         host.state = Ok(Some(UpdateStateData { info: Some(info("0.2.0", "aa")), status: Some("error".into()), error: Some("disk_full".into()) }));
         let mut d = Drv::new(host);
         d.boot();
-        assert_eq!(d.st.update_status(), UpdateStatus::Error);
+        assert_eq!(d.st.status, UpdateStatus::Error);
         assert!(d.fx.contains(&Effect::Toast("업데이트에 실패했습니다. (disk_full)".into())));
         // update_failed 는 알리지 않는다
         let mut d = Drv::new(Host::new(json!({"lastSeenVersion": "0.1.4"})));

@@ -8,12 +8,6 @@ pub struct Easing(pub f32, pub f32, pub f32, pub f32);
 impl Easing {
     /// CSS `ease`.
     pub const EASE: Self = Self(0.25, 0.1, 0.25, 1.0);
-    /// CSS `ease-out`.
-    pub const EASE_OUT: Self = Self(0.0, 0.0, 0.58, 1.0);
-    /// CSS `ease-in-out`.
-    pub const EASE_IN_OUT: Self = Self(0.42, 0.0, 0.58, 1.0);
-    /// CSS `linear`.
-    pub const LINEAR: Self = Self(0.0, 0.0, 1.0, 1.0);
 
     /// 진행도 x(0..1)에서 곡선의 y를 구한다.
     pub fn at(self, x: f32) -> f32 {
@@ -61,11 +55,17 @@ impl Transition {
         true
     }
 
+    /// 시간과 곡선까지 새로 정해 지금 값에서 출발한다. 나타날 때와 사라질 때가 다른 전환에 쓴다.
+    pub fn retarget(&mut self, target: f32, ms: u64, easing: Easing, now: Instant) {
+        if target != self.to {
+            *self = Self::new(self.value(now), ms, easing);
+            self.set(target, now);
+        }
+    }
+
     /// 전환 없이 값을 바로 바꾼다.
     pub fn jump(&mut self, value: f32) {
-        self.from = value;
-        self.to = value;
-        self.start = None;
+        (self.from, self.to, self.start) = (value, value, None);
     }
 
     /// 지금 값.
@@ -88,6 +88,10 @@ impl Transition {
 mod tests {
     use super::*;
 
+    const LINEAR: Easing = Easing(0.0, 0.0, 1.0, 1.0);
+    /// CSS `ease-in-out`.
+    const EASE_IN_OUT: Easing = Easing(0.42, 0.0, 0.58, 1.0);
+
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-3, "{a} != {b}");
     }
@@ -96,16 +100,16 @@ mod tests {
     fn easing_endpoints_and_known_points() {
         near(Easing::EASE.at(0.0), 0.0);
         near(Easing::EASE.at(1.0), 1.0);
-        near(Easing::LINEAR.at(0.3), 0.3);
+        near(LINEAR.at(0.3), 0.3);
         // 브라우저의 ease 곡선에서 x=0.5일 때 값.
         near(Easing::EASE.at(0.5), 0.8024);
-        near(Easing::EASE_IN_OUT.at(0.5), 0.5);
+        near(EASE_IN_OUT.at(0.5), 0.5);
     }
 
     #[test]
     fn transition_runs_and_settles() {
         let t0 = Instant::now();
-        let mut t = Transition::new(1.0, 100, Easing::LINEAR);
+        let mut t = Transition::new(1.0, 100, LINEAR);
         assert!(!t.running(t0));
         assert!(t.set(2.0, t0));
         assert!(!t.set(2.0, t0));
@@ -118,7 +122,7 @@ mod tests {
     #[test]
     fn reversal_starts_from_current_value() {
         let t0 = Instant::now();
-        let mut t = Transition::new(1.0, 100, Easing::LINEAR);
+        let mut t = Transition::new(1.0, 100, LINEAR);
         t.set(2.0, t0);
         let mid = t0 + Duration::from_millis(40);
         t.set(1.0, mid);

@@ -4,7 +4,6 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::slider::{Slider, SliderEvent};
 use gpui::*;
-use std::path::PathBuf;
 
 mod common;
 
@@ -15,57 +14,39 @@ struct Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut col = div().flex().flex_col().gap(px(52.0)).pt(px(48.0)).pb(px(30.0)).px(px(24.0)).bg(self.theme.surface).rounded(px(18.0)).w(px(292.0));
-        for s in &self.items {
-            col = col.child(s.clone());
-        }
+        let col = div().flex().flex_col().gap(px(52.0)).pt(px(48.0)).pb(px(30.0)).px(px(24.0)).bg(self.theme.surface).rounded(px(18.0)).w(px(292.0)).children(self.items.clone());
         div().size_full().bg(self.theme.sky).p(px(30.0)).child(col)
     }
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(360.0), px(460.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_slider".into()), ..Default::default() }),
-            ..Default::default()
-        };
-        let theme = Theme::get(ThemeId::Cloudroom);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
+    common::gallery(
+        |cx| common::sized_options(Some("gallery_slider"), (360.0, 460.0), cx),
+        |_, cx| {
+            let theme = Theme::get(ThemeId::Cloudroom);
             // 값, 호버(말풍선), 손잡이 호버
-            let mk = |v: f32, hover: bool, thumb: bool, cx: &mut App| {
+            let items: Vec<_> = [(0.0, false, false), (30.0, true, false), (75.0, true, true), (100.0, false, false)].into_iter().map(|(v, hover, thumb)| {
                 cx.new(|cx| {
-                    let mut s = Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme);
-                    s.set_value(v, cx);
+                    let mut s = Slider::new(0.0, 100.0, 1.0, Unit::Fixed, theme).with_value(v);
                     if hover { s.set_hover_state(true, thumb, cx); }
                     s
                 })
-            };
-            let items = vec![mk(0.0, false, false, cx), mk(30.0, true, false, cx), mk(75.0, true, true, cx), mk(100.0, false, false, cx)];
+            }).collect();
             for (i, s) in items.iter().enumerate() {
                 cx.subscribe(s, move |_, ev: &SliderEvent, _| println!("slider {i}: {ev:?}")).detach();
             }
             cx.new(|_| Gallery { theme, items })
-        }).expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        },
+        async |cx, shots, gallery| {
             for (name, id) in common::themes() {
                 let t = Theme::get(id);
-                let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
+                cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.theme = t;
                     for s in &g.items { s.update(cx, |s, cx| s.set_theme(t, cx)); }
                     cx.notify();
                 }));
-                common::wait(cx, 600).await;
-                let p = dir.join(format!("slider_{name}.png"));
-                if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                shots.take(cx, &format!("slider_{name}"), 600).await;
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }

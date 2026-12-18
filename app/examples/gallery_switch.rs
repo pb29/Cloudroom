@@ -4,7 +4,6 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use gpui::*;
-use std::path::PathBuf;
 
 mod common;
 
@@ -15,13 +14,7 @@ struct Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let row = |items: &[Entity<Switch>]| {
-            let mut d = div().flex().gap(px(24.0)).items_center();
-            for s in items {
-                d = d.child(s.clone());
-            }
-            d
-        };
+        let row = |items: &[Entity<Switch>]| div().flex().gap(px(24.0)).items_center().children(items.to_vec());
         div().size_full().bg(self.theme.sky).p(px(30.0)).child(
             div().flex().flex_col().gap(px(24.0)).p(px(24.0)).bg(self.theme.surface).rounded(px(18.0)).w(px(420.0))
                 // 세션: 꺼짐, 켜짐, 켜짐+고정, 켜짐+비활성, 꺼짐+비활성, 호버
@@ -33,54 +26,41 @@ impl Render for Gallery {
 }
 
 fn main() {
-    let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        cloudroom_app::font::init(cx);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(480.0), px(260.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("gallery_switch".into()), ..Default::default() }),
-            ..Default::default()
-        };
-        let theme = Theme::get(ThemeId::Cloudroom);
-        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
-            let mk = |v: SwitchVariant, on: bool, pin: bool, enabled: bool, hover: bool, cx: &mut App| {
+    common::gallery(
+        |cx| common::sized_options(Some("gallery_switch"), (480.0, 260.0), cx),
+        |_, cx| {
+            use SwitchVariant::{Session as S, Toggle as T};
+            let theme = Theme::get(ThemeId::Cloudroom);
+            // 모양, 켜짐, 고정, 조작 가능, 호버
+            let items: Vec<_> = [
+                (S, false, false, true, false), (S, true, false, true, false), (S, true, true, true, false),
+                (S, true, false, false, false), (S, false, false, false, false), (S, false, false, true, true),
+                (T, false, false, true, false), (T, true, false, true, false), (T, false, false, true, true),
+            ].into_iter().map(|(variant, on, pin, enabled, hover)| {
                 cx.new(|cx| {
-                    let mut s = Switch::new(v, Unit::Fixed, theme);
+                    let mut s = Switch::new(variant, Unit::Fixed, theme);
                     s.set_checked(on, false, cx);
                     s.set_pinned(pin, cx);
                     s.set_enabled(enabled, cx);
                     if hover { s.set_hovered(true, cx); }
                     s
                 })
-            };
-            use SwitchVariant::{Session as S, Toggle as T};
-            let items = vec![
-                mk(S, false, false, true, false, cx), mk(S, true, false, true, false, cx), mk(S, true, true, true, false, cx),
-                mk(S, true, false, false, false, cx), mk(S, false, false, false, false, cx), mk(S, false, false, true, true, cx),
-                mk(T, false, false, true, false, cx), mk(T, true, false, true, false, cx), mk(T, false, false, true, true, cx),
-            ];
+            }).collect();
             for (i, s) in items.iter().enumerate() {
                 cx.subscribe(s, move |_, ev: &SwitchEvent, _| println!("switch {i}: {ev:?}")).detach();
             }
             cx.new(|_| Gallery { theme, items })
-        }).expect("window");
-        let Some(dir) = out else { return };
-        cx.spawn(async move |cx| {
-            std::fs::create_dir_all(&dir).ok();
+        },
+        async |cx, shots, gallery| {
             for (name, id) in common::themes() {
                 let t = Theme::get(id);
-                let _ = cx.update(|cx| gallery.update(cx, |g, cx| {
+                cx.update(|cx| gallery.update(cx, |g, cx| {
                     g.theme = t;
                     for s in &g.items { s.update(cx, |s, cx| s.set_theme(t, cx)); }
                     cx.notify();
                 }));
-                common::wait(cx, 600).await;
-                let p = dir.join(format!("switch_{name}.png"));
-                if common::capture(cx, handle, &p) { println!("saved {}", p.display()); }
+                shots.take(cx, &format!("switch_{name}"), 600).await;
             }
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
+        },
+    );
 }
