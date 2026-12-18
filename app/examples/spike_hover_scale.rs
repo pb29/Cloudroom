@@ -1,5 +1,5 @@
 //! 스파이크: 버튼 호버 스케일. GPUI에는 div용 변환이 없어서 지오메트리를 프레임마다 직접 스케일한다.
-use gpui_kit::*;
+use gpui::*;
 use std::time::{Duration, Instant};
 
 const FONT: &str = if cfg!(target_os = "macos") { "Apple SD Gothic Neo" } else { "Malgun Gothic" };
@@ -113,8 +113,8 @@ impl Demo {
 }
 
 fn main() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(|cx| {
+        gpui_component::init(cx);
         // 창이 닫히면 프로세스도 끝낸다.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -132,7 +132,7 @@ fn main() {
             Spec { x: 240.0, y: 160.0, w: 92.0, h: 80.0, radius: 18.0, origin: (46.0, 40.0), scale: 1.08, ms: 140, bg: Some(0xbbe1fd), fg: 0xffffff, kind: Kind::Icon },
         ];
         let anims = specs.iter().map(|_| Anim { from: 1.0, to: 1.0, start: Instant::now() - Duration::from_secs(10), hovered: false }).collect();
-        let (_, demo) = gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Demo { specs, anims, log: auto })).expect("window");
+        let (_, demo) = cloudroom_app::open_window(options, cx, move |_, cx| cx.new(|_| Demo { specs, anims, log: auto })).expect("window");
         if auto {
             // 마우스 없이 확인: 1초에 호버 들어가고 중간에 빠졌다가 다시 들어간다.
             let d = demo.clone();

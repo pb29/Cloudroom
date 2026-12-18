@@ -12,7 +12,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use gpui_kit::*;
+    use gpui::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{
         ffi::{c_char, c_void},
@@ -181,15 +181,15 @@ mod mac {
 
     pub fn run() {
         let selftest_mode = std::env::args().any(|a| a == "--selftest");
-        gpui_kit::application().run(move |cx| {
-            gpui_kit::init(cx);
+        gpui_platform::application().run(move |cx| {
+            gpui_component::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
                 window_min_size: Some(size(px(714.0), px(519.0))),
                 titlebar: Some(TitlebarOptions { title: Some("window limits spike".into()), ..Default::default() }),
                 ..Default::default()
             };
-            let handle = gpui_kit::open_window(options, cx, move |window, cx| {
+            let handle = cloudroom_app::open_window(options, cx, move |window, cx| {
                 if let Some(ns_window) = ns_window_of(window) {
                     restrict(ns_window);
                 } else {

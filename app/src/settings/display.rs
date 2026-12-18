@@ -10,7 +10,7 @@ use crate::ui::slider::{Slider, SliderEvent};
 use cloudroom_logic::format::{format_clock, local_time, LocalDateTime};
 use cloudroom_logic::layout::{chat_percent, chat_zoom, CHAT_SCALE_MAX, CHAT_SCALE_MIN};
 use cloudroom_logic::settings::Settings;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 

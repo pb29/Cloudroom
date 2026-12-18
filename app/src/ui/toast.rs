@@ -7,7 +7,7 @@ use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use crate::ui::style::{hover_progress, lerp_rgba, measure_without_window, Unit};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};

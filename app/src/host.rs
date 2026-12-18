@@ -18,7 +18,7 @@ use std::{collections::{HashMap, VecDeque}, rc::Rc, time::Duration};
 
 use cloudroom_core::shim::{AppHandle, CoreEvent};
 use cloudroom_logic::{account, chat::{self, ChatState}, chat_rules::{self, ChatLimiter, SendDecision, ServerBlockedAction}, fields::{self, PromptStep}, room::{self, Rand, RoomState, SwitchKind, ToggleAction, XorShift64}, session, settings::Settings, sounds, startup};
-use gpui_kit::*;
+use gpui::*;
 use serde_json::Value;
 
 use crate::{assets, notices::NoticeStore, session::chat as chat_view};

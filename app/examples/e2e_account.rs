@@ -5,7 +5,7 @@ use cloudroom_app::host::Msg;
 use cloudroom_logic::account::{Input, View};
 use cloudroom_logic::fields::PromptStep;
 use common::{Stage, check, until, wait};
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
@@ -17,7 +17,7 @@ fn main() {
     let id = std::env::args().nth(2).unwrap_or_else(|| format!("e2e{}", millis % 100_000_000));
     std::fs::create_dir_all(&out).ok();
     let (core, events) = common::start_core();
-    gpui_kit::application().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         let Stage { host, root, handle } = Stage::open(core, events, cx);
         cx.spawn(async move |cx| {
             let shot = |cx: &mut AsyncApp, name: &str| {

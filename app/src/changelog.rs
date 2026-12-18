@@ -9,7 +9,7 @@ use crate::ui::icon::{self, Icon};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::style::{self, hover_progress, lerp_rgba, Unit};
 use cloudroom_logic::changelog::{ChangelogEntry, ChangelogPager, DeltaMode, Direction, IdleTimer, ScrollAnchor};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};

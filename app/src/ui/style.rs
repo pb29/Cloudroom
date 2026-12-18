@@ -1,5 +1,5 @@
 //! 부품과 화면이 함께 쓰는 꾸밈 도우미: 길이 단위, 색 섞기, 호버 진행도, 글자 너비.
-use gpui_kit::*;
+use gpui::*;
 
 /// 디자인 단위를 픽셀로 바꾸는 배율을 고르는 방식.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ fn measure_with(system: &WindowTextSystem, text: &str, size: f32, weight: FontWe
 #[cfg(test)]
 mod tests {
     use super::{hover_progress, lerp_rgba};
-    use gpui_kit::Rgba;
+    use gpui::Rgba;
 
     #[core::prelude::v1::test]
     fn hover_progress_follows_scale() {

@@ -3,7 +3,7 @@
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::switch::{Switch, SwitchEvent, SwitchVariant};
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
@@ -34,8 +34,8 @@ impl Render for Gallery {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -44,7 +44,7 @@ fn main() {
             ..Default::default()
         };
         let theme = Theme::get(ThemeId::Cloudroom);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
             let mk = |v: SwitchVariant, on: bool, pin: bool, enabled: bool, hover: bool, cx: &mut App| {
                 cx.new(|cx| {
                     let mut s = Switch::new(v, Unit::Fixed, theme);

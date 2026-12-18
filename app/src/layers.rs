@@ -10,7 +10,7 @@ use crate::theme::Theme;
 use crate::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use crate::ui::toast::Toast;
 use cloudroom_logic::{account, room, room::SwitchKind, session::ReturnChoice};
-use gpui_kit::*;
+use gpui::*;
 use std::collections::BTreeMap;
 
 /// 층 하나. 적은 순서가 아래에서 위로 쌓이는 순서다 (style.css의 z-index를 따랐다).

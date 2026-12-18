@@ -3,9 +3,9 @@
 //! 엔진 엔티티를 꾸밈 없이 그대로 그린다(`Input` 위젯은 쓰지 않는다: 매 프레임 전역 테마로 색을 덮어쓴다).
 //! 글자 크기·줄 높이·글꼴은 감싸는 쪽 div에 주면 상속된다.
 use cloudroom_logic::fields::clamp_utf16;
-use gpui_kit::base::input::{InputBaseState, InputEditorStyle, InputModeKind};
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::*;
+use gpui_base::input::{InputBaseState, InputEditorStyle, InputModeKind};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui::*;
 use std::rc::Rc;
 
 /// 칸이 밖으로 알리는 사건.
@@ -314,7 +314,7 @@ impl Render for ChatField {
 mod tests {
     use super::*;
 
-    // gpui_kit::*의 test 매크로와 이름이 겹쳐 표준 test를 직접 지정한다.
+    // gpui::*의 test 매크로와 이름이 겹쳐 표준 test를 직접 지정한다.
     #[core::prelude::v1::test]
     fn changed_by_reports_only_differences() {
         let up = |s: &str| s.to_uppercase();
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(changed_by(&up, ""), None);
     }
 
-    // gpui_kit::*의 test 매크로와 이름이 겹쳐 표준 test를 직접 지정한다.
+    // gpui::*의 test 매크로와 이름이 겹쳐 표준 test를 직접 지정한다.
     #[core::prelude::v1::test]
     fn capped_counts_utf16_units() {
         assert_eq!(capped("abcdef", 3), Some("abc".to_string()));

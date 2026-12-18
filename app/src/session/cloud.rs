@@ -4,7 +4,7 @@ use crate::home::Stage;
 use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::style::lerp_rgba;
 use cloudroom_logic::layout;
-use gpui_kit::*;
+use gpui::*;
 
 /// 그라데이션 정지점의 설계 y와 색. 구름을 내린 만큼(SESSION_CLOUD_DY) 함께 내려간다.
 fn stops(t: &Theme) -> [(f32, Rgba); 4] {

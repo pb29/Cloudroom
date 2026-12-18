@@ -1,7 +1,7 @@
 //! 스파이크: gpui-component 입력 상태 + 맨 텍스트 엘리먼트를 직접 꾸며 쓰는 한글 IME 입력창 세 종.
-use gpui_kit::base::input::InputEditorStyle;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::*;
+use gpui_base::input::InputEditorStyle;
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui::*;
 use std::time::Duration;
 
 const FONT: &str = "Apple SD Gothic Neo";
@@ -109,14 +109,14 @@ impl Render for Spike {
 }
 
 fn main() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(|cx| {
+        gpui_component::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(420.0), px(360.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("spike_text_input".into()), ..Default::default() }),
             ..Default::default()
         };
-        let (_, spike) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Spike::new(window, cx))).expect("window");
+        let (_, spike) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| Spike::new(window, cx))).expect("window");
         let _ = spike;
         // 창이 닫히거나 60초가 지나면 끝낸다.
         cx.on_window_closed(|cx, _| {

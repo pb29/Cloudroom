@@ -2,7 +2,7 @@
 use cloudroom_app::font::AppFont;
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use cloudroom_app::ui::style::Unit;
-use gpui_kit::*;
+use gpui::*;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -67,8 +67,8 @@ impl Render for Gallery {
 }
 
 fn main() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(|cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         // 창이 닫히면 프로세스도 끝낸다.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -77,7 +77,7 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("gallery_button".into()), ..Default::default() }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |_, cx| {
+        cloudroom_app::open_window(options, cx, |_, cx| {
             let make = |spec: ButtonSpec, face: FaceFn, name: &'static str, cx: &mut App| {
                 cx.new(|_| Button::new(spec, face).on_click(move |_, _| println!("click: {name}")))
             };

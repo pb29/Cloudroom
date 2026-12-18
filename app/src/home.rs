@@ -8,7 +8,7 @@ use crate::ui::icon::{self, icon, Icon};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::{sky, theme::{Theme, ThemeId}};
 use cloudroom_logic::{fields, format, layout, session::NoticeAnchor};
-use gpui_kit::*;
+use gpui::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 

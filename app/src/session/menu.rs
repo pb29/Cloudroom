@@ -5,7 +5,7 @@ use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::style::Unit;
 use crate::ui::slider::{Slider, SliderEvent};
 use cloudroom_logic::room;
-use gpui_kit::*;
+use gpui::*;
 
 /// 메뉴 폭. 음량 줄이 있으면 최소 폭 128의 1.2배로 넓힌다 (main.js L2176).
 const W_PLAIN: f32 = 128.0;

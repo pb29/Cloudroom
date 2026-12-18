@@ -1,7 +1,7 @@
 //! 호버하면 커지는 버튼. div에는 변환이 없어서 기준점 주위 지오메트리를 프레임마다 다시 계산한다.
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::style::Unit;
-use gpui_kit::*;
+use gpui::*;
 use std::rc::Rc;
 use std::time::Instant;
 

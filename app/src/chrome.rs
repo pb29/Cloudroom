@@ -5,7 +5,7 @@
 use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
 use cloudroom_logic::layout;
-use gpui_kit::*;
+use gpui::*;
 
 /// 표시줄 높이(px). Windows 밖에서는 기본 제목 표시줄을 쓰므로 0이다.
 pub const fn height() -> f32 {

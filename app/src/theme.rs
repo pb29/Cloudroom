@@ -1,6 +1,6 @@
 //! style.css의 테마 팔레트. 값은 cloudroom_logic::palette에서 가져와 GPUI 색으로 바꾼다.
 use cloudroom_logic::palette::{self as pal, Palette};
-use gpui_kit::*;
+use gpui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThemeId { Cloudroom, Darkcloud, Pastel }

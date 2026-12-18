@@ -1,5 +1,5 @@
 // 스파이크: 트레이/메뉴 막대 아이콘 + 닫기 시 숨김 + Dock 숨김.
-use gpui_kit::*;
+use gpui::*;
 use std::time::Duration;
 use tray_icon::{menu::{Menu, MenuEvent, MenuId, MenuItem}, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -105,13 +105,13 @@ fn main() {
 
     // 창 핸들은 창을 연 뒤에 채운다. reopen 콜백은 Application 단계에서만 등록할 수 있다.
     let slot: std::rc::Rc<std::cell::Cell<Option<AnyWindowHandle>>> = Default::default();
-    let app = gpui_kit::application();
+    let app = gpui_platform::application();
     {
         let slot = slot.clone();
         app.on_reopen(move |cx| { println!("[step] reopen"); if let Some(h) = slot.get() { show_main(h, cx); } });
     }
     app.run(move |cx| {
-        gpui_kit::init(cx);
+        gpui_component::init(cx);
         // 트레이는 앱 시작 콜백(메인 스레드, NSApplication 가동 후)에서 만든다. 변수를 놓으면 아이콘이 사라지므로 계속 들고 있는다.
         let menu = Menu::new();
         menu.append_items(&[
@@ -134,7 +134,7 @@ fn main() {
             ..Default::default()
         };
         let (_, _) = (0, 0);
-        let handle = cx.open_window(options, |window, cx| {
+        let handle = cx.open_window_sync(options, |window, cx| {
             // 닫기 버튼: 닫지 않고 숨긴다. (Dock 숨김은 종료 정책에 따라 선택)
             window.on_window_should_close(cx, |window, cx| {
                 println!("[step] close requested -> hide");

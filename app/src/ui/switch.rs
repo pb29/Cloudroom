@@ -3,7 +3,7 @@ use crate::theme::{box_shadow, rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::style::Unit;
 use crate::ui::style::lerp_rgba as lerp;
-use gpui_kit::*;
+use gpui::*;
 use std::time::Instant;
 
 /// 스위치 모양.

@@ -1,6 +1,33 @@
 [workspace]
 members = ["server", "app", "core", "logic", "tools/package", "tools/clean"]
+# 서브모듈 트리(crate들이 포크 루트 workspace에서 edition 등을 상속)는 Cloudroom 워크스페이스 멤버가
+# 아니다 — exclude로 배제해야 cargo가 조상을 포크 자체 루트(vendor/gpui-Cloudroom/Cargo.toml)에서 푼다.
+exclude = ["vendor/gpui-Cloudroom"]
 resolver = "3"
+
+# GPUI를 서브모듈로 관리한다. 포크 pb29/gpui-Cloudroom의 Cloudroom 브랜치(기존 vendor와 동일 커밋 bd0b6eae)를
+# vendor/gpui-Cloudroom에 클론한다. 수정은 포크 커밋으로, 업데이트는 git submodule update --remote로 pin을 올린다.
+# gpui·gpui_renderer_d3d11만 로컬 패치하고 형제 의존성(gpui_platform 등)은 registry =0.3.0 그대로 쓴다 —
+# 포크 base가 v0.3.0 태그라 수정되지 않은 형제는 registry와 동일본이라 버전 skew가 없다.
+[patch.crates-io]
+"gpui_bench_metrics" = { path = "vendor/gpui-Cloudroom/crates/bench_metrics" }
+"gpui" = { path = "vendor/gpui-Cloudroom/crates/gpui" }
+"gpui-macros" = { path = "vendor/gpui-Cloudroom/crates/gpui_macros" }
+"gpui_platform" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform" }
+"gpui_platform_apple" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_apple" }
+"gpui_platform_ios" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_ios" }
+"gpui_platform_linux" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_linux" }
+"gpui_platform_macos" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_macos" }
+"gpui_platform_web" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_web" }
+"gpui_platform_windows" = { path = "vendor/gpui-Cloudroom/crates/gpui_platform_windows" }
+"gpui_renderer_d3d11" = { path = "vendor/gpui-Cloudroom/crates/gpui_renderer_d3d11" }
+"gpui_renderer_wgpu" = { path = "vendor/gpui-Cloudroom/crates/gpui_renderer_wgpu" }
+"gpui_scheduler" = { path = "vendor/gpui-Cloudroom/crates/gpui_scheduler" }
+"gpui_shared_string" = { path = "vendor/gpui-Cloudroom/crates/gpui_shared_string" }
+"gpui_util" = { path = "vendor/gpui-Cloudroom/crates/gpui_util" }
+"gpui_http_client" = { path = "vendor/gpui-Cloudroom/crates/http_client" }
+"gpui_refineable" = { path = "vendor/gpui-Cloudroom/crates/refineable" }
+"gpui_sum_tree" = { path = "vendor/gpui-Cloudroom/crates/sum_tree" }
 
 # GPUI 클라이언트 배포용. 옛 클라이언트의 release 빌드는 건드리지 않게 따로 둔다 (tools/package가 쓴다).
 [profile.dist]

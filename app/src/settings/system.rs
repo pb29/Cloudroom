@@ -5,7 +5,7 @@ use crate::theme::Theme;
 use crate::ui::button::Button;
 use crate::ui::style::Unit;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 

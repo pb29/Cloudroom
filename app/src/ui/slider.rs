@@ -4,7 +4,7 @@ use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::drag::follow_pointer;
 use crate::ui::style::Unit;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;

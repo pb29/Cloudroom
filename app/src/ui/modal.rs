@@ -5,7 +5,7 @@ use crate::theme::{self, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use crate::ui::style::{self, hover_progress, lerp_rgba, Unit};
-use gpui_kit::*;
+use gpui::*;
 use std::rc::Rc;
 use std::time::Instant;
 

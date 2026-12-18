@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cloudroom_app::{assets, host, root, shell};
-use gpui_kit::*;
+use gpui::*;
 
 /// 호스트를 앱이 끝날 때까지 붙잡아 둔다. 화면은 여기서 꺼내 구독한다.
 struct HostHandle(#[allow(dead_code)] Entity<host::Host>);
@@ -17,10 +17,10 @@ fn main() {
     let Some(claim) = shell::claim_single_instance() else { return };
     // 화면보다 먼저 백엔드를 켠다. 이벤트는 호스트가 받아 간다.
     let (core, events) = cloudroom_core::start(assets::resources_dir());
-    let app = gpui_kit::application();
+    let app = gpui_platform::application();
     let pending = shell::prepare(&app, claim);
     app.run(move |cx| {
-        gpui_kit::init(cx);
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let host = cx.new(|cx| host::Host::with_core(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
@@ -36,7 +36,7 @@ fn main() {
             ..Default::default()
         };
         let for_window = host.clone();
-        let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        let (window, _) = cloudroom_app::open_window(options, cx, move |window, cx| {
             host::Host::attach_window(&for_window, window, cx);
             // 뿌리 화면이 호스트를 보고 입력 단계와 홈을 바꿔 그린다.
             let root = cx.new(|cx| root::Root::new(for_window.clone(), window, cx));

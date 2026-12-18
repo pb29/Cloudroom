@@ -1,7 +1,7 @@
 //! 하늘 배경과 구름 그림. main.js의 drawCloud/paintSky를 GPUI 경로 그리기로 옮겼다.
 use crate::{shadow, svgpath::{self, Seg}, theme::Theme};
 use cloudroom_logic::layout;
-use gpui_kit::*;
+use gpui::*;
 use std::{cell::RefCell, collections::HashMap, sync::{Arc, OnceLock}};
 
 pub const CLOUD_PATH: &str = "M388.527 317.44H101.915C54.679 317.44 16.386 279.073 16.386 231.744c0-42.356 30.678-77.512 70.979-84.436-.747-4.387-1.158-8.888-1.158-13.489 0-44 35.6-79.669 79.513-79.669 14.343 0 27.786 3.824 39.404 10.482C226.646 30.651 264.524 8.095 307.663 8.095c63.092 0 114.932 48.241 120.801 109.916 37.233 15.702 63.375 52.597 63.375 95.613 0 57.208-46.238 103.593-103.312 103.69Z";

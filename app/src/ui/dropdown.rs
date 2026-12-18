@@ -8,7 +8,7 @@ use crate::ui::anim::{Easing, Transition};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::style::{lerp_rgba, Unit};
 use crate::ui::tip::{tip, TipState, TipStyle};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -523,7 +523,7 @@ impl Render for Dropdown {
 #[cfg(test)]
 mod tests {
     use super::{button_label, opens_up};
-    use gpui_kit::SharedString;
+    use gpui::SharedString;
 
     fn items() -> Vec<(SharedString, SharedString)> {
         vec![("".into(), "기본 출력 장치".into()), ("a".into(), "헤드폰".into())]

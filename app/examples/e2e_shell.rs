@@ -26,7 +26,7 @@ mod mac {
     use crate::common::{self, Stage, check, until, wait};
     use cloudroom_app::shell;
     use cloudroom_core::macos_window;
-    use gpui_kit::*;
+    use gpui::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     /// NSWindow 포인터를 숫자로 꺼낸다. 닫기는 창을 고치는 중이 아닐 때 불러야 한다.
@@ -45,7 +45,7 @@ mod mac {
         };
         let agent = std::path::PathBuf::from(std::env::var("HOME").expect("HOME")).join("Library/LaunchAgents/Cloudroom.plist");
         let (core, events) = common::start_core();
-        let app = gpui_kit::application();
+        let app = gpui_platform::application();
         let pending = shell::prepare(&app, claim);
         app.run(move |cx| {
             let Stage { host, handle, .. } = Stage::open_with(core, events, common::app_window_options(None, cx), cx);
@@ -118,7 +118,7 @@ mod mac {
 mod win {
     use crate::common::{self, Stage, check, until, wait};
     use cloudroom_app::shell;
-    use gpui_kit::*;
+    use gpui::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::{
@@ -161,7 +161,7 @@ mod win {
         // 사용자의 실제 시작 항목이 이미 있으면 건드리지 않는다.
         let autostart_taken = run_value().is_some();
         let (core, events) = common::start_core();
-        let app = gpui_kit::application();
+        let app = gpui_platform::application();
         let pending = shell::prepare(&app, claim);
         app.run(move |cx| {
             let Stage { host, handle, .. } = Stage::open_with(core, events, common::app_window_options(None, cx), cx);

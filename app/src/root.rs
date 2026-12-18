@@ -16,7 +16,7 @@ use crate::ui::style::Unit;
 use crate::ui::modal::Modal;
 use crate::ui::toast::{Toast, ToastSpec};
 use cloudroom_logic::{account, session};
-use gpui_kit::*;
+use gpui::*;
 use std::time::Duration;
 
 /// 설정과 시스템의 밝기에 맞는 테마.

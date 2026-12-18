@@ -16,7 +16,7 @@ use cloudroom_logic::layout;
 use cloudroom_logic::settings::Settings;
 use cloudroom_logic::sounds::{Category, SoundCatalog};
 use cloudroom_logic::startup::OutputDevice;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;

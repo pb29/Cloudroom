@@ -1,6 +1,6 @@
 //! 스파이크: 구름의 흐린 그림자. 왼쪽은 지금의 겹친 선 방식, 오른쪽은 CPU 알파 마스크 + 박스 블러 이미지.
 //! 실행: cargo run -p cloudroom-app --example spike_cloud_shadow [저장폴더]  (폴더를 주면 PNG를 찍고 끝낸다)
-use gpui_kit::*;
+use gpui::*;
 use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 const CLOUD_PATH: &str = "M388.527 317.44H101.915C54.679 317.44 16.386 279.073 16.386 231.744c0-42.356 30.678-77.512 70.979-84.436-.747-4.387-1.158-8.888-1.158-13.489 0-44 35.6-79.669 79.513-79.669 14.343 0 27.786 3.824 39.404 10.482C226.646 30.651 264.524 8.095 307.663 8.095c63.092 0 114.932 48.241 120.801 109.916 37.233 15.702 63.375 52.597 63.375 95.613 0 57.208-46.238 103.593-103.312 103.69Z";
@@ -303,15 +303,15 @@ fn main() {
             println!("[벤치] {label}: {w}x{h} {} KB, {:.1} ms (래스터+블러+변환)", w * h * 4 / 1024, t0.elapsed().as_secs_f64() * 1000.0);
         }
     }
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         let (w, h) = (951.0 * K * 2.0, STAGE_H * K);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("spike_cloud_shadow".into()), ..Default::default() }),
             ..Default::default()
         };
-        let (handle, view) = gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Demo { theme: theme0, q, cache: Rc::default() })).expect("window");
+        let (handle, view) = cloudroom_app::open_window(options, cx, move |_, cx| cx.new(|_| Demo { theme: theme0, q, cache: Rc::default() })).expect("window");
         cx.spawn(async move |cx| {
             if let Some(dir) = out {
                 std::fs::create_dir_all(&dir).ok();

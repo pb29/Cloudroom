@@ -9,7 +9,7 @@ use crate::ui::modal::card_width;
 use crate::ui::style::{hover_progress, lerp_rgba, Unit};
 use crate::ui::tip::{tip, TipState, TipStyle};
 use cloudroom_logic::room::{ProfileNames, ProfileView};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;

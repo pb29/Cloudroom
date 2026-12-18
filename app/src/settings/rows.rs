@@ -9,7 +9,7 @@ use crate::ui::style::{hover_progress, lerp_rgba, Unit};
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use cloudroom_logic::layout;
 use cloudroom_logic::settings::Settings;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 

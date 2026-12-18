@@ -1,5 +1,5 @@
 //! 스파이크: GPUI 글꼴 지표 측정. 창 없이 텍스트 시스템만 만들어 TSV로 찍고 바로 끝낸다.
-use gpui_kit::*;
+use gpui::*;
 use std::sync::Arc;
 
 const FAMILY: &str = "Apple SD Gothic Neo";
@@ -24,7 +24,7 @@ fn run(len: usize, weight: f32) -> TextRun {
 }
 
 fn main() {
-    application().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         let ts: Arc<TextSystem> = cx.text_system().clone();
         let wts = WindowTextSystem::new(ts.clone());
         println!("# 설치된 글꼴 중 이름에 Gothic 포함: {:?}", ts.all_font_names().iter().filter(|n| n.contains("Gothic")).collect::<Vec<_>>());
@@ -41,7 +41,7 @@ fn main() {
         for (si, s) in STRINGS.iter().enumerate() {
             for size in SIZES {
                 for w in WEIGHTS {
-                    let l = wts.layout_line(s, px(size), &[run(s.len(), w)], None);
+                    let l = wts.layout_line(*s, px(size), &[run(s.len(), w)], None);
                     let fid = l.runs.first().map(|r| r.font_id.0).unwrap_or(usize::MAX);
                     // 줄바꿈기는 글자별 폭의 합을 쓰므로 함께 잰다.
                     let id = ts.resolve_font(&font(w));

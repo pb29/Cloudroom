@@ -4,7 +4,7 @@ use super::{Model, TabEvent};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::style::measure;
 use crate::ui::tip::{tip, TipState, TipStyle};
-use gpui_kit::*;
+use gpui::*;
 use std::time::Instant;
 
 /// 알림음 이름의 호버 배율과 시간. 왼쪽 가운데를 기준으로 커진다 (css L406-407).

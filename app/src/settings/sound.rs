@@ -8,7 +8,7 @@ use crate::ui::dropdown::{Dropdown, DropdownEvent};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::slider::{Slider, SliderEvent};
 use cloudroom_logic::settings::Settings;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 

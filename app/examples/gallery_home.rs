@@ -2,18 +2,18 @@
 //! 실행: cargo run -p cloudroom-app --example gallery_home [저장폴더]  (폴더를 주면 테마별 PNG를 찍고 끝낸다)
 use cloudroom_app::home::{Home, HomeEvent};
 use cloudroom_app::theme::{Theme, ThemeId};
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let options = common::app_window_options(Some("gallery_home"), cx);
-        let (handle, home) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx))).expect("window");
+        let (handle, home) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| Home::new(Theme::get(ThemeId::Cloudroom), "게스트".into(), window, cx))).expect("window");
         // 누른 동작을 그대로 찍어 본다.
         cx.subscribe(&home, |_, ev: &HomeEvent, _| println!("{ev:?}")).detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();

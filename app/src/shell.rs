@@ -5,7 +5,7 @@
 use crate::host::Host;
 use cloudroom_core as core;
 use futures::{channel::mpsc, StreamExt};
-use gpui_kit::*;
+use gpui::*;
 
 pub mod windows;
 
@@ -406,7 +406,7 @@ pub fn flash_taskbar(window: &Window, on: bool) -> bool {
 #[cfg(target_os = "macos")]
 mod native {
     use cloudroom_core::{macos_window, shim::AppHandle};
-    use gpui_kit::Window;
+    use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
 
@@ -439,7 +439,7 @@ mod native {
 mod native {
     use super::windows;
     use cloudroom_core::shim::AppHandle;
-    use gpui_kit::Window;
+    use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
 
@@ -473,7 +473,7 @@ mod native {
 #[cfg(not(any(target_os = "macos", windows)))]
 mod native {
     use cloudroom_core::shim::AppHandle;
-    use gpui_kit::Window;
+    use gpui::Window;
 
     pub fn restrict(_: &Window, _: &AppHandle) {}
     pub fn set_visible(_: &Window, _: bool) {}

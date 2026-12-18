@@ -14,7 +14,7 @@ fn main() {
     let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(30);
     let create: Option<PathBuf> = args.iter().position(|a| a == "--create").and_then(|at| args.get(at + 1)).map(PathBuf::from);
     let (core, events) = common::start_core();
-    gpui_kit::application().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         let options = common::app_window_options(Some("Cloudroom soak"), cx);
         let Stage { host, root, .. } = Stage::open_with(core, events, options, cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

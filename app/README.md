@@ -6,7 +6,7 @@
 
 | | 위치 |
 | --- | --- |
-| 화면 | Rust로 직접 그림 (`app/`, `gpui-kit` 0.9) |
+| 화면 | Rust로 직접 그림 (`app/`, GPUI를 직접 사용 — 소스는 zed 포크에서 벤더링, [PLAN.md](../PLAN.md) O-37) |
 | 화면 로직 | `logic/` (`cloudroom-logic`): 시계, I/O, 플랫폼 의존이 없는 리듀서와 규칙 |
 | 백엔드 | `core/` (`cloudroom-core`): 네트워크, 소리, 입력 감지, 업데이트, 설정 파일 |
 | 패키지 | `cloudroom-app` (실행 파일 `cloudroom-app`, 설치하면 `Cloudroom.exe`) |

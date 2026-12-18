@@ -1,7 +1,7 @@
 //! 프로필 이모지 그림. 색이 있는 SVG라서 아이콘(`ui::icon`)과 달리 그림으로 그린다.
 //! 그림 파일은 실행 파일에 들어 있다 (`embedded`).
 use crate::embedded;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -7,7 +7,7 @@ use crate::ui::button::{Button, ButtonSpec, Face};
 use crate::ui::style::{hover_progress, lerp_rgba, Unit};
 use crate::ui::tip::{tip, TipState, TipStyle};
 use cloudroom_logic::settings::Settings;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;

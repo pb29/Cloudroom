@@ -1,5 +1,5 @@
 //! 아이콘. 원본 클라이언트의 SVG를 그대로 넣고 GPUI의 svg 요소로 그린다. 색은 한 가지만 입힐 수 있다.
-use gpui_kit::*;
+use gpui::*;
 
 /// 아이콘 종류.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 use cloudroom_app::{assets, host::Host, root::Root, theme::ThemeId};
 use cloudroom_core::shim::{AppHandle, CoreEvent};
-use gpui_kit::*;
+use gpui::*;
 use std::{
     io::Write,
     path::Path,
@@ -66,14 +66,14 @@ impl Stage {
         Self::open_with(core, events, options, cx)
     }
 
-    /// 호스트를 만들고 창을 열어 뿌리 화면을 붙인 뒤 호스트를 시작한다. `gpui_kit::init`도 여기서 부른다.
+    /// 호스트를 만들고 창을 열어 뿌리 화면을 붙인 뒤 호스트를 시작한다. `gpui_component::init`도 여기서 부른다.
     pub fn open_with(core: AppHandle, events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>, options: WindowOptions, cx: &mut App) -> Self {
-        gpui_kit::init(cx);
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let host = cx.new(|cx| Host::with_core(core, events, cx));
         cx.set_global(Keep(host.clone()));
         let for_window = host.clone();
-        let (handle, root) = gpui_kit::open_window(options, cx, move |window, cx| {
+        let (handle, root) = cloudroom_app::open_window(options, cx, move |window, cx| {
             Host::attach_window(&for_window, window, cx);
             cx.new(|cx| Root::new(for_window.clone(), window, cx))
         })

@@ -3,7 +3,7 @@ use cloudroom_app::font::AppFont;
 use cloudroom_app::ui::field::{ChatField, FieldColors, FieldEvent, FieldSpec, TextField};
 use cloudroom_logic::chat_rules::CHAT_MAX_LEN;
 use cloudroom_logic::fields::{clamp_utf16, normalize_room_code, ROOM_CODE_LEN};
-use gpui_kit::*;
+use gpui::*;
 use std::time::Duration;
 
 fn rgb_a(hex: u32, a: f32) -> Hsla {
@@ -109,15 +109,15 @@ fn check(name: &str, ok: bool, detail: String) -> bool {
 
 fn main() {
     let auto = std::env::var("GALLERY_AUTO").is_ok_and(|v| v == "1");
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(420.0), px(360.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("gallery_field".into()), ..Default::default() }),
             ..Default::default()
         };
-        let (window, gallery) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Gallery::new(window, cx))).expect("window");
+        let (window, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| Gallery::new(window, cx))).expect("window");
         // 창을 닫으면 프로세스를 끝낸다.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

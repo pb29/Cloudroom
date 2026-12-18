@@ -17,7 +17,7 @@ use cloudroom_logic::chat_scroll::{Follow, List, MarkerStep, Measured};
 use cloudroom_logic::format::local_time;
 use cloudroom_logic::layout;
 use cloudroom_logic::links::Segment;
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn selection_and_link_highlights_split_where_they_overlap() {
-        let bg = gpui_kit::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.3 };
+        let bg = gpui::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.3 };
         let h = super::highlights(10, Some(2..6), Some(4..8), bg);
         let kinds: Vec<_> = h.iter().map(|(r, s)| (r.clone(), s.background_color.is_some(), s.underline.is_some())).collect();
         assert_eq!(kinds, vec![(2..4, true, false), (4..6, true, true), (6..8, false, true)]);

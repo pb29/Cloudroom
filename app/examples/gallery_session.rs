@@ -11,7 +11,7 @@ use cloudroom_app::ui::modal::{Modal, ModalButton, ModalEvent, ModalSpec};
 use cloudroom_logic::chat::{ChatState, IncomingChat, ReceiveCtx};
 use cloudroom_logic::format::local_time;
 use cloudroom_logic::room::{self, Member, ProfileData, RoomState, SwitchKind};
-use gpui_kit::*;
+use gpui::*;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -385,12 +385,12 @@ fn scenes() -> Vec<Scene> {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::app_window_options(Some("gallery_session"), cx);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let theme = Theme::get(ThemeId::Cloudroom);
                 let mut room = room_with(8, 0, 0, false);

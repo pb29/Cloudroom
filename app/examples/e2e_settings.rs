@@ -5,7 +5,7 @@ use cloudroom_app::settings::{SettingsTab, TabEvent};
 use cloudroom_app::host::Msg;
 use cloudroom_logic::{account::View, startup};
 use common::{Stage, check, until, wait};
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
@@ -14,7 +14,7 @@ fn main() {
     let out: PathBuf = std::env::args().nth(1).expect("저장 폴더").into();
     std::fs::create_dir_all(&out).ok();
     let (core, events) = common::start_core();
-    gpui_kit::application().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         let Stage { host, root, handle } = Stage::open(core, events, cx);
         cx.spawn(async move |cx| {
             let shot = |cx: &mut AsyncApp, name: &str| {

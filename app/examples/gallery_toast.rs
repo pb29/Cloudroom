@@ -3,7 +3,7 @@
 use cloudroom_app::font::AppFont;
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::toast::{Toast, ToastSpec};
-use gpui_kit::*;
+use gpui::*;
 use std::{path::PathBuf, time::Duration};
 
 mod common;
@@ -73,12 +73,12 @@ async fn snap(cx: &mut AsyncApp, handle: AnyWindowHandle, dir: &std::path::Path,
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::window_options(Some("gallery_toast"), cx);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
             let theme = Theme::get(ThemeId::Cloudroom);
             let toast = cx.new(|_| Toast::new(theme));
             cx.new(|_| Gallery { theme, toast })

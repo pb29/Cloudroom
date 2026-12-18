@@ -10,7 +10,7 @@ use crate::ui::icon::{icon, Icon};
 use crate::sky;
 use cloudroom_logic::account::PromptView;
 use cloudroom_logic::layout;
-use gpui_kit::*;
+use gpui::*;
 use std::{cell::Cell, rc::Rc};
 
 /// 글줄 높이 배율. 기준 화면의 `line-height: normal`이 약 1.15였다.

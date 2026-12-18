@@ -8,7 +8,7 @@ use crate::ui::style::{hover_progress, lerp_rgba, measure, Unit};
 use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use cloudroom_logic::format::{build_tip_text, local_time};
 use cloudroom_logic::startup::UpdatePopupView;
-use gpui_kit::*;
+use gpui::*;
 use crate::ui::icon;
 use std::cell::Cell;
 use std::rc::Rc;

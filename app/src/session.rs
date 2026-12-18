@@ -15,7 +15,7 @@ use crate::ui::tip::{tip, Align, Side, TipState, TipStyle};
 use crate::emoji;
 use cloudroom_logic::layout;
 use cloudroom_logic::room::{self, MemberRow, MemberRows, OptionsView, RoomState, SwitchKind};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -668,11 +668,12 @@ impl SessionScreen {
         let slot = row.slot;
         let (enter, shift) = self.anims.get(&row.key).map_or((1.0, 0.0), |a| (a.enter.value(now), a.shift.value(now)));
         // 모두 음소거했으면 말하는 중 표시를 숨기고 이모지를 작고 흑백으로 그린다.
-        let speaking = if mute_others { 0.0 } else { self.rings.get(&slot).map_or(0.0, |r| r.on.value(now)) };
         let scale = 1.0 - 0.2 * muted;
-        let disc = RING * scale * (0.82 + 0.18 * speaking);
-        let mut disc_color = t.hl;
-        disc_color.a *= speaking;
+        // 말하는 중 표시는 애니메이션 슬롯으로 그린다: 클로저를 한 번 등록해 두고,
+        //프레임이 제때 돌아올 때만 quad를 제자리에서 교체한다 — 요소 트리를 다시
+        //세우지 않고, 화면 전체가 아니라 디스크만큼만 다시 그린다 (0045 패치 메커니즘).
+        let ring_on = self.rings.get(&slot).map_or(Transition::new(0.0, RING_MS, Easing::EASE), |r| r.on);
+        let disc_color = t.hl;
         let ring = div()
             .relative()
             .flex_none()
@@ -680,7 +681,31 @@ impl SessionScreen {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().absolute().left(px((RING - disc) / 2.0)).top(px((RING - disc) / 2.0)).size(px(disc)).rounded_full().bg(disc_color))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        window.paint_animation_slot(bounds, Duration::from_micros(33_333), move |bounds, now, quads| {
+                            let speaking = if mute_others { 0.0 } else { ring_on.value(now) };
+                            let disc = RING * scale * (0.82 + 0.18 * speaking);
+                            let offset = (RING - disc) / 2.0;
+                            let mut color = disc_color;
+                            color.a *= speaking;
+                            let mut quad = fill(
+                                Bounds { origin: point(bounds.origin.x + px(offset), bounds.origin.y + px(offset)), size: size(px(disc), px(disc)) },
+                                color,
+                            );
+                            quad.corner_radii = Corners::all(px(disc / 2.0));
+                            quads.push(quad);
+                            !mute_others && ring_on.running(now)
+                        });
+                    },
+                )
+                .absolute()
+                .left_0()
+                .top_0()
+                .size(px(RING)),
+            )
             .child(emoji::emoji_styled(&row.emoji, MEMBER_EMOJI * scale, muted > 0.5, if row.offline { 0.55 } else { 1.0 }));
         let name_color = if row.offline { rgba(t.pal.member_offline_name) } else { t.hl_text };
         let name = div().min_w_0().truncate().text_size(px(21.0)).line_height(px(26.0)).font_weight(FontWeight::BOLD).text_color(name_color).child(row.name.clone());
@@ -844,9 +869,9 @@ impl Render for SessionScreen {
         self.row_tips.retain(|_, state| state.is_shown() || state.running(now));
         let tips_running = self.fab_tips.iter().chain([&self.code_hint, &self.copy_tip]).chain(self.row_tips.values()).chain(self.switches.iter().flat_map(|r| [&r.tip, &r.host_tip])).any(|s| s.running(now));
         let moving = [&self.options, &self.mute_popup, &self.grid_rows, &self.muted_look].into_iter().any(|x| x.running(now));
-        let rings_moving = self.rings.values().any(|ring| ring.on.running(now));
+        // 말하는 중 표시는 슬롯이 프레임을 주도한다 (request_animation_frame을 켜지 않는다).
         self.wake_for_rings(now, cx);
-        if tips_running || moving || rings_moving || !self.anims.is_empty() {
+        if tips_running || moving || !self.anims.is_empty() {
             window.request_animation_frame();
         }
 

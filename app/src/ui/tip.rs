@@ -6,7 +6,7 @@ use crate::font::AppFont;
 use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use cloudroom_logic::palette::Shadow;
-use gpui_kit::*;
+use gpui::*;
 use std::time::{Duration, Instant};
 
 /// 앵커의 위/아래 어느 쪽에 붙는지.

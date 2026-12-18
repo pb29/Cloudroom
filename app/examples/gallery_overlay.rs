@@ -5,7 +5,7 @@ use cloudroom_app::home::Home;
 use cloudroom_app::overlay::{DevBadge, UpdateEvent, UpdatePopup};
 use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_logic::startup::UpdatePopupView;
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
@@ -66,11 +66,11 @@ impl Render for Gallery {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let options = common::window_options(Some("gallery_overlay"), cx);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| {
             let theme = Theme::get(ThemeId::Cloudroom);
             let home = cx.new(|cx| Home::new(theme, "게스트".into(), window, cx));
             let popup = cx.new(|_| UpdatePopup::new(theme));

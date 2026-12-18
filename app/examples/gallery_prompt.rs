@@ -7,7 +7,7 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_logic::account::{Account, ApiError, Effect, Input, PromptView};
 use cloudroom_logic::fields::PromptStep;
 use cloudroom_logic::settings::Settings;
-use gpui_kit::*;
+use gpui::*;
 use serde_json::{json, Value};
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -165,12 +165,12 @@ impl Render for Gallery {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         let options = common::app_window_options(Some("gallery_prompt"), cx);
         let capture = out.is_some();
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| {
             let card = cx.new(|cx| PromptCard::new(Theme::get(ThemeId::Cloudroom), window, cx));
             cx.subscribe_in(&card, window, |this: &mut Gallery, _, ev: &PromptEvent, window, cx| this.on_event(ev, window, cx)).detach();
             let mut g = Gallery { card, drv: Drv::new(), idx: 0, theme: ThemeId::Cloudroom, focus: cx.focus_handle() };

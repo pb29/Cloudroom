@@ -4,7 +4,10 @@ version = "0.2.1"
 edition = "2024"
 
 [dependencies]
-gpui-kit = "0.9.0"
+gpui = { version = "=0.3.0" }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui-base = "=1.0.0"
+gpui-component = "=1.0.0"
 cloudroom-core = { path = "../core" }
 cloudroom-logic = { path = "../logic" }
 anyhow = "1"
@@ -24,7 +27,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shel
 winresource = "0.1"
 
 [dev-dependencies]
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"

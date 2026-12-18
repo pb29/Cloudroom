@@ -8,7 +8,7 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_logic::changelog::{Direction, ScrollAnchor};
 use cloudroom_logic::settings::Settings;
 use cloudroom_logic::startup::OutputDevice;
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 
 mod common;
@@ -100,12 +100,12 @@ fn demo_model() -> Model {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::app_window_options(Some("gallery_settings"), cx);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |window, cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let model = demo_model();
                 let home = cx.new(|cx| Home::new(model.theme, model.settings.display_name(), window, cx));

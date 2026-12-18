@@ -1,0 +1,4 @@
+[submodule "vendor/gpui-Cloudroom"]
+	path = vendor/gpui-Cloudroom
+	url = https://github.com/pb29/gpui-Cloudroom.git
+	branch = main

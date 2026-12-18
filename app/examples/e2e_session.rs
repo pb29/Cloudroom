@@ -12,7 +12,7 @@ use cloudroom_app::host::HostEvent;
 use cloudroom_logic::account::View;
 use cloudroom_logic::room::SwitchKind;
 use common::{Stage, check, until, wait};
-use gpui_kit::*;
+use gpui::*;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 mod common;
@@ -24,7 +24,7 @@ fn main() {
     let _ = std::fs::remove_file(out.join("code.txt"));
     let _ = std::fs::remove_file(out.join("peer-leave.txt"));
     let (core, events) = common::start_core();
-    gpui_kit::application().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         let Stage { host, root, handle } = Stage::open(core, events, cx);
         // 다른 참가자의 말하는 중 표시가 몇 번 켜졌는지 센다.
         let spoke = Rc::new(Cell::new(0u32));

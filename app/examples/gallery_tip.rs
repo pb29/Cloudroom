@@ -5,7 +5,7 @@ use cloudroom_app::theme::{Theme, ThemeId};
 use cloudroom_app::ui::button::{Button, ButtonSpec, Face, FaceFn};
 use cloudroom_app::ui::style::Unit;
 use cloudroom_app::ui::tip::{tip, Align, Side, TipState, TipStyle, NOTICE_HOLD_MS};
-use gpui_kit::*;
+use gpui::*;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -117,12 +117,12 @@ fn rgba_of(theme: &Theme) -> Rgba {
 
 fn main() {
     let out: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(move |cx| {
+        gpui_component::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = common::window_options(Some("gallery_tip"), cx);
-        let (handle, gallery) = gpui_kit::open_window(options, cx, |_, cx| {
+        let (handle, gallery) = cloudroom_app::open_window(options, cx, |_, cx| {
             let find = cx.new(|_| Button::new(ButtonSpec::centered(92.0, 80.0, 1.08, 140, Unit::Fixed), find_face()));
             cx.new(|_| Gallery { theme: Theme::get(ThemeId::Cloudroom), items: items(), find })
         }).expect("window");

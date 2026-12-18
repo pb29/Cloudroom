@@ -4,7 +4,7 @@ use crate::emoji;
 use crate::theme::{self, rgba, Theme};
 use crate::ui::style::Unit;
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
-use gpui_kit::*;
+use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
