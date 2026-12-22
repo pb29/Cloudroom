@@ -3,33 +3,43 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
 };
-use serde::Serialize;
 use std::{
     collections::HashMap,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc, Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_VOICES: usize = 48;
+/// 장치가 바뀌거나 끊긴 직후에는 새 장치가 아직 열리지 않을 수 있다. 그때만 이 간격으로 정해진 번수까지 다시 열어 본다.
+const RETRY_DELAY: Duration = Duration::from_millis(500);
+const RETRIES: u32 = 20;
+/// 이만큼 멀쩡했던 스트림이 끊기면 다시 여는 번수를 새로 센다. 열자마자 끊기는 장치를 끝없이 다시 열지 않는다.
+const STEADY: Duration = Duration::from_secs(10);
 
-#[derive(Serialize)]
 pub struct DeviceInfo {
     pub id: String,
     pub name: String,
 }
 
-enum Command {
-    SetDevice(Option<String>, mpsc::Sender<bool>),
+/// 소리 스레드를 깨우는 일. 이것이 오지 않으면 스레드는 잠들어 있다.
+pub(crate) enum Wake {
+    /// 낼 장치를 우선하는 순서로 정한다. 맨 앞 장치로 열렸는지 돌려준다.
+    Select(Vec<String>, mpsc::Sender<bool>),
+    /// 시스템의 기본 출력 장치나 장치 목록이 바뀌었다.
+    DevicesChanged,
+    /// 스트림이 오류로 끊겼다.
+    StreamFailed,
 }
 
 pub struct AudioEngine {
     voices: Arc<Mutex<Vec<Voice>>>,
     rate: Arc<AtomicU32>,
     ready: Arc<AtomicBool>,
-    commands: Mutex<mpsc::Sender<Command>>,
+    commands: Mutex<mpsc::Sender<Wake>>,
     cache: Mutex<HashMap<String, Arc<Decoded>>>,
 }
 
@@ -47,17 +57,36 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     names.into_iter().map(|name| DeviceInfo { id: name.clone(), name }).collect()
 }
 
-fn find_device(wanted: &Option<String>) -> Option<cpal::Device> {
-    let host = cpal::default_host();
-    if let Some(name) = wanted
-        && let Ok(mut devices) = host.output_devices()
-            && let Some(device) = devices.find(|device| device.name().ok().as_deref() == Some(name.as_str())) {
-                return Some(device);
-            }
-    host.default_output_device()
+/// 있는 장치만 우선하는 순서로 고른다. 맨 앞 장치인지를 함께 돌려준다.
+fn in_order<T>(order: &[String], mut present: Vec<(String, T)>) -> Vec<(T, bool)> {
+    let mut take = |name: &String| present.iter().position(|(found, _)| found == name).map(|at| present.swap_remove(at).1);
+    order.iter().enumerate().filter_map(|(rank, name)| Some((take(name)?, rank == 0))).collect()
 }
 
-fn build_stream<T>(device: &cpal::Device, config: &StreamConfig, voices: Arc<Mutex<Vec<Voice>>>) -> Result<Stream, String>
+/// 지금 열어 볼 장치들. 고른 장치가 모두 없으면 기본 출력 장치만 남는다. 고르지 않았으면 기본 장치가 맨 앞 장치다.
+fn candidates(order: &[String]) -> Vec<(cpal::Device, bool)> {
+    let host = cpal::default_host();
+    let present = if order.is_empty() { None } else { host.output_devices().ok() };
+    let present = present.into_iter().flatten().filter_map(|device| Some((device.name().ok()?, device))).collect();
+    let mut found = in_order(order, present);
+    found.extend(host.default_output_device().map(|device| (device, order.is_empty())));
+    found
+}
+
+/// 같은 장치인지. Windows는 이름이 같은 장치가 여럿일 수 있어 장치 ID로 비교한다.
+#[cfg(windows)]
+fn same_device(a: &cpal::Device, b: &cpal::Device) -> bool {
+    use cpal::platform::DeviceInner::Wasapi;
+    let (Wasapi(a), Wasapi(b)) = (a.as_inner(), b.as_inner());
+    a == b
+}
+
+#[cfg(not(windows))]
+fn same_device(a: &cpal::Device, b: &cpal::Device) -> bool {
+    a.name().ok() == b.name().ok()
+}
+
+fn build_stream<T>(device: &cpal::Device, config: &StreamConfig, voices: Arc<Mutex<Vec<Voice>>>, failed: Arc<AtomicBool>, wake: mpsc::Sender<Wake>) -> Result<Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -89,75 +118,157 @@ where
                     }
                 }
             },
-            |error| crate::diagnostic_log(format!("audio stream error: {error}")),
+            move |error| {
+                crate::diagnostic_log(format!("audio stream error: {error}"));
+                failed.store(true, Ordering::Relaxed);
+                let _ = wake.send(Wake::StreamFailed);
+            },
             None,
         )
         .map_err(|e| e.to_string())
 }
 
-fn open_stream(wanted: &Option<String>, voices: &Arc<Mutex<Vec<Voice>>>, rate: &Arc<AtomicU32>) -> Result<(Stream, String), String> {
-    let device = find_device(wanted).ok_or_else(|| "no_output_device".to_owned())?;
-    let name = device.name().unwrap_or_default();
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let format = supported.sample_format();
-    let config: StreamConfig = supported.into();
-    if let Ok(mut active) = voices.lock() {
-        active.clear();
-    }
-    rate.store(config.sample_rate.0, Ordering::Relaxed);
-    let stream = match format {
-        SampleFormat::F32 => build_stream::<f32>(&device, &config, voices.clone())?,
-        SampleFormat::I16 => build_stream::<i16>(&device, &config, voices.clone())?,
-        SampleFormat::U16 => build_stream::<u16>(&device, &config, voices.clone())?,
-        SampleFormat::I32 => build_stream::<i32>(&device, &config, voices.clone())?,
-        _ => return Err("unsupported_sample_format".into()),
-    };
-    stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, name))
+/// 열려 있는 출력.
+struct Opened {
+    /// 들고 있는 동안만 소리가 난다.
+    _stream: Stream,
+    device: cpal::Device,
+    /// 끊겼는지. 스트림마다 새로 만들어, 닫힌 스트림의 늦은 오류가 새 스트림에 섞이지 않는다.
+    failed: Arc<AtomicBool>,
+    since: Instant,
 }
 
-fn audio_thread(receiver: mpsc::Receiver<Command>, voices: Arc<Mutex<Vec<Voice>>>, rate: Arc<AtomicU32>, ready: Arc<AtomicBool>) {
-    let mut wanted: Option<String> = None;
-    let mut stream: Option<(Stream, String)> = None;
-    let open = |wanted: &Option<String>, stream: &mut Option<(Stream, String)>| {
-        *stream = None;
-        match open_stream(wanted, &voices, &rate) {
-            Ok(opened) => {
-                crate::diagnostic_log(format!("audio output opened: {}", opened.1));
-                *stream = Some(opened);
-                ready.store(true, Ordering::Relaxed);
-            }
-            Err(error) => {
-                crate::diagnostic_log(format!("audio output failed: {error}"));
-                ready.store(false, Ordering::Relaxed);
-            }
+/// 소리 스레드가 들고 있는 출력 상태.
+struct Output {
+    order: Vec<String>,
+    opened: Option<Opened>,
+    last_error: String,
+    voices: Arc<Mutex<Vec<Voice>>>,
+    rate: Arc<AtomicU32>,
+    ready: Arc<AtomicBool>,
+    wake: mpsc::Sender<Wake>,
+}
+
+/// 낼 장치를 맞춘 결과.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Settled {
+    /// 맨 앞 장치로 낸다.
+    First,
+    /// 맨 앞 장치가 없어 있는 것 중 가장 앞선 장치로 낸다. 낼 장치가 하나도 없을 때도 여기다. 다음 이벤트까지 할 일이 없다.
+    Instead,
+    /// 있는데 열리지 않는 장치가 있다. 잠시 뒤 다시 해 본다.
+    Failed,
+}
+
+impl Output {
+    fn new(voices: Arc<Mutex<Vec<Voice>>>, rate: Arc<AtomicU32>, ready: Arc<AtomicBool>, wake: mpsc::Sender<Wake>) -> Self {
+        Self { order: Vec::new(), opened: None, last_error: String::new(), voices, rate, ready, wake }
+    }
+
+    /// 새 장치로 바꿔 연다. 열리지 않으면 내던 장치를 그대로 둔다.
+    fn open(&mut self, device: cpal::Device) -> Result<(), String> {
+        let supported = device.default_output_config().map_err(|e| e.to_string())?;
+        let format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let failed = Arc::new(AtomicBool::new(false));
+        let (voices, flag, wake) = (self.voices.clone(), failed.clone(), self.wake.clone());
+        let stream = match format {
+            SampleFormat::F32 => build_stream::<f32>(&device, &config, voices, flag, wake)?,
+            SampleFormat::I16 => build_stream::<i16>(&device, &config, voices, flag, wake)?,
+            SampleFormat::U16 => build_stream::<u16>(&device, &config, voices, flag, wake)?,
+            SampleFormat::I32 => build_stream::<i32>(&device, &config, voices, flag, wake)?,
+            _ => return Err("unsupported_sample_format".into()),
+        };
+        self.close();
+        if let Ok(mut active) = self.voices.lock() {
+            active.clear();
         }
-    };
-    loop {
-        match receiver.recv_timeout(Duration::from_secs(2)) {
-            Ok(Command::SetDevice(name, reply)) => {
-                wanted = name;
-                open(&wanted, &mut stream);
-                let _ = reply.send(stream.is_some());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let reopen = if stream.is_none() {
-                    true
-                } else if wanted.is_none() {
-                    let current = cpal::default_host().default_output_device().and_then(|device| device.name().ok());
-                    match (&stream, current) {
-                        (Some((_, opened)), Some(current)) => *opened != current,
-                        _ => false,
+        self.rate.store(config.sample_rate.0, Ordering::Relaxed);
+        stream.play().map_err(|e| e.to_string())?;
+        crate::diagnostic_log(format!("audio output opened: {}", device.name().unwrap_or_default()));
+        self.opened = Some(Opened { _stream: stream, device, failed, since: Instant::now() });
+        self.ready.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.ready.store(false, Ordering::Relaxed);
+        self.opened = None;
+    }
+
+    /// 있는 장치 중 가장 앞선 것으로 낸다. 이미 그 장치로 내고 있으면 그대로 둔다.
+    fn settle(&mut self) -> Settled {
+        let mut result = None;
+        for (device, first) in candidates(&self.order) {
+            let playing = self.opened.as_ref().is_some_and(|o| !o.failed.load(Ordering::Relaxed) && same_device(&o.device, &device));
+            match if playing { Ok(()) } else { self.open(device) } {
+                Ok(()) => {
+                    self.last_error.clear();
+                    return result.unwrap_or(if first { Settled::First } else { Settled::Instead });
+                }
+                Err(error) => {
+                    // 다시 열어 보는 동안 같은 오류는 한 번만 적는다.
+                    if self.last_error != error {
+                        crate::diagnostic_log(format!("audio output failed: {error}"));
+                        self.last_error = error;
                     }
-                } else {
-                    false
-                };
-                if reopen {
-                    open(&wanted, &mut stream);
+                    result = Some(Settled::Failed);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        self.close();
+        result.unwrap_or(Settled::Instead)
+    }
+
+    /// 장치가 막 사라진 순간에는 cpal이 패닉할 수 있다. 소리 스레드가 죽지 않게 막고, 잠시 뒤 다시 한다.
+    fn guarded(&mut self, action: impl FnOnce(&mut Self) -> Settled) -> Settled {
+        catch_unwind(AssertUnwindSafe(|| action(self))).unwrap_or_else(|_| {
+            crate::diagnostic_log("audio output panicked");
+            let _ = catch_unwind(AssertUnwindSafe(|| self.close()));
+            Settled::Failed
+        })
+    }
+
+    /// 내던 스트림이 끊겼으면 닫고, 그 스트림이 얼마나 오래 났는지 돌려준다. 이미 바꾼 스트림의 늦은 오류면 None.
+    fn drop_failed(&mut self) -> Option<Duration> {
+        let lived = self.opened.as_ref().filter(|o| o.failed.load(Ordering::Relaxed))?.since.elapsed();
+        self.close();
+        Some(lived)
+    }
+}
+
+/// 할 일이 올 때만 깨어난다. 장치를 여는 데 실패한 직후에만 잠깐 시간을 재며 다시 해 본다.
+fn audio_thread(receiver: mpsc::Receiver<Wake>, mut output: Output) {
+    let _watch = crate::audio_events::watch(output.wake.clone());
+    let mut retries = 0;
+    let mut waiting = false;
+    loop {
+        let wake = if waiting { receiver.recv_timeout(RETRY_DELAY) } else { receiver.recv().map_err(Into::into) };
+        let settled = match wake {
+            Ok(Wake::Select(order, reply)) => {
+                (output.order, retries) = (order, RETRIES);
+                let settled = output.guarded(Output::settle);
+                let _ = reply.send(settled == Settled::First);
+                settled
+            }
+            Ok(Wake::DevicesChanged) => {
+                retries = RETRIES;
+                output.guarded(Output::settle)
+            }
+            Ok(Wake::StreamFailed) => {
+                let Some(lived) = output.drop_failed() else { continue };
+                if lived >= STEADY {
+                    retries = RETRIES;
+                }
+                Settled::Failed
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                retries -= 1;
+                output.guarded(Output::settle)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        waiting = settled == Settled::Failed && retries > 0;
     }
 }
 
@@ -167,13 +278,9 @@ impl AudioEngine {
         let rate = Arc::new(AtomicU32::new(48000));
         let ready = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
-        let thread_voices = voices.clone();
-        let thread_rate = rate.clone();
-        let thread_ready = ready.clone();
-        std::thread::Builder::new()
-            .name("cloudroom-audio".into())
-            .spawn(move || audio_thread(receiver, thread_voices, thread_rate, thread_ready))
-            .ok();
+        // 스트림은 스레드를 옮겨 다닐 수 없어서 출력 상태는 소리 스레드 안에서 만든다.
+        let shared = (voices.clone(), rate.clone(), ready.clone(), sender.clone());
+        std::thread::Builder::new().name("cloudroom-audio".into()).spawn(move || audio_thread(receiver, Output::new(shared.0, shared.1, shared.2, shared.3))).ok();
         Self { voices, rate, ready, commands: Mutex::new(sender), cache: Mutex::new(HashMap::new()) }
     }
 
@@ -181,9 +288,10 @@ impl AudioEngine {
         self.ready.load(Ordering::Relaxed)
     }
 
-    pub fn set_device(&self, name: Option<String>) -> bool {
+    /// 낼 장치를 우선하는 순서로 정한다. 비었으면 기본 출력 장치를 따라간다. 맨 앞 장치로 열렸으면 true.
+    pub fn set_device(&self, order: Vec<String>) -> bool {
         let (reply, answer) = mpsc::channel();
-        let sent = self.commands.lock().map(|sender| sender.send(Command::SetDevice(name, reply)).is_ok()).unwrap_or(false);
+        let sent = self.commands.lock().map(|sender| sender.send(Wake::Select(order, reply)).is_ok()).unwrap_or(false);
         if !sent {
             return false;
         }
@@ -191,7 +299,7 @@ impl AudioEngine {
     }
 
     pub fn play(&self, key: &str, gain: f32, placement: Placement, load: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<(), String> {
-        if !self.ready.load(Ordering::Relaxed) {
+        if !self.is_ready() {
             return Err("audio_unavailable".into());
         }
         let cached = self.cache.lock().map_err(|_| "cache_poisoned".to_owned())?.get(key).cloned();
@@ -216,5 +324,58 @@ impl AudioEngine {
 impl Default for AudioEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output() -> (Output, mpsc::Receiver<Wake>) {
+        let (wake, woken) = mpsc::channel();
+        (Output::new(Arc::default(), Arc::default(), Arc::default(), wake), woken)
+    }
+
+    #[test]
+    fn the_most_recent_present_choice_wins() {
+        let order = ["헤드폰", "모니터", "스피커"].map(String::from);
+        let pick = |present: &[&str]| in_order(&order, present.iter().map(|name| (name.to_string(), name.to_string())).collect());
+        let picked = |name: &str, first| (name.to_owned(), first);
+        assert_eq!(pick(&["스피커", "모니터", "헤드폰"])[0], picked("헤드폰", true));
+        assert_eq!(pick(&["스피커", "모니터"]), [picked("모니터", false), picked("스피커", false)], "빠지면 그전에 고른 장치");
+        assert!(pick(&["고른 적 없는 장치"]).is_empty(), "모두 없으면 기본 출력 장치만 남는다");
+        assert_eq!(pick(&["헤드폰", "스피커"])[0], picked("헤드폰", true), "돌아오면 되돌아간다");
+    }
+
+    #[test]
+    fn a_panic_does_not_kill_the_output() {
+        let (mut output, _woken) = output();
+        output.ready.store(true, Ordering::Relaxed);
+        assert_eq!(output.guarded(|_| panic!("장치가 사라졌다")), Settled::Failed, "잠시 뒤 다시 한다");
+        assert!(!output.ready.load(Ordering::Relaxed), "열려 있지 않다고 알린다");
+    }
+
+    /// 실제 출력 장치가 있어야 한다. 소리는 내지 않는다. `cargo test -p cloudroom-core audio -- --ignored`
+    #[test]
+    #[ignore]
+    fn follows_the_chosen_order_and_reopens_after_errors() {
+        let (mut output, _woken) = output();
+        assert_eq!(output.settle(), Settled::First, "기본 장치로 열린다");
+        let since = output.opened.as_ref().unwrap().since;
+        assert_eq!(output.settle(), Settled::First);
+        assert_eq!(output.opened.as_ref().unwrap().since, since, "같은 장치면 다시 열지 않는다");
+
+        assert!(output.drop_failed().is_none());
+        output.opened.as_ref().unwrap().failed.store(true, Ordering::Relaxed);
+        assert!(output.drop_failed().is_some() && output.opened.is_none(), "오류가 나면 닫는다");
+        assert_eq!(output.settle(), Settled::First, "다시 연다");
+
+        let device = output.opened.as_ref().unwrap().device.name().unwrap();
+        output.order = vec!["없는 장치".to_owned(), device.clone()];
+        assert_eq!(output.settle(), Settled::Instead, "없는 장치 대신 그전에 고른 장치로 낸다");
+        assert_eq!(output.opened.as_ref().unwrap().device.name().unwrap(), device);
+        output.order = vec!["없는 장치".to_owned()];
+        assert_eq!(output.settle(), Settled::Instead, "고른 장치가 모두 없으면 기본 장치로 낸다");
+        assert!(output.ready.load(Ordering::Relaxed));
     }
 }

@@ -16,6 +16,7 @@ pub mod velopack_update;
 pub mod shortcuts;
 pub mod mixer;
 pub mod audio;
+mod audio_events;
 pub mod soundcore;
 pub mod cachefile;
 pub mod secrets;
@@ -314,8 +315,8 @@ pub(crate) fn diagnostic_log(message: impl AsRef<str>) {
     }
 }
 
-pub async fn set_output_device(engine: std::sync::Arc<audio::AudioEngine>, name: Option<String>) -> Result<bool, String> {
-    Ok(engine.set_device(name.filter(|value| !value.is_empty())))
+pub async fn set_output_device(engine: std::sync::Arc<audio::AudioEngine>, order: Vec<String>) -> Result<bool, String> {
+    Ok(engine.set_device(order))
 }
 
 pub(crate) fn load_sound_bytes(app: &AppHandle, url: &str) -> Result<Vec<u8>, String> {

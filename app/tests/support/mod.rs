@@ -35,7 +35,7 @@ pub enum Call {
     Ping(String),
     Api { method: String, path: String },
     ListOutputDevices,
-    SetOutputDevice(Option<String>),
+    SetOutputDevice(Vec<String>),
     PlaySound { url: String, gain: f32 },
     SetSoundCatalog,
     SetSoundState,
@@ -268,8 +268,8 @@ impl Backend for Recording {
         self.devices.reply()
     }
 
-    fn set_output_device(&self, name: Option<String>) -> Reply<bool> {
-        self.note(Call::SetOutputDevice(name));
+    fn set_output_device(&self, order: Vec<String>) -> Reply<bool> {
+        self.note(Call::SetOutputDevice(order));
         self.output_device.reply()
     }
 

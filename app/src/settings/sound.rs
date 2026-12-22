@@ -188,8 +188,8 @@ impl SoundTab {
         let volumes = vec![
             volume("스피커 음량", model.device_choices(), |s| s.volume, |s, v| s.volume = v, |m| m.settings.speaker_device.clone().unwrap_or_default(), |s, m, id| {
                 // 기본 장치는 빈 id다. 이름은 목록에서 사라진 장치를 다시 보여 줄 때 쓴다 (main.js L2896).
-                s.speaker_device = (!id.is_empty()).then(|| id.to_owned());
-                s.speaker_device_name = s.speaker_device.as_ref().and_then(|_| m.devices.iter().find(|d| d.0.as_ref() == id).map(|d| d.1.to_string()));
+                let name = m.devices.iter().find(|d| d.0.as_ref() == id).map(|d| d.1.to_string());
+                s.choose_speaker((!id.is_empty()).then(|| (id.to_owned(), name)));
             }),
             volume("키보드 음량", model.keyboard_packs.clone(), |s| s.keyboard_volume, |s, v| s.keyboard_volume = v, |m| pack_choice(&m.keyboard_packs, &m.settings.keyboard_sound), |s, _, id| s.keyboard_sound = id.to_owned()),
             volume("마우스 음량", model.mouse_packs.clone(), |s| s.mouse_volume, |s, v| s.mouse_volume = v, |m| pack_choice(&m.mouse_packs, &m.settings.mouse_sound), |s, _, id| s.mouse_sound = id.to_owned()),

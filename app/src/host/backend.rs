@@ -58,7 +58,7 @@ pub trait Backend {
 
     fn list_output_devices(&self) -> Reply<Vec<startup::OutputDevice>>;
     /// 출력 장치를 바꾼다. 답은 그 장치로 소리가 나가는지.
-    fn set_output_device(&self, name: Option<String>) -> Reply<bool>;
+    fn set_output_device(&self, order: Vec<String>) -> Reply<bool>;
     /// 소리 하나를 낸다. 결과는 보지 않는다.
     fn play_sound(&self, url: String, gain: f32);
     fn set_sound_catalog(&self, catalog: &sounds::SoundCatalog);
@@ -198,8 +198,8 @@ impl Backend for CoreBackend {
         spawn(async { Ok(core::list_output_devices().into_iter().map(|d| startup::OutputDevice { id: d.id, name: d.name }).collect()) })
     }
 
-    fn set_output_device(&self, name: Option<String>) -> Reply<bool> {
-        spawn(core::set_output_device(self.engine(), name))
+    fn set_output_device(&self, order: Vec<String>) -> Reply<bool> {
+        spawn(core::set_output_device(self.engine(), order))
     }
 
     fn play_sound(&self, url: String, gain: f32) {

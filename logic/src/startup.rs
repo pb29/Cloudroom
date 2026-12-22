@@ -265,7 +265,7 @@ pub enum Effect {
     /// 설정 창의 출력 장치 목록 (저장된 장치가 목록에 없으면 맨 앞에 끼워 넣은 것).
     SetAudioDevices(Vec<OutputDevice>),
     /// invoke `set_output_device` (applyAudioOutput, L3123).
-    SetOutputDevice { request: u64, name: Option<String> },
+    SetOutputDevice { request: u64, order: Vec<String> },
     /// invoke `set_chat_alerts` (syncChatAlerts, L1149). 기다리지 않는다.
     SetChatAlerts { tray: bool, flash: bool },
     /// 지연 뒤 채팅 알림 아이콘을 만든다 (ensureChatIcons, L1154).
@@ -484,9 +484,8 @@ impl Startup {
                     }
                     Err(e) => fx.push(Effect::Console(format!("오디오 출력 장치 목록을 읽지 못했습니다. {e}"))),
                 }
-                let name = prefs.speaker_device.clone().filter(|s| !s.is_empty());
                 let request = self.alloc(Step::AudioOutput);
-                fx.push(Effect::SetOutputDevice { request, name });
+                fx.push(Effect::SetOutputDevice { request, order: prefs.speaker_order() });
                 fx
             }
             Input::Resumed { joined: true, .. } => {
@@ -1108,7 +1107,7 @@ mod tests {
     fn startup_request_arguments() {
         let mut d = Drv::new(Host::new(json!({"serverUrl": "http://s/", "minimizeToTray": false, "randomAlphaRows": false, "startWithSystem": true, "chatTrayNotify": false, "speakerDevice": "dev1", "keyboardSound": "topre", "mouseSound": "basic", "tabletSound": "pen1", "lastSeenVersion": "0.1.4"})));
         d.boot();
-        assert!(d.fx.iter().any(|e| matches!(e, Effect::SetOutputDevice { name: Some(n), .. } if n == "dev1")));
+        assert!(d.fx.iter().any(|e| matches!(e, Effect::SetOutputDevice { order, .. } if *order == ["dev1"])));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::SetRandomAlphaRows { enabled: false, .. })));
         assert!(d.fx.contains(&Effect::SetChatAlerts { tray: false, flash: true }));
         assert!(d.fx.iter().any(|e| matches!(e, Effect::PingServer { server_url, .. } if server_url == "http://s/")));

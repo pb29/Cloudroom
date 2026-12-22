@@ -54,6 +54,9 @@ pub struct Settings {
     pub speaker_device: Option<String>,
     /// 출력 장치 이름.
     pub speaker_device_name: Option<String>,
+    /// 지금 장치보다 먼저 직접 골랐던 출력 장치 id. 최근 것부터 둔다. 지금 장치가 빠지면 차례로 대신한다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub speaker_history: Vec<String>,
     /// 키보드 음량.
     pub keyboard_volume: u8,
     /// 마우스 음량.
@@ -166,6 +169,7 @@ impl Default for Settings {
             volume: 50,
             speaker_device: None,
             speaker_device_name: None,
+            speaker_history: Vec::new(),
             keyboard_volume: 50,
             mouse_volume: 80,
             tablet_volume: 80,
@@ -272,6 +276,26 @@ impl Settings {
         self.clear_resume()
     }
 
+    /// 출력 장치를 직접 고른다. None은 기본 출력 장치이고, 고르면 이전 기록도 지운다.
+    pub fn choose_speaker(&mut self, device: Option<(String, Option<String>)>) {
+        let (id, name) = device.map_or((None, None), |(id, name)| (Some(id), name));
+        let before = std::mem::replace(&mut self.speaker_device, id);
+        self.speaker_device_name = name;
+        match &self.speaker_device {
+            None => self.speaker_history.clear(),
+            Some(id) => {
+                self.speaker_history.splice(0..0, before);
+                self.speaker_history.retain(|old| !old.is_empty() && old != id);
+                self.speaker_history.truncate(SPEAKER_HISTORY);
+            }
+        }
+    }
+
+    /// 소리를 낼 장치 id를 우선하는 순서로. 비었거나 모두 없으면 기본 출력 장치다.
+    pub fn speaker_order(&self) -> Vec<String> {
+        self.speaker_device.iter().filter(|id| !id.is_empty()).chain(&self.speaker_history).cloned().collect()
+    }
+
     /// 설정 창에서 바꿀 수 있는 값을 모두 기본값으로 되돌린다 (defaultPreferences, main.js L104-114).
     /// 계정과 구름 기록은 그대로 둔다. 소리 묶음의 기본값은 카탈로그에서 오므로 호출자가 넘긴다.
     pub fn reset_preferences(&mut self, keyboard_sound: String, mouse_sound: String, tablet_sound: String) {
@@ -288,6 +312,7 @@ impl Settings {
             tablet_volume: 80,
             speaker_device: None,
             speaker_device_name: None,
+            speaker_history: Vec::new(),
             keyboard_sound,
             mouse_sound,
             tablet_sound,
@@ -337,6 +362,9 @@ impl Settings {
     }
 }
 
+/// 기억해 두는 이전 출력 장치의 수.
+const SPEAKER_HISTORY: usize = 8;
+
 /// 거짓이면 파일에 쓰지 않는 항목용.
 fn is_false(value: &bool) -> bool {
     !*value
@@ -379,6 +407,26 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn earlier_speakers_are_remembered_until_the_default_is_chosen() {
+        let mut s = Settings::default();
+        let choose = |s: &mut Settings, id: &str| s.choose_speaker(Some((id.to_owned(), Some(id.to_uppercase()))));
+        assert!(s.speaker_order().is_empty());
+        choose(&mut s, "a");
+        choose(&mut s, "b");
+        choose(&mut s, "c");
+        assert_eq!(s.speaker_order(), ["c", "b", "a"]);
+        // 다시 고른 장치는 맨 앞으로 오고 겹치지 않는다.
+        choose(&mut s, "a");
+        choose(&mut s, "a");
+        assert_eq!((s.speaker_order(), s.speaker_device_name.as_deref()), (vec!["a".into(), "c".into(), "b".into()], Some("A")));
+        assert_eq!(Settings::from_json(serde_json::to_value(&s).unwrap()).0, s);
+        s.choose_speaker(None);
+        assert!(s.speaker_order().is_empty() && s.speaker_device_name.is_none());
+        choose(&mut s, "b");
+        assert_eq!(s.speaker_order(), ["b"]);
+    }
 
     #[test]
     fn reset_preferences_keeps_account_and_room_records() {

@@ -848,7 +848,7 @@ impl Host {
         }
         if now.speaker_device != before.speaker_device {
             // applyAudioOutput (main.js L3123): 장치를 바꾸지 못하면 알린다.
-            self.after(cx, self.backend.set_output_device(now.speaker_device.clone()), |_, result, cx| {
+            self.after(cx, self.backend.set_output_device(now.speaker_order()), |_, result, cx| {
                 if !matches!(result, Ok(true)) {
                     cx.emit(HostEvent::Toast("선택한 출력 장치로 소리를 내보내지 못했습니다.".to_owned()));
                 }
@@ -960,8 +960,8 @@ impl Host {
                 self.call(cx, self.backend.list_output_devices(), move |result| Msg::Startup(I::DevicesListed { request, result }));
             }
             E::SetAudioDevices(devices) => self.audio_devices = devices,
-            E::SetOutputDevice { request, name } => {
-                self.call(cx, self.backend.set_output_device(name), move |result| Msg::Startup(I::Done { request, result: result.map(|_| ()) }));
+            E::SetOutputDevice { request, order } => {
+                self.call(cx, self.backend.set_output_device(order), move |result| Msg::Startup(I::Done { request, result: result.map(|_| ()) }));
             }
             E::SetRandomAlphaRows { request, enabled } => {
                 self.backend.set_random_alpha_rows(enabled);

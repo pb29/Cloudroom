@@ -250,7 +250,7 @@ fn a_failed_output_device_is_reported() {
     stage.backend.output_device.always(Ok(false));
     stage.host(|host, cx| host.edit_settings(&|s| s.speaker_device = Some("없는 장치".to_owned()), true, cx));
     stage.settle();
-    assert!(stage.backend.calls().contains(&Call::SetOutputDevice(Some("없는 장치".to_owned()))));
+    assert!(stage.backend.calls().contains(&Call::SetOutputDevice(vec!["없는 장치".to_owned()])));
     assert_eq!(stage.toasts(), ["선택한 출력 장치로 소리를 내보내지 못했습니다."]);
 }
 
