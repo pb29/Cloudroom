@@ -106,7 +106,7 @@ impl Render for Gallery {
 fn main() {
     let auto = std::env::var("GALLERY_AUTO").is_ok_and(|v| v == "1");
     gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         cloudroom_app::font::init(cx);
         let options = common::sized_options(Some("gallery_field"), (420.0, 360.0), cx);
         let (window, gallery) = cloudroom_app::open_window(options, cx, |window, cx| cx.new(|cx| Gallery::new(window, cx))).expect("window");

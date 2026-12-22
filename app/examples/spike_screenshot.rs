@@ -23,7 +23,7 @@ impl Render for Demo {
 fn main() {
     let out: PathBuf = std::env::args().nth(1).expect("usage: spike_screenshot <out.png>").into();
     gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(400.0), px(240.0)), cx))),
             ..Default::default()

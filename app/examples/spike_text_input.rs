@@ -1,6 +1,5 @@
-//! 스파이크: gpui-component 입력 상태 + 맨 텍스트 엘리먼트를 직접 꾸며 쓰는 한글 IME 입력창 세 종.
-use gpui_base::input::InputEditorStyle;
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+//! 스파이크: gpui-base 입력 상태 + 맨 텍스트 엘리먼트를 직접 꾸며 쓰는 한글 IME 입력창 세 종.
+use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use gpui::*;
 use std::time::Duration;
 
@@ -110,7 +109,7 @@ impl Render for Spike {
 
 fn main() {
     gpui_platform::application().run(|cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(420.0), px(360.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("spike_text_input".into()), ..Default::default() }),

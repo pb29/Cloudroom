@@ -111,7 +111,7 @@ fn main() {
         app.on_reopen(move |cx| { println!("[step] reopen"); if let Some(h) = slot.get() { show_main(h, cx); } });
     }
     app.run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         // 트레이는 앱 시작 콜백(메인 스레드, NSApplication 가동 후)에서 만든다. 변수를 놓으면 아이콘이 사라지므로 계속 들고 있는다.
         let menu = Menu::new();
         menu.append_items(&[

@@ -182,7 +182,7 @@ mod mac {
     pub fn run() {
         let selftest_mode = std::env::args().any(|a| a == "--selftest");
         gpui_platform::application().run(move |cx| {
-            gpui_component::init(cx);
+            gpui_base::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(951.0), px(692.0)), cx))),
                 window_min_size: Some(size(px(714.0), px(519.0))),

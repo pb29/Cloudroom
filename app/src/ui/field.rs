@@ -1,10 +1,9 @@
-//! 글자 입력 칸. gpui-component의 입력 상태를 편집 엔진으로만 쓰고, 모양은 호출한 쪽이 감싸서 그린다.
+//! 글자 입력 칸. gpui-base의 입력 상태를 편집 엔진으로만 쓰고, 모양은 호출한 쪽이 감싸서 그린다.
 //!
 //! 엔진 엔티티를 꾸밈 없이 그대로 그린다(`Input` 위젯은 쓰지 않는다: 매 프레임 전역 테마로 색을 덮어쓴다).
 //! 글자 크기·줄 높이·글꼴은 감싸는 쪽 div에 주면 상속된다.
 use cloudroom_logic::fields::clamp_utf16;
-use gpui_base::input::{InputBaseState, InputEditorStyle, InputModeKind};
-use gpui_component::input::{InputEvent, InputMode, InputState, TextareaMode, TextareaState};
+use gpui_base::input::{InputBaseState, InputEditorStyle, InputEvent, InputMode, InputModeKind, InputState, TextareaMode, TextareaState};
 use gpui::*;
 use std::rc::Rc;
 
@@ -263,5 +262,35 @@ mod tests {
         // 이모지는 2유닛이라 쪼개지 않고 버린다.
         assert_eq!(capped("a😀b", 2), Some("a".to_string()));
         assert_eq!(capped("", 200), None);
+    }
+
+    /// 창에 올린 채팅 칸(최대 3자)에서 IME가 하는 대로 글을 조합하고 확정한다.
+    #[core::prelude::v1::test]
+    fn composing_hangul_is_not_cut_until_it_is_committed() {
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_base::init);
+        let (field, cx) = cx.add_window_view(|window, cx| ChatField::new("", 3, window, cx));
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|_, cx| cx.subscribe(&field, move |_, ev: &FieldEvent, _| seen.borrow_mut().push(ev.clone())).detach());
+        field.update_in(cx, |f, window, cx| f.focus(window, cx));
+        let engine = field.read_with(cx, |f, _| f.engine.clone());
+        let mark = |text: &str, cx: &mut VisualTestContext| {
+            engine.update_in(cx, |s, window, cx| EntityInputHandler::replace_and_mark_text_in_range(s, None, text, None, window, cx));
+            field.update_in(cx, |f, window, cx| (f.value(cx), f.is_composing(window, cx)))
+        };
+        for text in ["ㅎ", "하", "한"] {
+            assert_eq!(mark(text, cx), (text.to_owned(), true));
+        }
+        assert!(events.borrow().is_empty(), "조합하는 동안에는 알리지 않는다: {:?}", events.borrow());
+        let commit = |text: &str, cx: &mut VisualTestContext| {
+            field.update_in(cx, |f, window, cx| f.type_text(text, window, cx));
+            field.update_in(cx, |f, window, cx| (f.value(cx), f.is_composing(window, cx)))
+        };
+        assert_eq!(commit("한", cx), ("한".to_owned(), false));
+        assert_eq!(*events.borrow(), [FieldEvent::Changed("한".to_owned())]);
+        assert_eq!(commit("글자", cx).0, "한글자");
+        assert_eq!(mark("넘", cx), ("한글자넘".to_owned(), true), "조합 중에는 상한을 넘어도 자르지 않는다");
+        assert_eq!(commit("넘", cx), ("한글자".to_owned(), false), "확정되면 자른다");
     }
 }

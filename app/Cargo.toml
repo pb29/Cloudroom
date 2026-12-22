@@ -7,7 +7,6 @@ edition = "2024"
 gpui = { version = "=0.3.0" }
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gpui-base = "=1.0.0"
-gpui-component = "=1.0.0"
 cloudroom-core = { path = "../core" }
 cloudroom-logic = { path = "../logic" }
 anyhow = "1"

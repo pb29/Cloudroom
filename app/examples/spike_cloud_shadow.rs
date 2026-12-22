@@ -304,7 +304,7 @@ fn main() {
         }
     }
     gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         let (w, h) = (951.0 * K * 2.0, STAGE_H * K);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),

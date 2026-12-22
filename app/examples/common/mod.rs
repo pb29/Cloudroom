@@ -71,9 +71,9 @@ impl Stage {
         Self::open_with(core, events, options, cx)
     }
 
-    /// 호스트를 만들고 창을 열어 뿌리 화면을 붙인 뒤 호스트를 시작한다. `gpui_component::init`도 여기서 부른다.
+    /// 호스트를 만들고 창을 열어 뿌리 화면을 붙인 뒤 호스트를 시작한다. `gpui_base::init`도 여기서 부른다.
     pub fn open_with(core: AppHandle, events: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>, options: WindowOptions, cx: &mut App) -> Self {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         cloudroom_app::font::init(cx);
         let host = cx.new(|cx| Host::with_core(core, events, cx));
         cx.set_global(Keep(host.clone()));
@@ -153,7 +153,7 @@ pub fn gallery<V: Render + 'static>(
 ) {
     let out = std::env::args().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         cloudroom_app::font::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = options(cx);

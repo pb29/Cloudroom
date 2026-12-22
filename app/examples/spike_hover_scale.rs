@@ -114,7 +114,7 @@ impl Demo {
 
 fn main() {
     gpui_platform::application().run(|cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         // 창이 닫히면 프로세스도 끝낸다.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {

@@ -20,7 +20,7 @@ fn main() {
     let app = gpui_platform::application();
     let pending = shell::prepare(&app, claim);
     app.run(move |cx| {
-        gpui_component::init(cx);
+        gpui_base::init(cx);
         cloudroom_app::font::init(cx);
         let host = cx.new(|cx| host::Host::with_core(core, events, cx));
         cx.set_global(HostHandle(host.clone()));
