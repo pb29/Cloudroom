@@ -766,9 +766,8 @@ impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         let t = self.theme;
-        let v = window.viewport_size();
-        let stage = crate::chrome::fit(f32::from(v.width), f32::from(v.height));
-        let p = layout::SessionLayout::compute(f32::from(v.width), f32::from(v.height) - crate::chrome::height()).chat_rect(&stage);
+        let stage = super::stage(window);
+        let p = layout::SessionLayout::compute(&stage).chat_rect(&stage);
         self.width = p.w;
 
         // 갤러리가 청한 링크 안내는 지난번에 그린 글 배치로 자리를 잡는다.

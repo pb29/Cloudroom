@@ -159,7 +159,7 @@ impl Render for PromptCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lk = self.look.get();
         let t = lk.theme;
-        let st = Stage::fit(window.viewport_size());
+        let st = Stage::fit(window.viewport_size(), layout::HOME_CLOUD_RECT);
         let u = st.k;
         // 입력 화면 배경: backgroundCanvas의 구름 두 개.
         let sky_layer = painted(move |_, window| paint_clouds(window, &t, st, &layout::BACKGROUND_CANVAS_CLOUDS)).absolute().size_full();

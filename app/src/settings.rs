@@ -420,7 +420,7 @@ impl SettingsPanel {
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.look.get().theme;
-        let st = Stage::fit(window.viewport_size());
+        let st = Stage::fit(window.viewport_size(), layout::SETTINGS_CLOUD_RECT);
         let now = Instant::now();
         if self.version_tip.advance(now) | self.build_tip.advance(now) {
             window.request_animation_frame();

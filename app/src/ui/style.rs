@@ -14,10 +14,7 @@ impl Unit {
     /// 지금 창에서 디자인 단위 하나의 픽셀 수.
     pub fn k(self, window: &Window) -> f32 {
         match self {
-            Unit::Stage => {
-                let v = window.viewport_size();
-                crate::chrome::fit(f32::from(v.width), f32::from(v.height)).k
-            }
+            Unit::Stage => crate::chrome::scale(window.viewport_size()),
             Unit::Fixed => 1.0,
         }
     }

@@ -11,18 +11,23 @@ use cloudroom_logic::{fields, format, layout, session::NoticeAnchor};
 use gpui::*;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-/// 설계 좌표(951x692)를 창 좌표로 바꾸는 배율과 위치. 창을 덮도록 가로세로 비율을 지킨 채 커진다.
+/// 설계 좌표(951x692)를 창 좌표로 바꾸는 배율과 위치. 가로세로 비율을 지킨 채 커진다.
 #[derive(Clone, Copy)]
 pub struct Stage { pub k: f32, pub ox: f32, pub oy: f32 }
 
 impl Stage {
-    pub fn fit(size: Size<Pixels>) -> Self {
-        let s = crate::chrome::fit(f32::from(size.width), f32::from(size.height));
-        Self { k: s.k, ox: s.ox, oy: s.oy }
+    pub fn fit(size: Size<Pixels>, cloud: layout::Rect) -> Self {
+        crate::chrome::fit(size, cloud).into()
     }
     pub fn x(&self, v: f32) -> Pixels { px(self.ox + v * self.k) }
     pub fn y(&self, v: f32) -> Pixels { px(self.oy + v * self.k) }
     pub fn s(&self, v: f32) -> Pixels { px(v * self.k) }
+}
+
+impl From<layout::Stage> for Stage {
+    fn from(s: layout::Stage) -> Self {
+        Self { k: s.k, ox: s.ox, oy: s.oy }
+    }
 }
 
 /// 무대 배경의 구름들을 그린다.
@@ -203,7 +208,7 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.look.get().theme;
-        let st = Stage::fit(window.viewport_size());
+        let st = Stage::fit(window.viewport_size(), layout::HOME_CLOUD_RECT);
         let now = Instant::now();
         let f = self.entry_scale.value(now);
         let mut running = self.entry_scale.running(now);

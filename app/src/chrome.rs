@@ -1,7 +1,7 @@
 //! 창 맨 위의 전용 제목 표시줄 (Windows). 기본 제목 표시줄 대신 테마 색으로 그리고, 끌기와 최소화·최대화·닫기는 OS에 맡긴다.
 //!
 //! 표시줄은 창 맨 위를 덮고, 무대(951x692)는 그 아래 영역에 맞춰진다. 무대 좌표에 높이만큼 내려 놓는 일은 `fit`이 맡으므로
-//! 화면들은 무대 위치를 `home::Stage::fit(window.viewport_size())`로 구하기만 하면 된다.
+//! 화면들은 무대 위치를 `home::Stage::fit(window.viewport_size(), 구름 상자)`로 구하기만 하면 된다.
 use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
 use crate::ui::style::Layout;
@@ -13,13 +13,14 @@ pub const fn height() -> f32 {
     if cfg!(windows) { 36.0 } else { 0.0 }
 }
 
-/// 창 크기에서 무대 위치를 구한다. 표시줄 아래 영역을 덮도록 맞추고 그만큼 내린다.
-pub fn fit(win_w: f32, win_h: f32) -> layout::Stage {
-    let bar = height();
-    let mut stage = layout::Stage::fit(win_w, win_h - bar);
-    stage.oy += bar;
-    stage.win_h = (win_h - bar).max(1.0);
-    stage
+/// 창 크기에서 무대 위치를 구한다. 표시줄 아래 영역에 맞추고 그만큼 내린다. cloud는 창이 클 때 다 보일 구름의 상자다.
+pub fn fit(win: Size<Pixels>, cloud: layout::Rect) -> layout::Stage {
+    layout::Stage::fit(f32::from(win.width), f32::from(win.height) - height(), cloud).moved_down(height())
+}
+
+/// 창 크기에서 무대 배율만 구한다. 모든 화면이 같다.
+pub fn scale(win: Size<Pixels>) -> f32 {
+    layout::Stage::scale(f32::from(win.width), f32::from(win.height) - height()).0
 }
 
 /// 직접 그린 제목 표시줄을 쓸 창 옵션. 기본 제목 표시줄은 숨기고 창 이름은 작업 표시줄용으로 남긴다.

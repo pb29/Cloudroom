@@ -36,29 +36,62 @@ impl Rect {
     }
 }
 
+/// 무대가 창을 빈틈없이 덮는 배율의 한계(창 폭 약 1000px). 이보다 큰 창에서는 구름이 가장자리에서 떨어지기 시작한다.
+const COVER_MAX: f32 = 1.05;
+/// 다 떨어진 구름과 창 가장자리 사이의 여백(설계 px).
+const CLOUD_MARGIN: f32 = 12.0;
+/// 홈과 입력 화면의 구름 두 개를 감싸는 상자.
+pub const HOME_CLOUD_RECT: Rect = Rect { x: -50.0, y: 109.0, w: 1040.0, h: 628.0 };
+/// 세션 구름을 감싸는 상자.
+pub const SESSION_CLOUD_BOUNDS: Rect = Rect { x: -30.0, y: -57.0, w: 1075.0, h: 675.0 };
+
 /// 스테이지의 창 배율(--scale, --k)과 설계 원점의 창 좌표.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stage {
-    /// 창 배율 k. main.js L350 `Math.max(innerWidth / W, innerHeight / H)`.
+    /// 창 배율 k.
     pub k: f32,
-    /// 설계 (0,0)의 창 x. css L30 `left:50%; translate(-50%,-50%)`에서 나온다.
+    /// 설계 (0,0)의 창 x.
     pub ox: f32,
     /// 설계 (0,0)의 창 y.
     pub oy: f32,
-    /// 창 폭.
-    pub win_w: f32,
-    /// 창 높이.
-    pub win_h: f32,
+    /// 무대가 놓이는 창 영역.
+    pub view: Rect,
 }
 
 impl Stage {
-    /// 창을 덮는(cover) 배율로 스테이지를 맞춘다. 0 이하의 창 크기는 1px로 본다(JS에는 없는 안전장치).
-    pub fn fit(win_w: f32, win_h: f32) -> Self {
+    /// 창 배율과, 구름이 가장자리에서 떨어진 정도(0~1). 화면마다 글씨 크기가 달라지지 않게 구름과 상관없이 정한다.
+    ///
+    /// 창을 덮는 배율(main.js L350)로 커지다가 `COVER_MAX`에서 멈추고, 구름이 다 들어올 만큼 창이 커지면 다시 함께 커진다.
+    pub fn scale(win_w: f32, win_h: f32) -> (f32, f32) {
         let (w, h) = (win_w.max(1.0), win_h.max(1.0));
-        let k = (w / W).max(h / H);
-        // 스테이지 중심이 창 중심에 놓이고 중심 기준으로 k배: x_win = w/2 + (x - W/2) * k
-        Self { k, ox: w / 2.0 - W / 2.0 * k, oy: h / 2.0 - H / 2.0 * k, win_w: w, win_h: h }
+        let cover = (w / W).max(h / H);
+        // 가장 큰 설정 구름이 여백까지 다 들어오는 배율. 늘 cover보다 작다.
+        let contain = (w / (SETTINGS_CLOUD_RECT.w + CLOUD_MARGIN * 2.0)).min(h / (SETTINGS_CLOUD_RECT.h + CLOUD_MARGIN * 2.0));
+        let k = cover.min(contain.max(COVER_MAX));
+        (k, (cover - k) / (cover - contain))
     }
+
+    /// 창에 스테이지를 맞춘다. 0 이하의 창 크기는 1px로 본다(JS에는 없는 안전장치).
+    /// 창 가운데에는 설계 중심이 놓이고, 구름이 떨어질수록 `cloud`의 중심으로 옮겨 간다.
+    pub fn fit(win_w: f32, win_h: f32, cloud: Rect) -> Self {
+        let (k, loose) = Self::scale(win_w, win_h);
+        let toward = |from: f32, to: f32| from + (to - from) * loose;
+        Self::centered(win_w, win_h, k, (toward(W / 2.0, cloud.x + cloud.w / 2.0), toward(H / 2.0, cloud.y + cloud.h / 2.0)))
+    }
+
+    /// 설계 좌표 `center`가 창 가운데에 오도록 k배로 놓는다.
+    fn centered(win_w: f32, win_h: f32, k: f32, center: (f32, f32)) -> Self {
+        let view = Rect { x: 0.0, y: 0.0, w: win_w.max(1.0), h: win_h.max(1.0) };
+        Self { k, ox: view.w / 2.0 - center.0 * k, oy: view.h / 2.0 - center.1 * k, view }
+    }
+
+    /// 무대가 놓인 영역째 아래로 내린다.
+    pub fn moved_down(mut self, dy: f32) -> Self {
+        self.oy += dy;
+        self.view.y += dy;
+        self
+    }
+
     /// 설계 x를 창 x로.
     pub fn x(&self, x: f32) -> f32 {
         self.ox + x * self.k
@@ -69,8 +102,8 @@ impl Stage {
     }
     /// 잘리고 남아 창에 실제로 보이는 설계 좌표 범위. main.js L368-373 (visLeft/visRight/visTop/visBottom).
     pub fn visible_design_rect(&self) -> Rect {
-        let (vis_w, vis_h) = (self.win_w / self.k, self.win_h / self.k);
-        Rect { x: W / 2.0 - vis_w / 2.0, y: H / 2.0 - vis_h / 2.0, w: vis_w, h: vis_h }
+        let v = self.view;
+        Rect { x: (v.x - self.ox) / self.k, y: (v.y - self.oy) / self.k, w: v.w / self.k, h: v.h / self.k }
     }
 }
 
@@ -169,9 +202,8 @@ pub struct SessionLayout {
 }
 
 impl SessionLayout {
-    /// 창 크기로 layoutSession의 모든 변수를 계산한다. main.js L366-386.
-    pub fn compute(win_w: f32, win_h: f32) -> Self {
-        let stage = Stage::fit(win_w, win_h);
+    /// 무대 자리로 layoutSession의 모든 변수를 계산한다. main.js L366-386.
+    pub fn compute(stage: &Stage) -> Self {
         let k = stage.k;
         let vis = stage.visible_design_rect();
         let (vis_left, vis_right) = (vis.x, vis.right());
@@ -225,7 +257,7 @@ pub fn members_pad_top(m_ih: f32, rows: u32) -> f32 {
     ((m_ih - rows as f32 * MEMBER_ROW_HEIGHT) / 2.0).max(0.0)
 }
 
-/// 입력(창 크기, 채팅, 멤버 수)에서 나온 세션 화면의 최종 배치.
+/// 입력(무대 자리, 채팅, 멤버 수)에서 나온 세션 화면의 최종 배치.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SessionFrame {
     /// 스테이지 변환.
@@ -244,9 +276,8 @@ pub struct SessionFrame {
 
 impl SessionFrame {
     /// 세션 화면 배치를 한 번에 계산한다.
-    pub fn new(win_w: f32, win_h: f32, chat: bool, member_count: u32) -> Self {
-        let stage = Stage::fit(win_w, win_h);
-        let vars = SessionLayout::compute(win_w, win_h);
+    pub fn new(stage: Stage, chat: bool, member_count: u32) -> Self {
+        let vars = SessionLayout::compute(&stage);
         let rows = member_rows(member_count, chat);
         Self {
             stage,
@@ -382,6 +413,60 @@ mod tests {
         near(r.h, h);
     }
 
+    /// 창을 덮는 배율로 가운데에 놓은 무대. 세션 배치의 손계산은 모두 이 기준이다.
+    fn cover(w: f32, h: f32) -> Stage {
+        Stage::centered(w, h, (w.max(1.0) / W).max(h.max(1.0) / H), (W / 2.0, H / 2.0))
+    }
+
+    /// 구름 상자가 창 안에 다 들어오는지.
+    fn whole(s: &Stage, cloud: Rect) -> bool {
+        let v = s.visible_design_rect();
+        cloud.x >= v.x && cloud.y >= v.y && cloud.right() <= v.right() && cloud.bottom() <= v.bottom()
+    }
+
+    const CLOUDS: [Rect; 3] = [HOME_CLOUD_RECT, SESSION_CLOUD_BOUNDS, SETTINGS_CLOUD_RECT];
+
+    #[test]
+    fn small_windows_are_covered() {
+        // 기본 크기와 최소 크기, 그리고 떨어지기 직전까지는 창을 덮는다.
+        for (w, h) in [(951.0, 692.0), (714.0, 519.0), (998.0, 726.0)] {
+            for cloud in CLOUDS {
+                assert_eq!(Stage::fit(w, h, cloud), cover(w, h));
+            }
+        }
+    }
+
+    #[test]
+    fn large_windows_show_whole_clouds() {
+        // 창 비율은 제목 표시줄을 포함해 930:810 ~ 951:641 안이다.
+        for (w, h) in [(1180.0, 800.0), (1300.0, 1000.0), (1600.0, 1080.0), (2200.0, 1500.0)] {
+            for cloud in CLOUDS {
+                let s = Stage::fit(w, h, cloud);
+                assert!(whole(&s, cloud), "{w}x{h} {cloud:?}");
+                near(s.x(cloud.x + cloud.w / 2.0), w / 2.0);
+                near(s.y(cloud.y + cloud.h / 2.0), h / 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn scale_never_jumps_or_shrinks_while_growing() {
+        let at = |i: u32| Stage::fit(700.0 + i as f32, (700.0 + i as f32) * 0.72, SETTINGS_CLOUD_RECT);
+        for i in 0..1500 {
+            let (a, b) = (at(i), at(i + 1));
+            assert!(b.k >= a.k && b.k - a.k < 0.002, "k {} -> {}", a.k, b.k);
+            assert!((b.ox - a.ox).abs() < 2.0 && (b.oy - a.oy).abs() < 2.0, "{a:?} -> {b:?}");
+        }
+    }
+
+    #[test]
+    fn moving_down_keeps_the_visible_range() {
+        let s = Stage::fit(1100.0, 780.0, HOME_CLOUD_RECT);
+        let (a, b) = (s.visible_design_rect(), s.moved_down(36.0).visible_design_rect());
+        near_rect(b, a.x, a.y, a.w, a.h);
+        near(s.moved_down(36.0).y(0.0), s.y(0.0) + 36.0);
+    }
+
     #[test]
     fn chat_scale_stays_in_range() {
         assert_eq!(chat_percent(0), 100.0);
@@ -397,13 +482,13 @@ mod tests {
     #[test]
     fn stage_cover_fit_and_mapping() {
         // 951x692: k = max(951/951, 692/692) = 1, 원점 (0,0).
-        let s = Stage::fit(951.0, 692.0);
+        let s = cover(951.0, 692.0);
         near(s.k, 1.0);
         near(s.ox, 0.0);
         near(s.oy, 0.0);
         // 1400x900: k = max(1400/951, 900/692) = max(1.47213, 1.30058) = 1.47213
         // ox = 1400/2 - 951/2*k = 700 - 700 = 0, oy = 450 - 346*1.47213 = 450 - 509.37 = -59.37
-        let s = Stage::fit(1400.0, 900.0);
+        let s = cover(1400.0, 900.0);
         near(s.k, 1400.0 / 951.0);
         near(s.ox, 0.0);
         near(s.oy, 450.0 - 346.0 * 1400.0 / 951.0);
@@ -416,12 +501,12 @@ mod tests {
         near(v.y, 40.3214);
         // 잘린 창(좁고 높음) 600x1000: k = max(0.63091, 1.44509) = 1.44509 (1000/692)
         // visW = 600/k = 415.2, x = 475.5 - 207.6 = 267.9
-        let s = Stage::fit(600.0, 1000.0);
+        let s = cover(600.0, 1000.0);
         near(s.k, 1000.0 / 692.0);
         near(s.visible_design_rect().x, 267.9);
         near(s.visible_design_rect().w, 415.2);
         // 0 크기 입력은 1px로 취급해 NaN이 나오지 않는다.
-        assert!(Stage::fit(0.0, 0.0).k.is_finite());
+        assert!(cover(0.0, 0.0).k.is_finite());
     }
 
     #[test]
@@ -445,7 +530,7 @@ mod tests {
         // bottom = max(107+140 = 247, min(537+33 = 570, 692-74 = 618)) = 570
         // left = max(190, 0+20) = 190
         // right = max(190+469 = 659, min(825, 951-20 = 931)) = 825
-        let l = SessionLayout::compute(951.0, 692.0);
+        let l = SessionLayout::compute(&cover(951.0, 692.0));
         near(l.k, 1.0);
         near(l.m_top, 107.0);
         near(l.m_ih, (570.0 - 107.0) * 1.0); // 463
@@ -457,12 +542,12 @@ mod tests {
         near(l.c_iw, 416.0); // max(250, (825-190)*1 - 219 = 416)
         // 이 값들은 CSS 변수 미설정 시 기본값(css L333-338)과 k=1에서 일치한다:
         // m-left 476-286 = 190, c-left 190+219 = 409, c-iw 635-219 = 416, m-ih 463, c-ih 456.
-        let off = SessionFrame::new(951.0, 692.0, false, 6);
+        let off = SessionFrame::new(cover(951.0, 692.0), false, 6);
         near_rect(off.members, 190.0, 107.0, 572.0, 463.0);
         assert!(off.chat.is_none());
         assert_eq!(off.rows, 3);
         near(off.members_pad_top, (463.0 - 3.0 * 49.0) / 2.0); // 158
-        let on = SessionFrame::new(951.0, 692.0, true, 6);
+        let on = SessionFrame::new(cover(951.0, 692.0), true, 6);
         near_rect(on.members, 174.0, 107.0, 227.0, 463.0);
         let chat = on.chat.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         near_rect(chat, 409.0, 114.0, 416.0, 456.0);
@@ -478,7 +563,7 @@ mod tests {
         // bottom = max(107 + 140/0.75 = 293.67, min(570, 692 - 74/0.75 = 593.33)) = 570
         // left = max(190, 20.1667) = 190
         // right = max(190 + 469/0.75 = 815.33, min(825, 930.83)) = 825
-        let l = SessionLayout::compute(713.0, 519.0);
+        let l = SessionLayout::compute(&cover(713.0, 519.0));
         near(l.k, 0.75);
         near(l.m_top, 107.0);
         near(l.m_ih, 463.0 * 0.75); // 347.25
@@ -490,13 +575,13 @@ mod tests {
         near(l.c_iw, 635.0 * 0.75 - 219.0); // 476.25 - 219 = 257.25
         // 창 좌표: x_win = 356.5 + (x - 475.5)*0.75, y_win = 259.5 + (y - 346)*0.75
         // 멤버(2열) x = 356.5 + (94.6667-475.5)*0.75 = 356.5 - 285.625 = 70.875; y = 259.5 + (107-346)*0.75 = 80.25
-        let off = SessionFrame::new(713.0, 519.0, false, 10);
+        let off = SessionFrame::new(cover(713.0, 519.0), false, 10);
         near_rect(off.members, 70.875, 80.25, 572.0, 347.25);
         assert_eq!(off.rows, 5);
         near(off.members_pad_top, (347.25 - 5.0 * 49.0) / 2.0); // 51.125
         // 채팅 켬: 멤버 x = 356.5 + (168.6667-475.5)*0.75 = 126.375, 폭 227
         // 채팅 x = 356.5 + (482-475.5)*0.75 = 361.375, y = 259.5 + (114-346)*0.75 = 85.5
-        let on = SessionFrame::new(713.0, 519.0, true, 10);
+        let on = SessionFrame::new(cover(713.0, 519.0), true, 10);
         near_rect(on.members, 126.375, 80.25, 227.0, 347.25);
         let chat = on.chat.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         near_rect(chat, 361.375, 85.5, 257.25, 342.0);
@@ -514,7 +599,7 @@ mod tests {
         // top = max(107, 60.321) = 107
         // bottom = max(107 + 140/k = 202.1, min(570, 651.679 - 74/k = 601.41)) = 570
         // left = max(190, 20) = 190; right = max(190 + 469/k = 508.6, min(825, 931)) = 825
-        let l = SessionLayout::compute(1400.0, 900.0);
+        let l = SessionLayout::compute(&cover(1400.0, 900.0));
         near(l.k, 1.472135);
         near(l.m_top, 107.0);
         near(l.m_ih, 463.0 * 1.472135); // 681.598
@@ -525,10 +610,10 @@ mod tests {
         near(l.c_iw, 635.0 * 1.472135 - 219.0); // 934.805 - 219 = 715.805
         // ox = 0, oy = 450 - 346*1.472135 = -59.3402 ; 창 y = oy + 107*k = -59.3402 + 157.5 = 98.160
         // 멤버(2열) x = 0 + 281.7243*1.472135 = 414.736 (= 700 + 0.5k - 286)
-        let off = SessionFrame::new(1400.0, 900.0, false, 3);
+        let off = SessionFrame::new(cover(1400.0, 900.0), false, 3);
         near_rect(off.members, 414.736, 98.160, 572.0, 681.598);
         // 채팅 켬: 멤버 x = 179.1314*k = 263.706; 채팅 x = 338.7636*k = 498.706, y = -59.3402 + 114k = 108.465
-        let on = SessionFrame::new(1400.0, 900.0, true, 3);
+        let on = SessionFrame::new(cover(1400.0, 900.0), true, 3);
         near_rect(on.members, 263.706, 98.160, 227.0, 681.598);
         let chat = on.chat.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         near_rect(chat, 498.706, 108.465, 715.805, 671.293);
@@ -543,7 +628,7 @@ mod tests {
         // top = max(107, 199.575) = 199.575
         // bottom = max(199.575 + 140/k = 266.15, min(570, 512.425 - 74/k = 477.238)) = 477.238
         // left = 190; right = max(190 + 469/k = 413.0, min(825, 931)) = 825
-        let l = SessionLayout::compute(2000.0, 700.0);
+        let l = SessionLayout::compute(&cover(2000.0, 700.0));
         near(l.k, 2.103049);
         near(l.m_top, 199.575);
         near(l.m_ih, (477.238 - 199.575) * 2.103049); // 277.663*2.103049 = 583.939
@@ -553,9 +638,9 @@ mod tests {
         near(l.c_left, 190.0 + 219.0 / 2.103049); // 294.1345
         near(l.c_iw, 635.0 * 2.103049 - 219.0); // 1335.436 - 219 = 1116.436
         // oy = 350 - 346*k = -377.6 ; 창 y = 199.575*k - 377.6 = 42.061
-        let off = SessionFrame::new(2000.0, 700.0, false, 4);
+        let off = SessionFrame::new(cover(2000.0, 700.0), false, 4);
         near_rect(off.members, 715.052, 42.061, 572.0, 583.939);
-        let on = SessionFrame::new(2000.0, 700.0, true, 4);
+        let on = SessionFrame::new(cover(2000.0, 700.0), true, 4);
         near_rect(on.members, 383.579, 42.061, 227.0, 583.939);
         let chat = on.chat.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         near_rect(chat, 618.579, 56.782, 1116.436, 569.218);
@@ -568,7 +653,7 @@ mod tests {
         // top = max(107, 20) = 107; bottom = max(107+96.9, min(570, 692 - 51.2 = 640.8)) = 570
         // left = max(190, 287.9) = 287.9
         // right = max(287.9 + 469/k = 612.45, min(825, 683.1 - 20 = 663.1)) = 663.1
-        let l = SessionLayout::compute(600.0, 1000.0);
+        let l = SessionLayout::compute(&cover(600.0, 1000.0));
         near(l.k, 1.445087);
         near(l.m_top, 107.0);
         near(l.m_ih, 463.0 * 1.445087); // 669.075
@@ -577,9 +662,9 @@ mod tests {
         near(l.c_left, 287.9 + 219.0 / 1.445087); // 287.9 + 151.548 = 439.448
         near(l.c_iw, (663.1 - 287.9) * 1.445087 - 219.0); // 542.197 - 219 = 323.197
         // ox = 300 - 475.5*k = -387.17.. ; 창 x(2열) = 277.588*1.445087 - 387.17 = 14.0
-        let off = SessionFrame::new(600.0, 1000.0, false, 2);
+        let off = SessionFrame::new(cover(600.0, 1000.0), false, 2);
         near_rect(off.members, 14.0, 154.624, 572.0, 669.075);
-        let on = SessionFrame::new(600.0, 1000.0, true, 2);
+        let on = SessionFrame::new(cover(600.0, 1000.0), true, 2);
         let chat = on.chat.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
         near_rect(chat, 247.902, 164.740, 323.197, 658.960);
         // 채팅 오른쪽 끝 = 창 폭 - 20*k = 600 - 28.9 = 571.1
@@ -592,7 +677,7 @@ mod tests {
         // visLeft = 319.8, visRight = 631.2 -> left = 339.8
         // right = max(339.8 + 469/k = 664.348, min(825, 611.2)) = 664.348  (최소 폭 보장이 우선)
         // c_iw = max(250, (664.348 - 339.8)*k - 219 = 469 - 219 = 250) = 250
-        let l = SessionLayout::compute(450.0, 1000.0);
+        let l = SessionLayout::compute(&cover(450.0, 1000.0));
         near(l.c_iw, CHAT_MIN_WIDTH);
         near(l.c_left, 339.8 + 219.0 / 1.445087);
     }

@@ -620,8 +620,7 @@ impl SessionScreen {
         let now = Instant::now();
         let t = self.model.theme;
         let rows = &self.model.rows;
-        let v = window.viewport_size();
-        let vars = layout::SessionLayout::compute(f32::from(v.width), f32::from(v.height) - crate::chrome::height());
+        let vars = layout::SessionLayout::compute(&stage(window));
         // 줄이 적으면 가운데에 모인다. 줄 수가 바뀌면 위쪽 여백이 따라 움직인다.
         let pad_top = ((vars.m_ih - self.grid_rows.value(now) * layout::MEMBER_ROW_HEIGHT) / 2.0).max(0.0);
         let column = if rows.single_column { layout::MEMBERS_AREA_SINGLE_WIDTH } else { layout::MEMBER_COL_WIDTH };
@@ -804,12 +803,17 @@ impl SessionScreen {
     }
 }
 
+/// 구름 화면의 무대 자리.
+pub(crate) fn stage(window: &Window) -> layout::Stage {
+    crate::chrome::fit(window.viewport_size(), layout::SESSION_CLOUD_BOUNDS)
+}
+
 impl Render for SessionScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.model.theme;
         let now = Instant::now();
-        let v = window.viewport_size();
-        let st = Stage::fit(v);
+        let stage = stage(window);
+        let st = Stage::from(stage);
 
         // 움직이는 것이 남아 있으면 다음 프레임을 청한다.
         for state in self.fab_tips.iter_mut().chain([&mut self.code_hint, &mut self.copy_tip]).chain(self.row_tips.values_mut()) {
@@ -839,12 +843,8 @@ impl Render for SessionScreen {
         }
 
         // 참가자 영역의 자리. 가장자리 페이드는 그 높이의 구름 색으로 덮는다.
-        let frame = layout::SessionFrame::new(f32::from(v.width), f32::from(v.height) - crate::chrome::height(), self.model.rows.single_column, self.model.rows.rows.len() as u32);
-        // 배치는 표시줄 아래 영역 기준으로 계산되므로 창 좌표로는 표시줄 높이만큼 내린다.
-        let bar = crate::chrome::height();
-        let mut m = frame.members;
-        m.y += bar;
-        let chat_rect = frame.chat.map(|mut c| { c.y += bar; c });
+        let frame = layout::SessionFrame::new(stage, self.model.rows.single_column, self.model.rows.rows.len() as u32);
+        let (m, chat_rect) = (frame.members, frame.chat);
         let design_y = |y: f32| (y - st.oy) / st.k;
         let fades = (cloud::color_at(&t, design_y(m.y)), cloud::color_at(&t, design_y(m.y + m.h)));
         self.scroll.update(cx, |s, _| s.set_fades(fades.0, fades.1));
