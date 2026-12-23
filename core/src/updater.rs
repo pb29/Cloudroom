@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, path::{Path, PathBuf}, time::Duration};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::Command, time::Duration};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UpdateInfo {
@@ -9,11 +9,8 @@ pub struct UpdateInfo {
     pub url: String,
 }
 
-// Windows는 client-version.json, macOS는 client-version-mac.json을 받는다.
-#[cfg(not(target_os = "macos"))]
-const VERSION_ENDPOINT: &str = "api/version";
-#[cfg(target_os = "macos")]
-const VERSION_ENDPOINT: &str = "api/version-mac";
+// Windows는 client-version.json, macOS는 client-version-mac.json, Linux는 client-version-linux.json을 받는다.
+const VERSION_ENDPOINT: &str = if cfg!(windows) { "api/version" } else if cfg!(target_os = "macos") { "api/version-mac" } else { "api/version-linux" };
 
 pub fn base_url(server_url: &str) -> Result<reqwest::Url, String> {
     let address = server_url.trim();
@@ -159,21 +156,24 @@ pub async fn download(info: &UpdateInfo, destination: &Path, progress: impl Fn(u
 }
 
 fn staging_directory() -> PathBuf {
+    // Linux는 실행 파일을 rename으로 바꾸므로 같은 파일 시스템인 프로그램 폴더 안에 받는다.
+    #[cfg(target_os = "linux")]
+    if let Ok(exe) = std::env::current_exe() { return exe.with_file_name(".update"); }
     std::env::temp_dir().join("Cloudroom-update")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 const PACKAGE_SUFFIX: &str = ".exe";
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 const PACKAGE_FALLBACK: &str = "Cloudroom-setup.exe";
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 const PACKAGE_SUFFIX: &str = ".tar.gz";
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 const PACKAGE_FALLBACK: &str = "Cloudroom-update.tar.gz";
 
 pub fn staging_path(url: &str) -> Result<PathBuf, String> {
     let directory = staging_directory();
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&directory).map_err(|e| if cfg!(target_os = "linux") { format!("프로그램 폴더에 쓸 수 없어 업데이트하지 못했습니다. ({}: {e})", directory.display()) } else { e.to_string() })?;
     let name = reqwest::Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.path_segments().and_then(|mut segments| segments.next_back().map(str::to_owned)))
@@ -183,30 +183,55 @@ pub fn staging_path(url: &str) -> Result<PathBuf, String> {
     Ok(directory.join(name))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 pub fn run_installer(installer: &Path) -> Result<(), String> {
-    std::process::Command::new(installer)
+    Command::new(installer)
         .args(["/P", "/UPDATE", "/R"])
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("installer_failed: {e}"))
 }
 
-// macOS: 받은 .app.tar.gz를 풀어 실행 중인 .app 번들과 바꾸고, 이 프로세스가 끝나면 새 앱을 연다.
-// 번들 폴더에 쓸 권한이 없으면(/Applications에 일반 사용자 계정 등) 관리자 암호를 물어 다시 시도한다.
-#[cfg(target_os = "macos")]
-pub fn run_installer(archive: &Path) -> Result<(), String> {
-    use std::process::Command;
-
-    let bundle = current_bundle()?;
+/// 받은 tar.gz를 풀고 그 폴더를 돌려준다.
+#[cfg(not(windows))]
+fn unpack(archive: &Path) -> Result<PathBuf, String> {
     let unpacked = staging_directory().join("unpacked");
     let _ = fs::remove_dir_all(&unpacked);
     fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
     let extracted = Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&unpacked).status().map_err(|e| format!("extract_failed: {e}"))?;
-    if !extracted.success() {
-        return Err("extract_failed".into());
+    if extracted.success() { Ok(unpacked) } else { Err("extract_failed".into()) }
+}
+
+/// 이 프로세스가 끝나면 셸 명령 `open`으로 새 앱을 연다.
+#[cfg(not(windows))]
+fn relaunch(open: &str) -> Result<(), String> {
+    let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; {open}", std::process::id());
+    Command::new("/bin/sh").arg("-c").arg(script).spawn().map(|_| ()).map_err(|e| format!("relaunch_failed: {e}"))
+}
+
+// Linux: 받은 tar.gz의 실행 파일로 실행 중인 파일을 덮고(실행 중이어도 rename으로는 덮을 수 있다), 이 프로세스가 끝나면 새 앱을 연다.
+#[cfg(target_os = "linux")]
+pub fn run_installer(archive: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // 개발 빌드(cloudroom-app)이거나, 실행 중에 파일이 바뀌어 경로가 "cloudroom (deleted)"인 경우를 거른다.
+    if !exe.ends_with("cloudroom") {
+        return Err("설치한 Cloudroom이 아니거나 이미 바뀌었습니다. Cloudroom을 다시 실행해 주세요.".into());
     }
-    let fresh = fs::read_dir(&unpacked)
+    let fresh = unpack(archive)?.join("Cloudroom/cloudroom");
+    // glibc가 오래되었거나 CPU가 달라 실행되지 않는 파일로는 바꾸지 않는다.
+    if !Command::new(&fresh).arg("--update-check").status().is_ok_and(|status| status.success()) {
+        return Err("새 버전을 이 컴퓨터에서 실행할 수 없어 업데이트하지 않았습니다.".into());
+    }
+    fs::rename(&fresh, &exe).map_err(|e| format!("install_failed: {e}"))?;
+    relaunch(&format!("exec {}", shell_quote(&exe)))
+}
+
+// macOS: 받은 .app.tar.gz를 풀어 실행 중인 .app 번들과 바꾸고, 이 프로세스가 끝나면 새 앱을 연다.
+// 번들 폴더에 쓸 권한이 없으면(/Applications에 일반 사용자 계정 등) 관리자 암호를 물어 다시 시도한다.
+#[cfg(target_os = "macos")]
+pub fn run_installer(archive: &Path) -> Result<(), String> {
+    let bundle = current_bundle()?;
+    let fresh = fs::read_dir(unpack(archive)?)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -226,8 +251,7 @@ pub fn run_installer(archive: &Path) -> Result<(), String> {
         }
     }
 
-    let relaunch = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; open {app}", std::process::id());
-    Command::new("/bin/sh").arg("-c").arg(relaunch).spawn().map(|_| ()).map_err(|e| format!("relaunch_failed: {e}"))
+    relaunch(&format!("open {app}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -241,7 +265,7 @@ fn current_bundle() -> Result<PathBuf, String> {
     Ok(bundle.to_path_buf())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
@@ -277,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     fn staging_name_comes_from_url() {
         let path = staging_path("https://example.com/downloads/Cloudroom_0.0.4_x64-setup.exe").unwrap();
         assert_eq!(path.file_name().unwrap(), "Cloudroom_0.0.4_x64-setup.exe");
@@ -286,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     fn staging_name_comes_from_url() {
         let path = staging_path("https://example.com/downloads/Cloudroom.app.tar.gz").unwrap();
         assert_eq!(path.file_name().unwrap(), "Cloudroom.app.tar.gz");

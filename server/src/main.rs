@@ -310,9 +310,11 @@ async fn main() {
         .route("/api/handle", get(handle_available).put(set_handle))
         .route("/api/version", get(|State(state): State<AppState>| version_file(state, "client-version.json")))
         .route("/api/version-mac", get(|State(state): State<AppState>| version_file(state, "client-version-mac.json")))
+        .route("/api/version-linux", get(|State(state): State<AppState>| version_file(state, "client-version-linux.json")))
         .route("/download", get(|State(state): State<AppState>| download_redirect(state, "client-version.json", "url")))
         // macOS 처음 설치용 dmg. url 항목은 자동 업데이트용 tar.gz라서 dmg 항목으로 보낸다.
         .route("/download-mac", get(|State(state): State<AppState>| download_redirect(state, "client-version-mac.json", "dmg")))
+        .route("/download-linux", get(|State(state): State<AppState>| download_redirect(state, "client-version-linux.json", "url")))
         // 예전에 알려진 주소. /download로 보낸다.
         .route("/download-win", get(|| async { Redirect::temporary("/download") }))
         .route("/ws", get(ws_upgrade))

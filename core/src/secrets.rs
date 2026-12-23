@@ -21,6 +21,7 @@ pub trait Vault {
 }
 
 /// 운영체제 보안 저장소. 항목 이름은 시험이 진짜 토큰을 건드리지 않게 바꿀 수 있다.
+#[derive(Clone)]
 pub struct OsVault {
     account: String,
 }
@@ -33,6 +34,27 @@ impl OsVault {
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICE, &self.account).map_err(|e| e.to_string())
     }
+
+    #[cfg(not(target_os = "linux"))]
+    fn run<T>(&self, action: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+        action(self)
+    }
+
+    /// Secret Service는 답하지 않거나, 잠긴 키링의 암호 창이 닫힐 때까지 기다리게 할 수 있다.
+    /// 앱이 켜지지 못하고 멈추지 않게 잠시만 기다리고, 답이 없으면 이번 실행에서는 다시 부르지 않는다.
+    #[cfg(target_os = "linux")]
+    fn run<T: Send + 'static>(&self, action: impl FnOnce(&Self) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        use std::{sync::{atomic::{AtomicBool, Ordering}, mpsc}, time::Duration};
+        static SILENT: AtomicBool = AtomicBool::new(false);
+        if SILENT.load(Ordering::Relaxed) { return Err("the OS vault did not answer earlier".to_owned()); }
+        let (reply, answer) = mpsc::channel();
+        let vault = self.clone();
+        std::thread::spawn(move || reply.send(action(&vault)));
+        answer.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|error| {
+            SILENT.store(true, Ordering::Relaxed);
+            Err(error.to_string())
+        })
+    }
 }
 
 impl Default for OsVault {
@@ -43,22 +65,23 @@ impl Default for OsVault {
 
 impl Vault for OsVault {
     fn get(&self) -> Result<Option<String>, String> {
-        match self.entry()?.get_password() {
+        self.run(|vault| match vault.entry()?.get_password() {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.to_string()),
-        }
+        })
     }
 
     fn set(&self, token: &str) -> Result<(), String> {
-        self.entry()?.set_password(token).map_err(|e| e.to_string())
+        let token = token.to_owned();
+        self.run(move |vault| vault.entry()?.set_password(&token).map_err(|e| e.to_string()))
     }
 
     fn delete(&self) -> Result<(), String> {
-        match self.entry()?.delete_credential() {
+        self.run(|vault| match vault.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
-        }
+        })
     }
 }
 

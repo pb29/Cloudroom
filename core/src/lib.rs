@@ -7,12 +7,16 @@ pub mod shim;
 pub mod input;
 #[cfg(target_os = "macos")]
 mod macos_input;
+#[cfg(target_os = "linux")]
+mod linux_input;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod updater;
 pub mod mixer;
 pub mod audio;
 mod audio_events;
+#[cfg(target_os = "linux")]
+mod linux_notify;
 pub mod soundcore;
 pub mod cachefile;
 pub mod secrets;
@@ -859,16 +863,19 @@ pub async fn download_and_install(app: &AppHandle, info: &updater::UpdateInfo) -
     Ok(())
 }
 
-// macOS Input Monitoring: without it the global hook only hears mouse and modifier keys.
+// macOS Input Monitoring: without it the global hook only hears mouse and modifier keys. Linux: /dev/input 읽기 권한.
 pub fn input_access() -> bool {
     #[cfg(target_os = "macos")]
     return macos_input::has_input_access();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux_input::has_input_access();
+    #[cfg(windows)]
     true
 }
 
 // macOS가 입력 모니터링 답을 아직 기록하지 않았을 때만 시스템 프롬프트를 띄울 수 있다.
 // 한 번 답한 뒤에는 요청해도 아무 일도 없으므로, 그때는 시스템 설정의 입력 모니터링 화면을 직접 연다.
+// Linux에서는 버튼을 눌렀을 때(open_settings)만 암호를 물어 권한 규칙을 설치한다.
 // 허용 직후에는 입력 감지 스레드가 알아서 이어받는다. 반환값은 요청 뒤 권한 상태다.
 pub async fn request_input_access(app: AppHandle, open_settings: bool) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -893,7 +900,13 @@ pub async fn request_input_access(app: AppHandle, open_settings: bool) -> Result
         }
         Ok(false)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        if !open_settings || input_access() { return Ok(input_access()); }
+        async_runtime::spawn_blocking(linux_input::request_input_access).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(windows)]
     {
         let _ = (app, open_settings);
         Ok(true)
@@ -970,8 +983,11 @@ pub fn notify_chat(app: &AppHandle, title: &str, body: &str, emoji: &str) {
     }
     #[cfg(target_os = "macos")]
     show_mac_notification(app, title, body, icon);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    show_plugin_notification(app, title, body, icon);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        linux_notify::send(linux_notify::Request::Show { title: title.to_owned(), body: body.to_owned(), picture: icon });
+    }
 }
 
 pub fn show_chat_notification(app: AppHandle, title: String, body: String, emoji: Option<String>) {
@@ -1050,13 +1066,14 @@ pub fn show_mac_notification(_app: &AppHandle, title: &str, body: &str, icon: Op
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn show_plugin_notification(_app: &AppHandle, title: &str, _body: &str, _icon: Option<PathBuf>) {
-    diagnostic_log(format!("chat notification unsupported on this platform: {title}"));
-}
+/// Linux에서 창, 알림, 아이콘을 묶는 이름. `<이름>.desktop` 파일과 아이콘 이름이 이것과 같아야 한다.
+#[cfg(target_os = "linux")]
+pub const LINUX_APP_ID: &str = "com.cloudroom.desktop";
 
 // 알림 센터에 남은 채팅 알림을 모두 지운다. 읽지 않은 메시지를 다 읽었을 때 부른다.
 pub fn clear_chat_notifications() {
+    #[cfg(target_os = "linux")]
+    linux_notify::send(linux_notify::Request::Clear);
     #[cfg(target_os = "macos")]
     macos_window::remove_delivered_notifications();
     #[cfg(windows)]

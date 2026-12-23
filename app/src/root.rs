@@ -360,9 +360,9 @@ impl Root {
         self.send(Msg::Session(session::Input::LeaveDialogChanged(true)), cx);
     }
 
-    /// macOS 입력 모니터링 안내를 켠다. 켜면 홈이 처음 보일 때와 구름에 들어갈 때마다 권한을 확인한다.
+    /// macOS 입력 모니터링과 Linux 입력 장치 권한 안내를 켠다. 켜면 홈이 처음 보일 때와 구름에 들어갈 때마다 권한을 확인한다.
     pub fn enable_input_access_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input_access_enabled = cfg!(target_os = "macos");
+        self.input_access_enabled = cfg!(any(target_os = "macos", target_os = "linux"));
         self.sync(window, cx);
     }
 
@@ -371,10 +371,14 @@ impl Root {
         if !self.input_access_enabled || self.is_open(Layer::InputAccess, cx) || self.host.read(cx).input_access() {
             return;
         }
-        self.host.read(cx).log("input access: macOS Input Monitoring not granted; showing popup".to_owned());
+        self.host.read(cx).log("input access: not granted; showing popup".to_owned());
         self.open_input_access_dialog(window, cx);
         // 아직 답한 적이 없으면 시스템 창이 함께 뜬다. 이미 답했으면 [시스템 설정]을 눌러 간다.
         self.host.update(cx, |host, cx| host.request_input_access(false, cx));
+        // Linux는 허용하면 요청의 결과(HostEvent::InputAccess)로 닫힌다.
+        if cfg!(target_os = "linux") {
+            return;
+        }
         // 시스템 설정에서 허용하면 창이 저절로 닫힌다.
         self.input_access_poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -550,13 +554,13 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match self.host.read(cx).view() {
             account::View::Prompt => self.prompt.clone().into_any_element(),
             account::View::Home => self.home.clone().into_any_element(),
             account::View::Session => self.session.clone().into_any_element(),
         };
-        div()
+        let root = div()
             .size_full()
             .relative()
             // 키보드를 듣지 않는 층(내 프로필에서 연 이모지 고르는 창)은 Esc를 여기서 받아 닫는다 (main.js L2193).
@@ -568,7 +572,10 @@ impl Render for Root {
             .child(screen)
             // 그 위의 것은 모두 층이고, 순서는 `Layer`가 정한다.
             .child(self.layers.clone())
-            // 맨 위의 제목 표시줄 (Windows).
-            .child(crate::chrome::bar(&self.theme))
+            // 맨 위의 제목 표시줄 (Windows, Linux).
+            .child(crate::chrome::bar(&self.theme));
+        #[cfg(target_os = "linux")]
+        let root = root.children(crate::chrome::resize_edges(_window));
+        root
     }
 }

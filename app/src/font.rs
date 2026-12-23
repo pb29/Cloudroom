@@ -7,7 +7,9 @@ use gpui::*;
 use std::sync::{OnceLock, RwLock};
 
 /// 우선순위 순서. 앞의 글꼴에 없는 글자는 뒤의 글꼴에서 찾는다.
-const STACK: &[&str] = &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "나눔바른고딕", "Malgun Gothic"];
+const STACK: &[&str] = &["Apple SD Gothic Neo", "Apple SD 산돌고딕 Neo", "Pretendard", "Pretendard Variable", "NanumBarunGothic", "나눔바른고딕", "Malgun Gothic",
+    // 배포판 대부분에 있는 글꼴. 이름을 적지 않으면 한글이 일본어판 모양으로 나올 수 있다.
+    #[cfg(target_os = "linux")] "NanumGothic", #[cfg(target_os = "linux")] "Noto Sans CJK KR", #[cfg(target_os = "linux")] "Noto Sans KR"];
 
 /// 설정에서 고를 수 있는 글꼴. 순서가 곧 기본 우선순위이다. 맑은 고딕은 대체 글꼴로만 쓰고 고르지는 않는다.
 pub struct Choice {

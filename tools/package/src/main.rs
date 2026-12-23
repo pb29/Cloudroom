@@ -2,6 +2,7 @@
 //!
 //!   cargo run -p cloudroom-package -- mac [--out 폴더] [--skip-build]
 //!   cargo run -p cloudroom-package -- win [--out 폴더] [--skip-build] [--app exe] [--stub exe]
+//!   cargo run -p cloudroom-package -- linux [--out 폴더] [--skip-build] [--app 파일]
 //!   cargo run -p cloudroom-package -- dev
 //!
 //! 파일 이름과 버전 JSON의 모양은 옛 것과 같다. 서버의 downloads 폴더에 그대로 올린다.
@@ -91,7 +92,7 @@ fn info_plist(version: &str) -> String {
     )
 }
 
-/// 버전 JSON (client-version.json, client-version-mac.json). 키 순서와 들여쓰기는 옛 스크립트와 같다.
+/// 버전 JSON (client-version.json, client-version-mac.json, client-version-linux.json). 키 순서와 들여쓰기는 옛 스크립트와 같다.
 fn version_json(version: &str, sha256: &str, file: &str, dmg: Option<&str>) -> String {
     let mut text = format!("{{\n  \"version\": {},\n  \"sha256\": {},\n  \"url\": {}", quoted(version), quoted(sha256), quoted(&format!("downloads/{file}")));
     if let Some(dmg) = dmg {
@@ -241,6 +242,35 @@ fn win(options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Linux: 실행 파일, 아이콘, 설치 스크립트를 묶은 Cloudroom-linux-x64.tar.gz(설치와 자동 업데이트에 함께 씀)와 client-version-linux.json을 만든다.
+fn linux(options: &Options) -> Result<()> {
+    let version = app_version()?;
+    if !options.skip_build && options.app.is_none() {
+        build_app(&[])?;
+    }
+    let binary = options.app.clone().unwrap_or_else(|| root().join("target/dist/cloudroom-app"));
+    let stage = root().join("target/dist/linux");
+    let folder = stage.join(APP_NAME);
+    let _ = fs::remove_dir_all(&stage);
+    let io = |e: std::io::Error| e.to_string();
+    fs::create_dir_all(&folder).map_err(io)?;
+    fs::create_dir_all(&options.out).map_err(io)?;
+    // Windows에서 커밋한 스크립트에는 실행 권한이 없으므로 여기서 준다.
+    run(Command::new("install").args(["-m", "755"]).arg(&binary).arg(folder.join("cloudroom")))?;
+    run(Command::new("install").args(["-m", "755"]).arg(root().join("tools/package/linux/install.sh")).arg(&folder))?;
+    fs::copy(root().join("assets/icon/cloudroom-icon.png"), folder.join("cloudroom.png")).map_err(io)?;
+    let name = "Cloudroom-linux-x64.tar.gz";
+    let archive = options.out.join(name);
+    run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&stage).arg(APP_NAME))?;
+    let sha = sha256_hex(&fs::read(&archive).map_err(io)?);
+    fs::write(options.out.join("client-version-linux.json"), version_json(&version, &sha, name, None)).map_err(io)?;
+    println!("version : {version}");
+    println!("archive : {name}");
+    println!("sha256  : {sha}");
+    println!("output  : {}", options.out.display());
+    Ok(())
+}
+
 fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git").current_dir(root()).args(args).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -268,8 +298,9 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("mac") => options(&args[1..]).and_then(|o| mac(&o)),
         Some("win") => options(&args[1..]).and_then(|o| win(&o)),
+        Some("linux") => options(&args[1..]).and_then(|o| linux(&o)),
         Some("dev") => dev(),
-        _ => Err("쓰는 법: cloudroom-package <mac|win|dev> [--out 폴더] [--skip-build] [--app 파일] [--stub 파일]".to_owned()),
+        _ => Err("쓰는 법: cloudroom-package <mac|win|linux|dev> [--out 폴더] [--skip-build] [--app 파일] [--stub 파일]".to_owned()),
     };
     if let Err(error) = result {
         eprintln!("{error}");

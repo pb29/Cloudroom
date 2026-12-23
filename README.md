@@ -63,7 +63,11 @@ location / {
 
 ## 개발
 
-Rust와 Windows에서는 MSVC(**C++를 사용한 데스크톱 개발**, Windows SDK)가 필요합니다.
+Rust와 Windows에서는 MSVC(**C++를 사용한 데스크톱 개발**, Windows SDK)가 필요합니다. Linux에서는 C 컴파일러와 라이브러리의 개발 패키지가 필요합니다(Ubuntu 기준).
+
+```sh
+sudo apt install build-essential pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
+```
 
 ```sh
 cargo run -p cloudroom-app                              # 앱 실행
@@ -93,12 +97,20 @@ cargo run -q -p cloudroom-clean                         # 빌드 폴더에서 �
 ```sh
 cargo run -p cloudroom-package -- win --out release   # Windows
 cargo run -p cloudroom-package -- mac --out release   # macOS
+cargo run -p cloudroom-package -- linux --out release # Linux
 ```
 
 - 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트로 받아 갑니다.
 - 결과물(Windows): `Cloudroom64Setup.exe`(설치와 자동 업데이트에 함께 씀), `client-version.json`(버전, sha256, 파일 이름).
 - 앱은 brotli 품질 9로 압축해 설치 프로그램 뒤에 붙입니다. 앱이 실행 파일 하나라 변경분만 받는 업데이트는 하지 않고 늘 전체를 받습니다.
 - macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`와 `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
+- 결과물(Linux, x86_64): `Cloudroom-linux-x64.tar.gz`(설치와 자동 업데이트에 함께 씀), `client-version-linux.json`. Linux에서 만들어야 합니다.
+- Linux 실행 파일은 빌드한 배포판보다 glibc가 오래된 배포판에서 켜지지 않습니다. 배포할 파일은 Ubuntu 22.04 컨테이너에서 만듭니다(glibc 2.35 이상에서 켜짐). `podman` 대신 `docker`도 됩니다.
+
+```sh
+podman build -t rust-ubuntu2204 tools/package/linux
+podman run --rm -v .:/src -v cargo-registry:/cargo/registry -v cargo-git:/cargo/git rust-ubuntu2204 cargo run -p cloudroom-package -- linux --out release
+```
 
 ### 설치와 제거 (Windows)
 
@@ -108,10 +120,21 @@ cargo run -p cloudroom-package -- mac --out release   # macOS
 - 제거 프로그램은 설치 폴더의 `uninstall.exe`(설치 프로그램 본체의 복사본)입니다. "설정 파일 삭제"를 고르면 `CloudroomData`와 로그인 토큰까지 지웁니다.
 - 시험할 때는 `/D=<폴더>\Cloudroom /NOSYSTEM /KEEP`을 주면 실제 설치, 레지스트리, 바로 가기를 건드리지 않고 그 폴더에 설치합니다.
 
+### 설치와 제거 (Linux)
+
+```sh
+tar -xzf Cloudroom-linux-x64.tar.gz && Cloudroom/install.sh          # 설치
+~/.local/share/Cloudroom-app/install.sh --uninstall                  # 제거 (--purge를 더하면 설정, 기록, 로그인 토큰까지 삭제)
+```
+
+- 관리자 권한은 필요 없고 `~/.local/share/Cloudroom-app`(`XDG_DATA_HOME`이 있으면 그 아래)에 설치하며 앱 목록에 등록합니다. 사용자 데이터는 옆의 `CloudroomData`에 둡니다.
+- 업데이트는 새 파일이 이 컴퓨터에서 실행되는지 확인한 뒤 실행 파일만 바꿉니다. 프로그램 폴더에 쓸 수 없으면 바꾸지 않고 오류를 표시합니다.
+
 ## 업데이트
 - 서버의 데이터 폴더(`CLOUDROOM_DATA`)의 `downloads/`로 빌드 결과를 올립니다.
   - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
   - macOS: `client-version-mac.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/download-mac`으로 받을 수 있음)
+  - Linux: `client-version-linux.json`, `downloads/Cloudroom-linux-x64.tar.gz`(`/download-linux`로 받을 수 있음)
 - 앱은 버전 JSON을 확인해 새 버전이 있으면 파일 전체를 받아 sha256을 확인하고, 바꿔치기한 뒤 다시 켭니다.
 - ad-hoc 서명이라 macOS는 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 시스템 설정에서 Cloudroom을 켜면 됩니다.
 
@@ -199,7 +222,6 @@ changelog:
 ## TODO??
 - 서버??
 - 친구 목록??
-- Linux 클라이언트??
 
 ## LICENSE
 - 이모지: [Twemoji](https://github.com/jdecked/twemoji) © Twitter, Inc. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 라이선스, [Noto Emoji](https://github.com/googlefonts/noto-emoji) © Google Inc. [SIL OFL 1.1](https://openfontlicense.org/open-font-license-official-text/) 라이선스

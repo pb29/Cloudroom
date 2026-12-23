@@ -7,9 +7,37 @@ pub use windows_events::watch;
 #[cfg(target_os = "macos")]
 pub use mac_events::watch;
 
-/// 알림을 받을 수 없는 곳에서는 스트림이 끊길 때만 다시 연다.
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn watch(_: Sender<Wake>) {}
+/// 기본 출력이 바뀌는 것은 PipeWire가 스트림을 옮겨 처리하므로, 사운드 카드를 꽂고 빼는 것만 본다. 앱이 끝날 때까지 듣는다.
+#[cfg(target_os = "linux")]
+pub fn watch(wake: Sender<Wake>) {
+    watch_server(wake.clone());
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if unsafe { libc::inotify_add_watch(fd, c"/dev/snd".as_ptr(), libc::IN_CREATE | libc::IN_DELETE) } < 0 {
+        crate::diagnostic_log(format!("audio device events unavailable: {}", std::io::Error::last_os_error()));
+        return;
+    }
+    let _ = std::thread::Builder::new().name("cloudroom-audio-events".into()).spawn(move || {
+        let mut events = [0u8; 4096];
+        while unsafe { libc::read(fd, events.as_mut_ptr().cast(), events.len()) } > 0 && wake.send(Wake::DevicesChanged).is_ok() {}
+    });
+}
+
+/// PipeWire가 다시 켜지면 스트림은 오류도 없이 멈춘다. 소켓에 연결만 해 두면 서버가 끝날 때 연결이 끊겨 알 수 있다.
+#[cfg(target_os = "linux")]
+fn watch_server(wake: Sender<Wake>) {
+    use std::{io::Read, os::unix::net::UnixStream, time::Duration};
+    let Some(socket) = std::env::var_os("XDG_RUNTIME_DIR").map(|dir| std::path::Path::new(&dir).join("pipewire-0")) else { return };
+    let _ = std::thread::Builder::new().name("cloudroom-audio-server".into()).spawn(move || {
+        let connect = || UnixStream::connect(&socket).ok();
+        let mut server = connect();
+        while let Some(mut connection) = server {
+            while connection.read(&mut [0; 256]).is_ok_and(|read| read > 0) {}
+            if wake.send(Wake::ServerLost).is_err() { return; }
+            // 서버가 다시 켜지는 동안에만 잠깐 되풀이한다.
+            server = (0..20).find_map(|_| { std::thread::sleep(Duration::from_millis(500)); connect() });
+        }
+    });
+}
 
 #[cfg(windows)]
 mod windows_events {

@@ -33,6 +33,9 @@ pub(crate) enum Wake {
     DevicesChanged,
     /// 스트림이 오류로 끊겼다.
     StreamFailed,
+    /// 소리 서버(PipeWire)가 끝났다. 스트림은 오류 없이 멈춰 있다.
+    #[cfg(target_os = "linux")]
+    ServerLost,
 }
 
 pub struct AudioEngine {
@@ -54,7 +57,25 @@ pub fn list_devices() -> Vec<DeviceInfo> {
                 }
         }
     }
-    names.into_iter().map(|name| DeviceInfo { id: name.clone(), name }).collect()
+    names.into_iter().filter_map(|id| Some(DeviceInfo { name: label(&id)?, id })).collect()
+}
+
+/// 목록에 보일 이름. ALSA는 카드 하나를 여러 이름으로 내놓으므로 Linux에서는 카드마다 하나만 카드 이름으로 보인다.
+#[cfg(target_os = "linux")]
+fn label(id: &str) -> Option<String> {
+    let card = id.strip_prefix("sysdefault:CARD=")?;
+    // " 0 [Generic        ]: HDA-Intel - HD-Audio Generic"
+    let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let name = cards.lines().find_map(|line| {
+        let (found, rest) = line.split_once('[')?.1.split_once(']')?;
+        (found.trim() == card).then(|| rest.split_once(" - ").map(|(_, name)| name.trim().to_owned()))?
+    });
+    Some(name.unwrap_or_else(|| card.to_owned()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn label(id: &str) -> Option<String> {
+    Some(id.to_owned())
 }
 
 /// 있는 장치만 우선하는 순서로 고른다. 맨 앞 장치인지를 함께 돌려준다.
@@ -260,6 +281,12 @@ fn audio_thread(receiver: mpsc::Receiver<Wake>, mut output: Output) {
                 if lived >= STEADY {
                     retries = RETRIES;
                 }
+                Settled::Failed
+            }
+            #[cfg(target_os = "linux")]
+            Ok(Wake::ServerLost) => {
+                output.close();
+                retries = RETRIES;
                 Settled::Failed
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {

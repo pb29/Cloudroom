@@ -1,5 +1,7 @@
-#[cfg(not(windows))]
-use rdev::{Button, EventType, Key};
+#[cfg(target_os = "macos")]
+use rdev::{Button, Event, EventType, Key};
+#[cfg(target_os = "linux")]
+use crate::linux_input::{Button, Event, EventType, Key, listen};
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, sync::{LazyLock, Mutex}};
 #[cfg(not(windows))]
@@ -12,8 +14,6 @@ use std::sync::OnceLock;
 // rdev's macOS listener calls main-thread-only keyboard layout APIs off the main thread and aborts.
 #[cfg(target_os = "macos")]
 use crate::macos_input::listen;
-#[cfg(all(not(windows), not(target_os = "macos")))]
-use rdev::listen;
 
 // 마우스 클릭 소리: 짧게 누르면 일반 클릭 소리 하나만, 이 시간 넘게 누르고 있으면 누름(hold)·뗌(release) 소리를 각각 낸다.
 const HOLD_AFTER_MS: u64 = 150;
@@ -463,6 +463,8 @@ pub fn start(app: AppHandle) {
     crate::diagnostic_log("input hook thread starting");
     #[cfg(target_os = "macos")]
     crate::diagnostic_log(format!("macOS Input Monitoring access: {}", crate::macos_input::has_input_access()));
+    #[cfg(target_os = "linux")]
+    crate::diagnostic_log(format!("Linux input access: {}", crate::linux_input::has_input_access()));
     let (output_tx, output_rx) = mpsc::channel::<HookOutput>();
     let dispatch_app = app.clone();
     if let Err(error) = std::thread::Builder::new()
@@ -488,7 +490,7 @@ pub fn start(app: AppHandle) {
             let mut callback_started = false;
             let mut last_logged = HashMap::<String, Instant>::new();
             let mut mouse_presses = HashSet::<String>::new();
-            let result = listen(move |event: rdev::Event| {
+            let result = listen(move |event: Event| {
                 let interesting_event = matches!(&event.event_type,
                     EventType::KeyPress(_) | EventType::KeyRelease(_) |
                     EventType::ButtonPress(_) | EventType::ButtonRelease(_) | EventType::Wheel { .. });
@@ -497,7 +499,6 @@ pub fn start(app: AppHandle) {
                     let _ = output_tx.send(HookOutput::Log("input hook callback is receiving keyboard/mouse events".into()));
                 }
                 match &event.event_type {
-                    EventType::MouseMove { .. } => {}
                     EventType::ButtonPress(button) => {
                         if let (Some(_down_kind), Some(hold_kind), Some(_)) =
                             (mouse_down(*button), mouse_hold(*button), mouse_release(*button))
@@ -589,6 +590,9 @@ fn classify(event: &EventType) -> Option<(Option<u8>, bool, Option<String>)> {
         EventType::ButtonPress(button) => (Some(mouse_down(*button)?), true),
         EventType::ButtonRelease(button) => (mouse_release(*button), false),
         EventType::Wheel { .. } => return Some((Some(2), true, None)),
+        #[cfg(target_os = "linux")]
+        EventType::Pen(kind) => return Some((Some(*kind), true, None)),
+        #[cfg(target_os = "macos")]
         _ => return None,
     };
     let id = match event {
@@ -619,7 +623,8 @@ fn key_down(key: Key) -> Option<u8> {
         Key::Tab => 17,
         Key::CapsLock => 18,
         Key::ShiftLeft | Key::ShiftRight => 19,
-        Key::ControlLeft | Key::ControlRight | Key::MetaLeft | Key::MetaRight => 20, // macOS Command도 Ctrl 소리를 쓴다
+        Key::ControlLeft | Key::ControlRight => 20,
+        Key::MetaLeft | Key::MetaRight if cfg!(target_os = "macos") => 20, // macOS Command도 Ctrl 소리를 쓴다. Linux의 Super는 Windows 키처럼 나머지 키 소리를 쓴다
         Key::Alt | Key::AltGr => 21,
         Key::Return => 22,
         Key::Escape => 23,
@@ -642,7 +647,8 @@ fn key_down(key: Key) -> Option<u8> {
 fn key_up(key: Key) -> Option<u8> {
     match key {
         Key::ShiftLeft | Key::ShiftRight => Some(46),
-        Key::ControlLeft | Key::ControlRight | Key::MetaLeft | Key::MetaRight => Some(47),
+        Key::ControlLeft | Key::ControlRight => Some(47),
+        Key::MetaLeft | Key::MetaRight if cfg!(target_os = "macos") => Some(47),
         Key::Alt | Key::AltGr => Some(48),
         _ => None,
     }
@@ -668,8 +674,8 @@ fn modifier_sounds(key: Key) -> Option<(u8, u8, u8, u8)> {
         Key::ShiftRight => (101, 24, 19, 46),
         Key::ControlLeft => (102, 25, 20, 47),
         Key::ControlRight => (103, 25, 20, 47),
-        Key::MetaLeft => (104, 25, 20, 47), // macOS Command는 Ctrl 소리를 쓴다
-        Key::MetaRight => (105, 25, 20, 47),
+        Key::MetaLeft if cfg!(target_os = "macos") => (104, 25, 20, 47),
+        Key::MetaRight if cfg!(target_os = "macos") => (105, 25, 20, 47),
         Key::Alt => (106, 26, 21, 48),
         Key::AltGr => (107, 26, 21, 48),
         _ => return None,
@@ -712,5 +718,20 @@ fn mouse_hold(button: Button) -> Option<u8> {
         Button::Middle => Some(12),
         Button::Right => Some(13),
         _ => None,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn linux_keys_map_to_sound_kinds() {
+        crate::RANDOM_ALPHA_ROWS.store(true, std::sync::atomic::Ordering::Relaxed);
+        // 커널 키 코드: 1, Q, A, Z, Tab, CapsLock, Shift, Ctrl, Alt, Enter, Esc, Space, Backspace, F1
+        for (code, kind) in [(2, 43), (16, 42), (30, 41), (44, 40), (15, 17), (58, 18), (54, 19), (97, 20), (100, 21), (28, 22), (1, 23), (57, 44), (14, 45), (59, 49), (125, 49)] {
+            assert_eq!(key_down(Key(code)), Some(kind), "{code}");
+        }
+        assert!(matches!(classify(&EventType::Wheel), Some((Some(2), true, None))) && matches!(classify(&EventType::Pen(32)), Some((Some(32), true, None))));
     }
 }

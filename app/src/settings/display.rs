@@ -125,9 +125,10 @@ impl Render for DisplayTab {
             .child(div().flex_none().mt(ui.u(19.0)).ml(ui.u(8.0)).child(self.chat_sample(&ui)))
             .child(div().flex_none().mt(ui.u(14.0)).ml(ui.u(ROW_LEFT)).child("채팅 메시지 크기"))
             .child(div().flex_none().mt(ui.u(8.0)).ml(ui.u(ROW_LEFT)).child(self.chat_scale.clone()))
-            .child(
-                ui.hinted_row(25.0, WIDE_W, BUTTON_H, "글꼴", "Cloudroom에서 사용할 글꼴을 선택합니다.").child(self.font.clone()),
-            )
+            // Linux에는 고를 글꼴이 하나도 없는 일이 흔하다.
+            .children((!cfg!(target_os = "linux") || font::effective_choice(None, font::installed()).is_some()).then(|| {
+                ui.hinted_row(25.0, WIDE_W, BUTTON_H, "글꼴", "Cloudroom에서 사용할 글꼴을 선택합니다.").child(self.font.clone())
+            }))
     }
 }
 

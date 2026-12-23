@@ -8,12 +8,17 @@ use futures::{channel::mpsc, StreamExt};
 use gpui::*;
 
 pub mod windows;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use core::LINUX_APP_ID as APP_ID;
 
 /// 번들 식별자. 중복 실행을 막는 이름에 쓴다 (tauri.conf.json의 identifier).
 const BUNDLE_ID: &str = "com.cloudroom.desktop";
 /// 시스템 시작 항목의 이름 (옛 클라이언트의 productName).
 const AUTOSTART_NAME: &str = "Cloudroom";
 /// 트레이 메뉴의 종료 항목.
+#[cfg(not(target_os = "linux"))]
 const EXIT_ID: &str = "exit";
 
 /// 트레이 아이콘. macOS 메뉴 막대에는 흰 구름을 템플릿 이미지로 쓴다.
@@ -31,7 +36,19 @@ pub enum Cmd {
     Show,
     /// 앱을 끝낸다.
     Quit,
+    /// 트레이 아이콘을 보여 주던 패널이 사라졌다(Linux만). 숨긴 창을 다시 부를 길이 없으므로 보인다.
+    #[cfg(target_os = "linux")]
+    TrayLost,
 }
+
+/// 창을 (다시) 여는 함수. 자리를 주면 그 크기로 연다. Linux는 숨긴 창을 이것으로 다시 연다.
+#[cfg(target_os = "linux")]
+pub type Open = std::rc::Rc<dyn Fn(Option<WindowBounds>, &mut App) -> AnyWindowHandle>;
+
+#[cfg(target_os = "linux")]
+type Tray = linux::Tray;
+#[cfg(not(target_os = "linux"))]
+type Tray = tray_icon::TrayIcon;
 
 /// 창을 닫으려 할 때 할 일.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +70,16 @@ pub fn start_hidden(is_mac: bool, tray: bool) -> bool {
     is_mac || tray
 }
 
+/// 중복 실행을 막는 소켓의 경로. 개발 빌드는 따로 쓰고, 점검용으로 CLOUDROOM_INSTANCE_ID를 주면 그것도 따로 쓴다.
+#[cfg(target_os = "linux")]
+pub fn socket_path(dev: bool) -> String {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_owned());
+    let extra = std::env::var("CLOUDROOM_INSTANCE_ID").ok().filter(|value| !value.is_empty()).or(dev.then(|| "dev".to_owned()));
+    format!("{dir}/{BUNDLE_ID}{}.sock", extra.map(|extra| format!("-{extra}")).unwrap_or_default())
+}
+
 /// 중복 실행을 막는 소켓의 경로 (tauri-plugin-single-instance와 같은 이름). 개발 빌드는 따로 쓴다.
+#[cfg(not(target_os = "linux"))]
 pub fn socket_path(dev: bool) -> String {
     format!("/tmp/{}_si{}.sock", BUNDLE_ID.replace(['.', '-'], "_"), if dev { "_dev" } else { "" })
 }
@@ -145,12 +171,24 @@ impl Claim {
 pub struct Pending {
     claim: Claim,
     rx: mpsc::UnboundedReceiver<Cmd>,
+    #[cfg(target_os = "linux")]
+    tx: mpsc::UnboundedSender<Cmd>,
 }
 
 /// 트레이와 다른 인스턴스, Dock 클릭의 알림을 받을 준비를 한다. `Application::run` 전에 부른다.
 pub fn prepare(app: &Application, claim: Claim) -> Pending {
     let (tx, rx) = mpsc::unbounded();
     // 트레이의 사건은 어느 스레드에서든 올 수 있어 통로로만 넘긴다.
+    #[cfg(not(target_os = "linux"))]
+    watch_tray(&tx);
+    claim.listen(tx.clone());
+    // 숨긴 뒤 Dock 아이콘을 누르면 다시 보인다.
+    app.on_reopen(show);
+    Pending { claim, rx, #[cfg(target_os = "linux")] tx }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watch_tray(tx: &mpsc::UnboundedSender<Cmd>) {
     let menu_tx = tx.clone();
     tray_icon::menu::MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
         if event.id.as_ref() == EXIT_ID {
@@ -163,10 +201,6 @@ pub fn prepare(app: &Application, claim: Claim) -> Pending {
             let _ = tray_tx.unbounded_send(Cmd::Show);
         }
     }));
-    claim.listen(tx);
-    // 숨긴 뒤 Dock 아이콘을 누르면 다시 보인다.
-    app.on_reopen(show);
-    Pending { claim, rx }
 }
 
 /// 셸을 앱이 끝날 때까지 붙잡아 둔다.
@@ -188,7 +222,7 @@ pub fn show(cx: &mut App) {
 
 /// 트레이 아이콘이 지금 있는지. 예제에서 확인할 때 쓴다.
 pub fn has_tray(cx: &App) -> bool {
-    cx.try_global::<ShellHandle>().is_some_and(|handle| handle.0.read(cx).tray.is_some())
+    cx.try_global::<ShellHandle>().is_some_and(|handle| handle.0.read(cx).has_tray())
 }
 
 /// 설정에서 셸이 보는 값.
@@ -211,18 +245,38 @@ pub struct Shell {
     host: Entity<Host>,
     window: AnyWindowHandle,
     /// 트레이 아이콘. 놓으면 사라진다.
-    tray: Option<tray_icon::TrayIcon>,
+    tray: Option<Tray>,
     flags: Flags,
     claim: Claim,
+    #[cfg(target_os = "linux")]
+    tx: mpsc::UnboundedSender<Cmd>,
+    /// 창을 다시 여는 함수.
+    #[cfg(target_os = "linux")]
+    open: Option<Open>,
+    /// 숨긴(닫은) 창의 자리와, 그동안 와서 다시 열 때 보여 줄 물음.
+    #[cfg(target_os = "linux")]
+    closed: Option<(WindowBounds, Vec<HostEvent>)>,
 }
 
 /// 창을 연 뒤 셸을 붙인다. 호스트의 시작 흐름을 돌리기 시작한 뒤에 불러야 설정이 읽혀 있다.
 pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx: &mut App) {
-    let Pending { claim, mut rx } = pending;
+    let Pending { claim, mut rx, #[cfg(target_os = "linux")] tx } = pending;
     let flags = Flags::of(host.read(cx));
     let shell = cx.new(|cx| {
         cx.observe(&host, |shell: &mut Shell, _, cx| shell.sync(cx)).detach();
-        Shell { host: host.clone(), window, tray: None, flags, claim }
+        #[cfg(target_os = "linux")]
+        cx.subscribe(&host, |shell: &mut Shell, _, event: &HostEvent, _| {
+            if let Some((_, missed)) = &mut shell.closed && matches!(event, HostEvent::ReturnDialog(_) | HostEvent::OpenChangelog { .. }) {
+                missed.push(event.clone());
+            }
+        })
+        .detach();
+        Shell {
+            host: host.clone(), window, tray: None, flags, claim,
+            #[cfg(target_os = "linux")] tx,
+            #[cfg(target_os = "linux")] open: None,
+            #[cfg(target_os = "linux")] closed: None,
+        }
     });
     cx.set_global(ShellHandle(shell.clone()));
 
@@ -230,7 +284,14 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus(vec![Menu { name: "Cloudroom".into(), items: vec![MenuItem::action("Cloudroom 종료", Quit)], disabled: false }]);
+    #[cfg(not(target_os = "linux"))]
     cx.on_window_closed(|cx, _| cx.quit()).detach();
+    // Linux는 창을 숨길 때도 닫는다.
+    #[cfg(target_os = "linux")]
+    {
+        cx.set_quit_mode(QuitMode::Explicit);
+        cx.on_window_closed(|cx, _| cx.defer(|cx| with_shell(cx, |shell, cx| if shell.closed.is_none() { cx.quit() }))).detach();
+    }
     let for_quit = shell.downgrade();
     cx.on_app_quit(move |cx| {
         let _ = for_quit.update(cx, |shell, _| {
@@ -241,15 +302,7 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
     })
     .detach();
 
-    // 창 제한과 원시 입력 등록에는 core 핸들이 필요하다. 호스트는 백엔드 뒤에 두고 있어 core에서 직접 얻는다.
-    let core_handle = cloudroom_core::shim::current();
-    let for_close = shell.downgrade();
-    let _ = window.update(cx, |_, window, cx| {
-        if let Some(core) = &core_handle {
-            native::restrict(window, core);
-        }
-        window.on_window_should_close(cx, move |window, cx| for_close.update(cx, |shell, cx| shell.close_requested(window, cx)).unwrap_or(true));
-    });
+    bind_window(shell.downgrade(), window, cx);
 
     // 통로로 온 명령은 올 때만 깨어나 처리한다.
     cx.spawn(async move |cx| {
@@ -257,6 +310,8 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
             cx.update(|cx| match cmd {
                 Cmd::Show => show(cx),
                 Cmd::Quit => cx.quit(),
+                #[cfg(target_os = "linux")]
+                Cmd::TrayLost => with_shell(cx, |shell, cx| if shell.closed.is_some() { shell.show(cx) }),
             });
         }
     })
@@ -265,7 +320,43 @@ pub fn attach(pending: Pending, host: Entity<Host>, window: AnyWindowHandle, cx:
     shell.update(cx, |shell, cx| shell.start(cx));
 }
 
+/// 창에 크기 제한과 닫기 버튼의 규칙을 건다.
+fn bind_window(shell: WeakEntity<Shell>, window: AnyWindowHandle, cx: &mut App) {
+    // 창 제한과 원시 입력 등록에는 core 핸들이 필요하다. 호스트는 백엔드 뒤에 두고 있어 core에서 직접 얻는다.
+    let core_handle = cloudroom_core::shim::current();
+    let _ = window.update(cx, |_, window, cx| {
+        if let Some(core) = &core_handle {
+            native::restrict(window, core);
+        }
+        window.on_window_should_close(cx, move |window, cx| shell.update(cx, |shell, cx| shell.close_requested(window, cx)).unwrap_or(true));
+    });
+}
+
+/// 창을 다시 여는 함수를 정한다. `attach` 바로 뒤에 부른다.
+#[cfg(target_os = "linux")]
+pub fn set_open(open: Open, cx: &mut App) {
+    with_shell(cx, |shell, _| shell.open = Some(open));
+}
+
+/// 직접 그린 닫기 단추를 눌렀다.
+#[cfg(target_os = "linux")]
+pub fn close(window: &mut Window, cx: &mut App) {
+    let mut close = true;
+    with_shell(cx, |shell, cx| close = shell.close_requested(window, cx));
+    if close {
+        window.remove_window();
+    }
+}
+
 impl Shell {
+    /// 트레이 아이콘이 있는지. Linux는 아이콘을 보여 주는 패널이 있어야 한다.
+    fn has_tray(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.tray.as_ref().is_some_and(Tray::is_online);
+        #[cfg(not(target_os = "linux"))]
+        self.tray.is_some()
+    }
+
     /// 켤 때의 설정을 적용한다 (main.js L3217-3222).
     fn start(&mut self, cx: &mut Context<Self>) {
         let flags = self.flags;
@@ -275,7 +366,7 @@ impl Shell {
             let _ = set_autostart(true);
         }
         if core::started_minimized() {
-            if start_hidden(cfg!(target_os = "macos"), flags.tray) {
+            if start_hidden(cfg!(target_os = "macos"), if cfg!(target_os = "linux") { self.has_tray() } else { flags.tray }) {
                 self.hide(flags.menu_bar_only && flags.tray, cx);
             } else {
                 let _ = self.window.update(cx, |_, window, _| window.minimize_window());
@@ -315,7 +406,11 @@ impl Shell {
         if !on {
             self.tray = None;
         } else if self.tray.is_none() {
-            match build_tray() {
+            #[cfg(target_os = "linux")]
+            let tray = Tray::new(self.tx.clone());
+            #[cfg(not(target_os = "linux"))]
+            let tray = build_tray();
+            match tray {
                 Ok(tray) => self.tray = Some(tray),
                 Err(error) => core::write_diagnostic_log(format!("tray icon failed: {error}")),
             }
@@ -324,18 +419,27 @@ impl Shell {
 
     /// 닫기 버튼을 눌렀다. 창을 정말 닫을지 돌려준다.
     fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match close_action(cfg!(target_os = "macos"), self.flags.tray && self.tray.is_some(), self.flags.menu_bar_only) {
+        match close_action(cfg!(target_os = "macos"), self.flags.tray && self.has_tray(), self.flags.menu_bar_only) {
             CloseAction::Quit => true,
             CloseAction::Hide { hide_dock } => {
+                #[cfg(target_os = "linux")]
+                self.closed.replace((window.window_bounds(), Vec::new()));
+                #[cfg(not(target_os = "linux"))]
                 native::set_visible(window, false);
                 self.hidden(hide_dock, cx);
-                false
+                cfg!(target_os = "linux")
             }
         }
     }
 
     /// 창을 숨긴다.
     fn hide(&mut self, hide_dock: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        let _ = self.window.update(cx, |_, window, _| {
+            self.closed = Some((window.window_bounds(), Vec::new()));
+            window.remove_window();
+        });
+        #[cfg(not(target_os = "linux"))]
         let _ = self.window.update(cx, |_, window, _| native::set_visible(window, false));
         self.hidden(hide_dock, cx);
     }
@@ -350,10 +454,28 @@ impl Shell {
 
     /// 창을 다시 보이고 앞으로 가져온다. Dock 아이콘도 되살린다 (show_main_window).
     fn show(&mut self, cx: &mut Context<Self>) {
+        // Wayland에는 창을 숨기고 보이는 요청이 없어, Linux는 닫은 창을 새로 연다. 화면이 들고 있던 것은 호스트에서 되살린다.
+        #[cfg(target_os = "linux")]
+        if self.closed.is_some() && let Some(open) = self.open.clone() {
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                let Some((bounds, missed)) = shell.update(cx, |shell, _| shell.closed.take()).ok().flatten() else { return };
+                let window = open(Some(bounds), cx);
+                bind_window(shell.clone(), window, cx);
+                let Ok(host) = shell.update(cx, |shell, _| { shell.window = window; shell.host.clone() }) else { return };
+                host.update(cx, |host, cx| {
+                    host.set_window_visible(true, cx);
+                    cx.emit(HostEvent::ChatRestored { draft: host.chat_draft().to_owned() });
+                    missed.into_iter().for_each(|event| cx.emit(event));
+                });
+            });
+            return;
+        }
         self.host.update(cx, |host, cx| host.set_window_visible(true, cx));
         cx.set_activation_policy(ActivationPolicy::Regular);
         cx.activate(true);
         let _ = self.window.update(cx, |_, window, _| {
+            #[cfg(not(target_os = "linux"))]
             native::set_visible(window, true);
             // 숨긴 채 처음 열리는 창은 gpui가 자리를 미뤄 두었다. activate가 그 자리(가운데)를 적용하고 포커스도 맞춘다.
             window.activate_window();
@@ -361,8 +483,9 @@ impl Shell {
     }
 }
 
-/// 트레이 아이콘과 메뉴("Cloudroom 종료" 하나)를 만든다. 왼쪽 클릭은 창을 보이고, 메뉴는 오른쪽 클릭으로 연다.
-fn build_tray() -> Result<tray_icon::TrayIcon, String> {
+/// 트레이 아이콘과 메뉴를 만든다. 왼쪽 클릭은 창을 보이고, 메뉴는 오른쪽 클릭으로 연다.
+#[cfg(not(target_os = "linux"))]
+fn build_tray() -> Result<Tray, String> {
     let image = image::load_from_memory(TRAY_ICON_PNG).map_err(|e| e.to_string())?.into_rgba8();
     let (width, height) = image.dimensions();
     let icon = tray_icon::Icon::from_rgba(image.into_raw(), width, height).map_err(|e| e.to_string())?;
@@ -384,8 +507,12 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let exe = exe.canonicalize().map_err(|e| e.to_string())?;
+    let path = exe.display().to_string();
+    // .desktop 파일의 Exec은 빈 칸과 특수 문자를 따옴표와 역슬래시로 감싸야 한다. auto-launch는 그대로 적는다.
+    #[cfg(target_os = "linux")]
+    let path = desktop_exec(&path);
     let mut builder = auto_launch::AutoLaunchBuilder::new();
-    builder.set_app_name(AUTOSTART_NAME).set_app_path(&exe.display().to_string()).set_args(&["--minimized"]);
+    builder.set_app_name(AUTOSTART_NAME).set_app_path(&path).set_args(&["--minimized"]);
     #[cfg(target_os = "macos")]
     builder.set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent);
     let launcher = builder.build().map_err(|e| e.to_string())?;
@@ -397,6 +524,21 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
         Err(auto_launch::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result.map_err(|e| e.to_string()),
     }
+}
+
+/// 경로를 .desktop 파일의 Exec에 쓸 모양으로 바꾼다. 값 자체와 따옴표 안의 이스케이프가 겹쳐 역슬래시는 두 번씩 쓴다.
+#[cfg(target_os = "linux")]
+fn desktop_exec(path: &str) -> String {
+    let mut out = String::from("\"");
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str(r"\\\\"),
+            '"' | '`' | '$' => out.extend([r"\\", c.encode_utf8(&mut [0; 4])]),
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out + "\""
 }
 
 /// 작업표시줄 버튼을 깜빡이거나 멈춘다. 이 플랫폼에서 직접 했으면 true. (Windows만 멈출 수 있다)
@@ -482,7 +624,6 @@ mod native {
     use gpui::Window;
 
     pub fn restrict(_: &Window, _: &AppHandle) {}
-    pub fn set_visible(_: &Window, _: bool) {}
     pub fn flash(_: &Window, _: bool) -> bool {
         false
     }
@@ -490,7 +631,7 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_action, socket_path, start_hidden, CloseAction};
+    use super::{close_action, start_hidden, CloseAction};
 
     #[core::prelude::v1::test]
     fn mac_always_hides_and_windows_follows_the_tray() {
@@ -513,8 +654,17 @@ mod tests {
         assert!(!start_hidden(false, false));
     }
 
+    #[cfg(target_os = "linux")]
+    #[core::prelude::v1::test]
+    fn autostart_paths_are_quoted_for_desktop_files() {
+        assert_eq!(super::desktop_exec("/opt/내 앱/Cloudroom"), "\"/opt/내 앱/Cloudroom\"");
+        assert_eq!(super::desktop_exec(r"/a%b$c\d"), r#""/a%%b\\$c\\\\d""#);
+    }
+
+    #[cfg(not(target_os = "linux"))]
     #[core::prelude::v1::test]
     fn socket_name_matches_the_old_client() {
+        use super::socket_path;
         assert_eq!(socket_path(false), "/tmp/com_cloudroom_desktop_si.sock");
         assert_eq!(socket_path(true), "/tmp/com_cloudroom_desktop_si_dev.sock");
     }

@@ -229,6 +229,7 @@ impl Ask {
             Ask::Guest(view) | Ask::Account(view) => card(view.text, view.confirm, Some((view.cancel, "cancel"))),
             Ask::Reset => ModalSpec { dismiss_on_escape: true, ..card("설정에서 변경한 모든 값을\n초기화 할까요?", "초기화", no) },
             Ask::Leave(dialog) => ModalSpec { wide: dialog.wide, ..card(dialog.message, "떠나기", no) },
+            Ask::InputAccess if cfg!(target_os = "linux") => card("키보드와 마우스 소리를 내려면\n입력 장치 권한 허용이 필요합니다.\n허용하면 이 계정의 모든 앱이\n키보드와 마우스 입력을\n읽을 수 있게 됩니다.", "허용", later),
             Ask::InputAccess => card("입력 모니터링 권한 허용이 필요합니다. 권한을 허용했으나\n이 팝업이 계속 표시된다면\n목록에서 Cloudroom을 제거한 뒤 다시 추가해주세요.", "시스템 설정", later),
             Ask::Notice(SwitchKind::Chat) => ModalSpec { wide: true, ..card(room::CHAT_DIALOG_MESSAGE, "활성화", no) },
             Ask::Notice(SwitchKind::Public) => card(room::PUBLIC_DIALOG_MESSAGE, "전환", no),

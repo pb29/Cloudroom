@@ -717,6 +717,11 @@ impl Host {
         self.pump(Msg::Session(session::Input::ChatDraftChanged(text)), cx);
     }
 
+    /// 입력 칸에 있던 글. 창을 새로 열 때(Linux) 되살린다.
+    pub fn chat_draft(&self) -> &str {
+        self.session.chat_draft()
+    }
+
     /// 사용자가 채팅의 맨 아래를 보고 있다. 창이 활성이면 읽지 않음 표시를 지운다 (chatSeen, main.js L1107).
     pub fn chat_seen(&mut self, cx: &mut Context<Self>) {
         let Some(clear) = self.chat.seen(self.client_active(), true, cfg!(target_os = "macos")) else { return };

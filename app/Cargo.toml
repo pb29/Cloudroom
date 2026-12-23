@@ -13,11 +13,17 @@ anyhow = "1"
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["sync"] }
-tray-icon = "0.25"
 futures = "0.3"
 raw-window-handle = "0.6"
 auto-launch = "0.6"
 resvg = { version = "0.46", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# tray-icon은 Linux에서 GTK와 그 메인 루프가 있어야 한다. ksni는 D-Bus만 쓴다.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Security"] }

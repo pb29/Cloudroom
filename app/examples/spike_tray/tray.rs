@@ -81,7 +81,7 @@ fn show_main(handle: AnyWindowHandle, cx: &mut App) {
     let _ = handle.update(cx, |_, window, _| set_shown(window, true));
 }
 
-fn main() {
+pub fn main() {
     let selftest = std::env::args().any(|a| a == "--selftest");
     // 이벤트 핸들러는 어느 스레드에서든 불릴 수 있으니 채널로만 넘긴다. (폴링 없음: 수신 쪽 waker가 포그라운드를 깨운다)
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Cmd>();

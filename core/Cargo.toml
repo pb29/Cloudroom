@@ -30,7 +30,9 @@ tauri-winrt-notification = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 notify-rust = "4"
-
-[target.'cfg(not(windows))'.dependencies]
-# Windows는 Raw Input(windows-sys)을 쓰므로 rdev는 다른 운영체제에서만 쓴다.
 rdev = "0.5.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["xinput"] }
+zbus = "5"

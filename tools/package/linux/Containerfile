@@ -1,0 +1,7 @@
+# Linux 배포 파일을 만드는 곳. 여기서 만들면 glibc 2.35 이상인 배포판에서 켜진다.
+FROM docker.io/library/ubuntu:22.04
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config \
+    libasound2-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev && rm -rf /var/lib/apt/lists/*
+ENV CARGO_HOME=/cargo RUSTUP_HOME=/rustup PATH=/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+WORKDIR /src
