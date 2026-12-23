@@ -10,9 +10,10 @@ struct HostHandle(#[allow(dead_code)] Entity<host::Host>);
 impl Global for HostHandle {}
 
 fn main() {
-    // Velopack이 설치, 업데이트, 제거 때 앱을 특별한 인자로 실행하는 경우 여기서 일을 하고 끝낸다. 가장 먼저 부른다.
-    #[cfg(any(windows, target_os = "macos"))]
-    cloudroom_core::velopack_update::run_startup_hooks();
+    // 제거 프로그램이 로그인 토큰을 지우라고 부른 경우. 가장 먼저 본다.
+    if std::env::args().any(|arg| arg == "--forget-login") { return cloudroom_core::secrets::purge(); }
+    // 0.2.1까지 쓰던 Velopack이 설치, 업데이트, 제거 때 앱을 이런 인자로 부른다. 할 일이 없으므로 바로 끝낸다.
+    if std::env::args().any(|arg| arg.starts_with("--veloapp-")) { return; }
     // 이미 켜져 있으면 그 창을 앞으로 부르고 끝낸다.
     let Some(claim) = shell::claim_single_instance() else { return };
     // 화면보다 먼저 백엔드를 켠다. 이벤트는 호스트가 받아 간다.

@@ -10,36 +10,26 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod payload;
 #[cfg(windows)]
 mod sys;
 #[cfg(windows)]
-mod uninstall;
+mod ui;
 #[cfg(windows)]
-mod velopack;
+mod uninstall;
 
 #[cfg(windows)]
 mod app {
-    use super::{payload, sys, uninstall, velopack};
+    use super::{install, payload, sys, ui::{self, Event, Mode, Msg, Notifier}, uninstall};
     use std::{
-        path::{Path, PathBuf},
+        path::PathBuf,
         process::Command,
-        sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+        sync::{Arc, Mutex},
         thread,
         time::Duration,
     };
-    use tao::{
-        dpi::{LogicalSize, PhysicalPosition},
-        event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoopBuilder},
-        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
-        window::{Icon, WindowBuilder},
-    };
-    use wry::{WebContext, WebViewBuilder};
-
-    const HTML: &str = include_str!("ui.html");
-    const WIDTH: f64 = 400.0;
-
     #[derive(Default)]
     struct Args {
         uninstall: bool,
@@ -79,42 +69,21 @@ mod app {
         }
     }
 
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mode {
-        Install,
-        Update,
-        Uninstall,
-    }
-
-    enum UserEvent {
-        Js(String),
-        Drag,
-        Size(f64),
-        Ready,
-        Install,
-        Launch,
-        Uninstall(bool),
-        Exit,
-    }
-
     struct Shared {
         mode: Mode,
         args: Args,
         exe: PathBuf,
         payload: Option<payload::Payload>,
         dir: Option<PathBuf>,
+        /// 설치가 끝까지 성공했으면 그 앱.
         installed_app: Mutex<Option<PathBuf>>,
-        /// 설치가 끝까지 성공했는지. 성공한 뒤에만 설치 프로그램 파일을 지운다. (중간에 닫거나 실패하면 다시 쓸 수 있게 남긴다)
-        completed: AtomicBool,
-    }
-
-    fn js_string(text: &str) -> String {
-        serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
     }
 
     pub fn main() {
         let args = Args::parse();
         let Ok(exe) = std::env::current_exe() else { return };
+        // 앱에서 물려받은 작업 폴더가 설치 폴더 안이면 이 프로세스가 그 폴더를 붙잡아 지울 수 없다.
+        let _ = std::env::set_current_dir(std::env::temp_dir());
         let payload = payload::locate(&exe);
         let uninstall = args.uninstall || payload.is_none();
 
@@ -147,206 +116,82 @@ mod app {
                 let _ = uninstall::run(dir, &settings, &mut |_| {});
             }
             if args.stage2 && !args.keep {
-                sys::delete_later(&[exe], &[]);
+                sys::delete_later(&[exe]);
             }
             return;
         }
-        run_ui(Arc::new(Shared { mode, args, exe, payload, dir, installed_app: Mutex::new(None), completed: AtomicBool::new(false) }));
+        run_ui(Arc::new(Shared { mode, args, exe, payload, dir, installed_app: Mutex::new(None) }));
     }
 
     fn run_ui(shared: Arc<Shared>) {
-        let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
-        let window = WindowBuilder::new()
-            .with_title("Cloudroom")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_undecorated_shadow(false)
-            // 실행 파일에 넣은 아이콘(리소스 1번)을 작업 표시줄 등에 쓴다.
-            .with_window_icon(Icon::from_resource(1, None).ok())
-            .with_taskbar_icon(Icon::from_resource(1, None).ok())
-            .with_visible(false)
-            .with_inner_size(LogicalSize::new(WIDTH, 300.0))
-            .build(&event_loop)
-            .expect("창을 만들지 못했습니다.");
-
-        let data_dir = std::env::temp_dir().join(format!("Cloudroom-setup-ui-{}", std::process::id()));
-        let mut context = WebContext::new(Some(data_dir.clone()));
-        let mode_name = match shared.mode {
-            Mode::Install => "install",
-            Mode::Update => "update",
-            Mode::Uninstall => "uninstall",
-        };
-        let ipc_proxy = proxy.clone();
-        let webview = WebViewBuilder::new_with_web_context(&mut context)
-            .with_transparent(true)
-            .with_html(HTML)
-            .with_initialization_script(format!("window.__MODE = '{mode_name}';"))
-            .with_ipc_handler(move |request| {
-                let body = request.body().as_str();
-                let event = match body {
-                    "ready" => UserEvent::Ready,
-                    "install" => UserEvent::Install,
-                    "drag" => UserEvent::Drag,
-                    "launch" => UserEvent::Launch,
-                    "close" => UserEvent::Exit,
-                    "uninstall:0" => UserEvent::Uninstall(false),
-                    "uninstall:1" => UserEvent::Uninstall(true),
-                    _ => match body.strip_prefix("size:").and_then(|value| value.parse::<f64>().ok()) {
-                        Some(height) => UserEvent::Size(height),
-                        None => return,
-                    },
-                };
-                let _ = ipc_proxy.send_event(event);
-            })
-            .build(&window)
-            .expect("화면을 만들지 못했습니다. (WebView2가 필요합니다)");
-
-        let mut first_size = true;
-        let mut started = false;
-        let worker_proxy = proxy.clone();
-        let delete_self = match shared.mode {
-            Mode::Uninstall => shared.args.stage2 && !shared.args.keep,
-            _ => shared.payload.is_some() && !shared.args.keep,
-        };
-
-        event_loop.run(move |event, _, control_flow| {
-            *control_flow = ControlFlow::Wait;
-            match event {
-                Event::UserEvent(UserEvent::Js(script)) => {
-                    let _ = webview.evaluate_script(&script);
-                }
-                Event::UserEvent(UserEvent::Ready) => {
-                    // 화면이 준비되면: 문제가 있으면 알리고, 업데이트는 바로 시작한다.
-                    let problem = match shared.mode {
-                        Mode::Uninstall if shared.dir.as_ref().is_none_or(|dir| !dir.exists()) => Some("설치 정보를 찾지 못했습니다."),
-                        Mode::Install | Mode::Update if shared.payload.is_none() => Some("설치 파일이 올바르지 않습니다."),
-                        _ => None,
-                    };
-                    if let Some(message) = problem {
-                        let _ = webview.evaluate_script(&format!("window.__fatal({})", js_string(message)));
-                    } else if shared.mode == Mode::Update && !started {
-                        started = true;
-                        start_install(shared.clone(), worker_proxy.clone());
-                    }
-                }
-                Event::UserEvent(UserEvent::Install) => {
-                    if !started && shared.payload.is_some() && shared.mode == Mode::Install {
-                        started = true;
-                        start_install(shared.clone(), worker_proxy.clone());
-                    }
-                }
-                Event::UserEvent(UserEvent::Uninstall(delete_settings)) => {
-                    if !started {
-                        started = true;
-                        start_uninstall(shared.clone(), worker_proxy.clone(), delete_settings);
-                    }
-                }
-                Event::UserEvent(UserEvent::Launch) => {
-                    if let Some(app) = shared.installed_app.lock().unwrap().clone() {
-                        if let Err(error) = sys::launch(&app) {
-                            if let Some(dir) = &shared.dir {
-                                sys::fail(dir, &format!("launch failed: {error}"));
-                            }
-                        }
-                    }
-                    cleanup(&shared, delete_self, &data_dir);
-                    *control_flow = ControlFlow::Exit;
-                }
-                Event::UserEvent(UserEvent::Drag) => {
-                    let _ = window.drag_window();
-                }
-                Event::UserEvent(UserEvent::Size(height)) => {
-                    window.set_inner_size(LogicalSize::new(WIDTH, height.clamp(120.0, 700.0)));
-                    if first_size {
-                        first_size = false;
-                        center(&window);
-                        window.set_visible(true);
-                        window.set_focus();
-                    }
-                }
-                Event::UserEvent(UserEvent::Exit) | Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                    cleanup(&shared, delete_self, &data_dir);
-                    *control_flow = ControlFlow::Exit;
-                }
+        let shown = ui::run(shared.mode, &mut |event, window| match event {
+            Event::Ready => match shared.mode {
+                Mode::Uninstall if shared.dir.as_ref().is_none_or(|dir| !dir.exists()) => window.send(Msg::Fail("설치 정보를 찾지 못했습니다.".into())),
+                // 업데이트는 묻지 않고 바로 시작한다.
+                Mode::Update => start_install(shared.clone(), window.clone()),
                 _ => {}
-            }
+            },
+            Event::Start(delete_settings) if shared.mode == Mode::Uninstall => start_uninstall(shared.clone(), window.clone(), delete_settings),
+            Event::Start(_) => start_install(shared.clone(), window.clone()),
+            Event::Launch => launch(&shared),
         });
-    }
-
-    fn center(window: &tao::window::Window) {
-        if let Some(monitor) = window.primary_monitor() {
-            let screen = monitor.size();
-            let origin = monitor.position();
-            let size = window.outer_size();
-            let x = origin.x + (screen.width as i32 - size.width as i32) / 2;
-            let y = origin.y + (screen.height as i32 - size.height as i32) / 2;
-            window.set_outer_position(PhysicalPosition::new(x, y));
+        // 창을 띄우지 못했어도 업데이트는 끝낸다. 앱이 이미 꺼진 뒤라 그냥 끝내면 다시 켜 줄 것이 없다.
+        if shown.is_err() && shared.mode == Mode::Update {
+            install_now(&shared, &mut |_| {}).ok();
+            launch(&shared);
+        }
+        // 설치에 성공했거나 제거한 뒤에는 이 파일을 지운다. (중간에 닫거나 실패하면 다시 쓸 수 있게 남긴다)
+        let finished = if shared.mode == Mode::Uninstall { shared.args.stage2 } else { shared.installed_app.lock().unwrap().is_some() };
+        if finished && !shared.args.keep {
+            sys::delete_later(&[shared.exe.clone()]);
         }
     }
 
-    /// 끝낼 때: 설치 프로그램 파일과 웹뷰 임시 폴더를 지운다.
-    fn cleanup(shared: &Shared, delete_self: bool, data_dir: &Path) {
-        let remove_exe = delete_self && (shared.mode == Mode::Uninstall || shared.completed.load(Ordering::SeqCst));
-        let files = if remove_exe { vec![shared.exe.clone()] } else { Vec::new() };
-        sys::delete_later(&files, &[data_dir.to_path_buf()]);
-    }
-
-    fn progress_sender(proxy: &tao::event_loop::EventLoopProxy<UserEvent>) -> impl FnMut(f32) + use<> {
-        let proxy = proxy.clone();
-        move |percent| {
-            let _ = proxy.send_event(UserEvent::Js(format!("window.__progress({percent:.1})")));
+    /// 설치된 앱을 켠다. 업데이트에 실패했다면 그대로 남은 이전 버전을 켜고, 앱이 재시도 안내를 띄우게 한다.
+    fn launch(shared: &Shared) {
+        let Some(dir) = &shared.dir else { return };
+        let result = match shared.installed_app.lock().unwrap().as_ref() {
+            Some(app) => sys::launch(app, &[]),
+            None => sys::launch(&install::installed_app(dir), &["--update-failed"]),
+        };
+        if let Err(error) = result {
+            sys::fail(dir, &format!("launch failed: {error}"));
         }
     }
 
-    fn start_install(shared: Arc<Shared>, proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
+    fn install_now(shared: &Shared, progress: &mut dyn FnMut(f32)) -> Result<(), String> {
+        let (Some(payload), Some(dir)) = (&shared.payload, &shared.dir) else { return Err("설치 파일이 올바르지 않습니다.".into()) };
+        let settings = install::Settings { update: shared.mode == Mode::Update, system: !shared.args.no_system };
+        let app = install::run(&shared.exe, payload, dir, &settings, progress).inspect_err(|message| sys::fail(dir, &format!("install error: {message}")))?;
+        *shared.installed_app.lock().unwrap() = Some(app);
+        Ok(())
+    }
+
+    fn start_install(shared: Arc<Shared>, window: Notifier) {
         thread::spawn(move || {
-            let (Some(payload), Some(dir)) = (shared.payload.as_ref(), shared.dir.as_ref()) else { return };
-            let settings = velopack::Settings { update: shared.mode == Mode::Update, system: !shared.args.no_system };
-            let mut progress = progress_sender(&proxy);
-            progress(0.0);
-            match velopack::run(&shared.exe, payload, dir, &settings, &mut progress) {
-                Ok(app) => {
-                    *shared.installed_app.lock().unwrap() = Some(app.clone());
-                    shared.completed.store(true, Ordering::SeqCst);
-                    let _ = proxy.send_event(UserEvent::Js("window.__done()".into()));
-                    if shared.mode == Mode::Update {
-                        // 업데이트는 질문 없이 끝낸다. 앱을 다시 실행하고 잠깐 완료 화면을 보여 준 뒤 닫는다.
-                        if shared.args.relaunch {
-                            if let Err(error) = sys::launch(&app) {
-                                sys::fail(dir, &format!("relaunch failed: {error}"));
-                            }
-                        }
-                        thread::sleep(Duration::from_millis(1200));
-                        let _ = proxy.send_event(UserEvent::Exit);
-                    }
-                }
-                Err(message) => {
-                    sys::fail(dir, &format!("install error: {message}"));
-                    if shared.mode == Mode::Update && shared.args.relaunch {
-                        // 업데이트에 실패해도 이전 버전은 그대로이므로, 다시 켜고 앱이 재시도 안내를 띄우게 한다.
-                        let _ = sys::launch_with(&dir.join(sys::APP_EXE), &["--update-failed"]);
-                        thread::sleep(Duration::from_millis(500));
-                        let _ = proxy.send_event(UserEvent::Exit);
-                        return;
-                    }
-                    let _ = proxy.send_event(UserEvent::Js(format!("window.__fail({})", js_string(&message))));
-                }
+            let result = install_now(&shared, &mut |percent| window.send(Msg::Progress(percent)));
+            let relaunch = shared.mode == Mode::Update && shared.args.relaunch;
+            let succeeded = result.is_ok();
+            if relaunch {
+                launch(&shared);
+            }
+            if succeeded || !relaunch {
+                window.send(result.map_or_else(Msg::Fail, |()| Msg::Done));
+            }
+            // 업데이트는 잠깐 완료 화면을 보여 준 뒤 스스로 닫는다.
+            if relaunch || succeeded && shared.mode == Mode::Update {
+                thread::sleep(Duration::from_millis(if succeeded { 1200 } else { 500 }));
+                window.send(Msg::Close);
             }
         });
     }
 
-    fn start_uninstall(shared: Arc<Shared>, proxy: tao::event_loop::EventLoopProxy<UserEvent>, delete_settings: bool) {
+    fn start_uninstall(shared: Arc<Shared>, window: Notifier, delete_settings: bool) {
         thread::spawn(move || {
             let Some(dir) = shared.dir.as_ref() else { return };
             let settings = uninstall::Settings { delete_settings, system: !shared.args.no_system };
-            let mut progress = progress_sender(&proxy);
-            let script = match uninstall::run(dir, &settings, &mut progress) {
-                Ok(()) => "window.__done()".into(),
-                Err(message) => format!("window.__fail({})", js_string(&message)),
-            };
-            let _ = proxy.send_event(UserEvent::Js(script));
+            let result = uninstall::run(dir, &settings, &mut |percent| window.send(Msg::Progress(percent)));
+            window.send(result.map_or_else(Msg::Fail, |()| Msg::Done));
         });
     }
 }

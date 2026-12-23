@@ -6,6 +6,11 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // 업데이트가 비교하는 버전은 앱의 버전이다. core의 버전과 다르면 같은 버전을 끝없이 다시 받게 되므로 app/Cargo.toml에서 읽는다.
+    println!("cargo:rerun-if-changed=../app/Cargo.toml");
+    let manifest = std::fs::read_to_string("../app/Cargo.toml").expect("app/Cargo.toml");
+    let version = manifest.lines().find_map(|line| line.strip_prefix("version = ")).expect("app version").trim_matches('"');
+    println!("cargo:rustc-env=CLOUDROOM_VERSION={version}");
     // 개발 빌드가 넘기는 git 해시가 바뀌면 다시 빌드한다.
     for name in ["CLOUDROOM_BUILD_HASH", "CLOUDROOM_BUILD_COMMIT_TIME", "CLOUDROOM_BUILD_TIME"] {
         println!("cargo:rerun-if-env-changed={name}");

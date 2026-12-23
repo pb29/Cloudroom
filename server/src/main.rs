@@ -313,8 +313,8 @@ async fn main() {
         .route("/download", get(|State(state): State<AppState>| download_redirect(state, "client-version.json", "url")))
         // macOS 처음 설치용 dmg. url 항목은 자동 업데이트용 tar.gz라서 dmg 항목으로 보낸다.
         .route("/download-mac", get(|State(state): State<AppState>| download_redirect(state, "client-version-mac.json", "dmg")))
-        // Velopack 순정 설치 파일(설치 폴더 선택이나 제거 확인 상자 없이 바로 설치). 처음 설치는 /download의 Cloudroom64Setup.exe가 기본이다.
-        .route("/download-win", get(|| async { Redirect::temporary("/downloads/velopack/Cloudroom-win-Setup.exe") }))
+        // 예전에 알려진 주소. /download로 보낸다.
+        .route("/download-win", get(|| async { Redirect::temporary("/download") }))
         .route("/ws", get(ws_upgrade))
         .nest_service("/downloads", ServeDir::new(downloads))
         .layer(DefaultBodyLimit::max(4096))

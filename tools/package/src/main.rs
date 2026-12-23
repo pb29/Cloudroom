@@ -106,17 +106,16 @@ fn quoted(text: &str) -> String {
 }
 
 /// 설치 파일: [설치 프로그램 본체][압축한 앱][메타 JSON][메타 길이 u32][매직 8바이트].
-fn setup_bytes(stub: &[u8], app: &[u8], version: &str, kind: &str) -> Result<Vec<u8>> {
+fn setup_bytes(stub: &[u8], app: &[u8], version: &str) -> Result<Vec<u8>> {
     let mut packed = Vec::new();
     {
-        // 품질 9, 창 크기 24. 품질 11은 24MB를 누르는 데 40초 이상(디버그 프로필에서는 수 분) 걸리는데 결과는 1.7%밖에 작지 않다.
-        // (Velopack Setup.exe 안의 패키지는 이미 압축되어 있어 더 줄일 것이 거의 없다)
+        // 품질 9, 창 크기 24. 품질 11은 12% 작지만(35MB가 11.2MB 대신 9.8MB) 세 배 넘게 걸린다.
         println!("설치 파일 본체를 압축하는 중입니다...");
         let mut writer = brotli::CompressorWriter::new(&mut packed, 1 << 16, 9, 24);
         writer.write_all(app).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }
-    let meta = serde_json::json!({ "version": version, "raw_len": app.len(), "sha256": sha256_hex(app), "payload_len": packed.len(), "kind": kind }).to_string();
+    let meta = serde_json::json!({ "version": version, "raw_len": app.len(), "sha256": sha256_hex(app), "payload_len": packed.len() }).to_string();
     let mut out = Vec::with_capacity(stub.len() + packed.len() + meta.len() + 12);
     out.extend_from_slice(stub);
     out.extend_from_slice(&packed);
@@ -152,37 +151,12 @@ fn options(args: &[String]) -> Result<Options> {
     Ok(options)
 }
 
-/// macOS 서명에 쓰는 값. 모두 없으면 서명 없이(ad-hoc) 묶는다.
-struct SigningIdentities {
-    app: Option<String>,
-    install: Option<String>,
-    notary_profile: Option<String>,
-}
-
-/// macOS용 `vpk pack`의 인자. `.app` 폴더를 그대로 넣으면 Velopack이 번들을 그대로 복사한다.
-fn vpk_pack_args(version: &str, app: &Path, out: &Path, identities: &SigningIdentities) -> Vec<String> {
-    let mut args = vec![
-        "pack".to_owned(), "-u".into(), APP_NAME.into(), "-v".into(), version.into(),
-        "-p".into(), app.to_string_lossy().into_owned(), "-o".into(), out.to_string_lossy().into_owned(),
-        "--packTitle".into(), APP_NAME.into(),
-    ];
-    for (flag, value) in [("--signAppIdentity", &identities.app), ("--signInstallIdentity", &identities.install), ("--notaryProfile", &identities.notary_profile)] {
-        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-            args.extend([flag.to_owned(), value.to_owned()]);
-        }
+/// `CLOUDROOM_SIGN_APP_IDENTITY`가 있으면 그 인증서로, 없으면 서명 없이(ad-hoc) 서명하는 `codesign`의 인자.
+fn sign_args(identity: Option<&str>) -> Vec<&str> {
+    match identity {
+        Some(identity) => vec!["--force", "--deep", "--options", "runtime", "--timestamp", "--sign", identity],
+        None => vec!["--force", "--deep", "--sign", "-"],
     }
-    args
-}
-
-/// 폴더 바로 아래에서 이름이 `suffix`로 끝나는 것을 찾는다.
-fn find_by_suffix(dir: &Path, suffix: &str) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find(|path| {
-        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(suffix))
-    })
-}
-
-fn ad_hoc_sign(app: &Path) -> Result<()> {
-    run(Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(app))
 }
 
 /// macOS: Cloudroom.app을 조립해 ad-hoc 서명하고, Cloudroom.dmg(새로 설치용), Cloudroom.app.tar.gz(자동 업데이트용), client-version-mac.json을 만든다.
@@ -205,39 +179,17 @@ fn mac(options: &Options) -> Result<()> {
     fs::copy(root().join("assets/icon").join(MAC_ICON), app.join("Contents/Resources").join(MAC_ICON)).map_err(io)?;
     fs::write(app.join("Contents/Info.plist"), info_plist(&version)).map_err(io)?;
     fs::write(app.join("Contents/PkgInfo"), "APPL????").map_err(io)?;
-    // 서명 인증서 없이 ad-hoc 서명만 한다. 공증은 하지 않는다. (CLOUDROOM_SIGN_APP_IDENTITY 등을 주면 아래 vpk가 정식으로 서명한다)
-    ad_hoc_sign(&app)?;
+    let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    run(Command::new("codesign").args(sign_args(variable("CLOUDROOM_SIGN_APP_IDENTITY").as_deref())).arg(&app))?;
+    if let Some(profile) = variable("CLOUDROOM_NOTARY_PROFILE") {
+        // 공증은 압축한 파일로만 신청할 수 있고, 받은 증표는 번들에 붙인다.
+        let zip = stage.join("notary.zip");
+        run(Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(&app).arg(&zip))?;
+        run(Command::new("xcrun").args(["notarytool", "submit", "--wait", "--keychain-profile", &profile]).arg(&zip))?;
+        run(Command::new("xcrun").args(["stapler", "staple"]).arg(&app))?;
+    }
 
     fs::create_dir_all(&options.out).map_err(io)?;
-    // Velopack 패키지를 만들고, 그 안의 .app(업데이트 도구가 들어 있는 번들)을 이후 DMG와 자동 업데이트 묶음에 쓴다.
-    // 옛 업데이터(.app.tar.gz를 받아 번들을 통째로 바꿈)가 이 번들로 교체하면 그 앱은 그때부터 Velopack으로 업데이트한다.
-    let velopack = options.out.join("velopack");
-    if let Some(feed) = std::env::var("CLOUDROOM_VELOPACK_FEED").ok().filter(|feed| !feed.trim().is_empty()) {
-        let downloaded = Command::new("vpk").current_dir(root()).args(["download", "http", "--url", feed.trim(), "-o"]).arg(&velopack).status();
-        if !matches!(downloaded, Ok(status) if status.success()) {
-            println!("이전 릴리스를 내려받지 못했습니다. 변경분(delta) 없이 전체 패키지만 만듭니다: {feed}");
-        }
-    }
-    if velopack.join(format!("{APP_NAME}-{version}-osx-full.nupkg")).exists() {
-        println!("same version again: replacing {}", velopack.display());
-        fs::remove_dir_all(&velopack).map_err(io)?;
-    }
-    let identities = SigningIdentities {
-        app: std::env::var("CLOUDROOM_SIGN_APP_IDENTITY").ok(),
-        install: std::env::var("CLOUDROOM_SIGN_INSTALL_IDENTITY").ok(),
-        notary_profile: std::env::var("CLOUDROOM_NOTARY_PROFILE").ok(),
-    };
-    run(Command::new("vpk").current_dir(root()).args(vpk_pack_args(&version, &app, &velopack, &identities)))?;
-    let portable = find_by_suffix(&velopack, "Portable.zip").ok_or("vpk가 만든 Portable.zip을 찾지 못했습니다.")?;
-    let unpacked = stage.join("velopack-app");
-    let _ = fs::remove_dir_all(&unpacked);
-    fs::create_dir_all(&unpacked).map_err(io)?;
-    run(Command::new("ditto").args(["-x", "-k"]).arg(&portable).arg(&unpacked))?;
-    let app = find_by_suffix(&unpacked, ".app").ok_or("Portable.zip 안에서 .app을 찾지 못했습니다.")?;
-    if identities.app.is_none() {
-        // vpk가 번들에 파일을 더했으므로 ad-hoc 서명을 다시 한다.
-        ad_hoc_sign(&app)?;
-    }
     // DMG: 앱과 응용 프로그램 폴더 바로가기를 넣는다.
     let dmg_stage = stage.join("dmg");
     fs::create_dir_all(&dmg_stage).map_err(io)?;
@@ -250,10 +202,7 @@ fn mac(options: &Options) -> Result<()> {
     // 자동 업데이트는 .app을 통째로 바꾼다. 맥의 숨은 파일(._*)이 들어가지 않게 한다.
     let archive_name = format!("{APP_NAME}.app.tar.gz");
     let archive = options.out.join(&archive_name);
-    // Velopack이 만든 번들(위의 `app`)을 담는다.
-    let bundle_dir = app.parent().ok_or("번들 위치를 알 수 없습니다.")?;
-    let bundle_name = app.file_name().ok_or("번들 이름을 알 수 없습니다.")?;
-    run(Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-czf").arg(&archive).arg("-C").arg(bundle_dir).arg(bundle_name))?;
+    run(Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-czf").arg(&archive).arg("-C").arg(&stage).arg(format!("{APP_NAME}.app")))?;
     let archive_sha = sha256_hex(&fs::read(&archive).map_err(io)?);
     fs::write(options.out.join("client-version-mac.json"), version_json(&version, &archive_sha, &archive_name, Some(&dmg_name))).map_err(io)?;
 
@@ -280,25 +229,7 @@ fn win(options: &Options) -> Result<()> {
     let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let io = |e: std::io::Error| e.to_string();
     fs::create_dir_all(&options.out).map_err(io)?;
-    // 앱을 Velopack 패키지로 묶고, 그 Setup.exe를 설치 파일에 넣는다. 옛 업데이터가 받는 파일은 여전히 이 Cloudroom64Setup.exe 하나이다.
-    // 패키지(.nupkg), releases.win.json, RELEASES는 Velopack 업데이트용으로 `velopack` 폴더에 남는다.
-    let stage = options.out.join("velopack-stage");
-    let _ = fs::remove_dir_all(&stage);
-    fs::create_dir_all(&stage).map_err(io)?;
-    fs::copy(&app_path, stage.join("Cloudroom.exe")).map_err(|e| format!("{}: {e}", app_path.display()))?;
-    let velopack = options.out.join("velopack");
-    // 변경분(delta) 패키지는 만들지 않는다. 앱이 실행 파일 하나라 변경분이 전체의 대부분이라 얻는 것이 적고(0.2.1은 13.6MB 대 15.6MB),
-    // 실행 파일 이름이 바뀐 버전(cloudroom.exe에서 Cloudroom.exe)에서 업데이트가 실행 파일을 지우기만 한 일이 있었다.
-    // 전체 패키지로 업데이트하면 새 폴더에 통째로 풀기 때문에 이름을 비교하지 않는다.
-    // vpk는 같은 버전을 다시 묶지 않는다. 같은 버전을 다시 만드는 경우(시험 빌드)에는 이전 묶음을 지우고 새로 만든다.
-    if velopack.join(format!("Cloudroom-{version}-full.nupkg")).exists() {
-        println!("same version again: replacing {}", velopack.display());
-        fs::remove_dir_all(&velopack).map_err(io)?;
-    }
-    run(Command::new("vpk").current_dir(root()).args(["pack", "-u", "Cloudroom", "-v", &version, "-e", "Cloudroom.exe", "--packTitle", "Cloudroom", "--shortcuts", "Desktop,StartMenuRoot", "--delta", "None", "-p"]).arg(&stage).arg("-o").arg(&velopack))?;
-    let _ = fs::remove_dir_all(&stage);
-    let velopack_setup = velopack.join("Cloudroom-win-Setup.exe");
-    let setup = setup_bytes(&read(&stub_path)?, &read(&velopack_setup)?, &version, "velopack")?;
+    let setup = setup_bytes(&read(&stub_path)?, &read(&app_path)?, &version)?;
     let name = "Cloudroom64Setup.exe";
     fs::write(options.out.join(name), &setup).map_err(io)?;
     let sha = sha256_hex(&setup);
@@ -371,7 +302,7 @@ mod tests {
     fn setup_file_reads_back_the_way_the_installer_reads_it() {
         let stub = b"MZ-stub-bytes".to_vec();
         let app: Vec<u8> = (0..200_000u32).flat_map(|n| (n % 251).to_le_bytes()).collect();
-        let setup = setup_bytes(&stub, &app, "0.1.10", "velopack").unwrap();
+        let setup = setup_bytes(&stub, &app, "0.1.10").unwrap();
         let total = setup.len();
         assert_eq!(&setup[total - 8..], MAGIC);
         let json_len = u32::from_le_bytes(setup[total - 12..total - 8].try_into().unwrap()) as usize;
@@ -389,28 +320,10 @@ mod tests {
     }
 
     #[test]
-    fn the_macos_vpk_command_packs_the_app_bundle_and_adds_signing_only_when_given() {
-        let none = SigningIdentities { app: None, install: None, notary_profile: None };
-        let args = vpk_pack_args("0.2.0", Path::new("/x/Cloudroom.app"), Path::new("/out/velopack"), &none);
-        assert_eq!(&args[..5], ["pack", "-u", "Cloudroom", "-v", "0.2.0"]);
-        assert!(args.windows(2).any(|pair| pair == ["-p", "/x/Cloudroom.app"]));
-        assert!(!args.iter().any(|arg| arg.starts_with("--sign") || arg == "--notaryProfile"));
-        let signed = SigningIdentities { app: Some("Developer ID Application: A".into()), install: Some("Developer ID Installer: A".into()), notary_profile: Some("cr".into()) };
-        let args = vpk_pack_args("0.2.0", Path::new("/x/Cloudroom.app"), Path::new("/out"), &signed);
-        for expected in [["--signAppIdentity", "Developer ID Application: A"], ["--signInstallIdentity", "Developer ID Installer: A"], ["--notaryProfile", "cr"]] {
-            assert!(args.windows(2).any(|pair| pair == expected), "{expected:?}");
-        }
-    }
-
-    #[test]
-    fn the_portable_zip_is_found_by_its_name() {
-        let dir = std::env::temp_dir().join(format!("cloudroom-portable-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Cloudroom-osx-Portable.zip"), "z").unwrap();
-        fs::write(dir.join("Cloudroom-0.2.0-osx-full.nupkg"), "n").unwrap();
-        assert_eq!(find_by_suffix(&dir, "Portable.zip").unwrap().file_name().unwrap(), "Cloudroom-osx-Portable.zip");
-        let _ = fs::remove_dir_all(&dir);
+    fn macos_signing_uses_the_hardened_runtime_only_with_an_identity() {
+        assert_eq!(sign_args(None), ["--force", "--deep", "--sign", "-"]);
+        let signed = sign_args(Some("Developer ID Application: A"));
+        assert!(signed.windows(2).any(|pair| pair == ["--options", "runtime"]) && signed.ends_with(&["--sign", "Developer ID Application: A"]));
     }
 
     #[test]

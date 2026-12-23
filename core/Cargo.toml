@@ -9,7 +9,7 @@ directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["json"] }
-# TLS 구현은 aws-lc-rs 하나로 정한다. velopack(ureq)이 ring도 켜서, 자동 선택이 안 되므로 시작할 때 직접 정한다. (install_crypto_provider)
+# TLS 구현은 aws-lc-rs 하나로 정한다. 다른 크레이트가 ring도 켜면 자동 선택이 안 되므로 시작할 때 직접 정한다. (install_crypto_provider)
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 futures-util = "0.3"
 sha2 = "0.10"
@@ -22,16 +22,14 @@ chrono = "0.4.45"
 keyring = "4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_System_Diagnostics_ToolHelp"] }
-windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com"] }
 # windows의 `implement` 매크로가 이 이름을 직접 찾는다.
 windows-core = "0.62"
 tauri-winrt-notification = "0.8"
-velopack = "1.2.161"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 notify-rust = "4"
-velopack = "1.2.161"
 
 [target.'cfg(not(windows))'.dependencies]
 # Windows는 Raw Input(windows-sys)을 쓰므로 rdev는 다른 운영체제에서만 쓴다.

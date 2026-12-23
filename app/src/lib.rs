@@ -42,3 +42,12 @@ pub fn open_window<V: Render>(
     })?;
     Ok((handle.into(), built.expect("open_window_sync ran its build closure")))
 }
+
+#[cfg(test)]
+mod tests {
+    /// 다르면 업데이트한 앱이 같은 버전을 끝없이 다시 받는다.
+    #[test]
+    fn updates_compare_against_the_version_of_the_app() {
+        assert_eq!(cloudroom_core::app_version(), env!("CARGO_PKG_VERSION"));
+    }
+}

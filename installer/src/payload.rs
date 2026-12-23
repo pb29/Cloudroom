@@ -16,9 +16,6 @@ pub struct Meta {
     pub raw_len: u64,
     pub sha256: String,
     pub payload_len: u64,
-    /// 압축한 파일이 무엇인지. 지금은 "velopack"(Velopack의 Setup.exe)만 있다.
-    #[serde(default)]
-    pub kind: String,
 }
 
 pub struct Payload {
@@ -47,6 +44,13 @@ pub fn locate(exe: &Path) -> Option<Payload> {
     let meta: Meta = serde_json::from_slice(&json).ok()?;
     let offset = json_start.checked_sub(meta.payload_len)?;
     Some(Payload { meta, offset })
+}
+
+/// 설치 프로그램 본체. 제거 프로그램(uninstall.exe)으로 쓴다.
+pub fn stub_bytes(exe: &Path, payload: &Payload) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0u8; payload.offset as usize];
+    File::open(exe).and_then(|mut file| file.read_exact(&mut bytes)).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 /// 압축한 앱을 풀어 `dest`에 쓴다. 진행률(0.0~1.0)을 알리고, 끝나면 sha256을 확인한다.

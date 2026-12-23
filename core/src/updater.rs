@@ -60,6 +60,31 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     false
 }
 
+/// 0.2.1까지 쓰던 Velopack이 설치한 자리에서 실행 중인지. (Windows는 `current` 폴더 옆, macOS는 번들 안에 업데이트 도구가 있다)
+fn installed_by_velopack() -> bool {
+    std::env::current_exe().is_ok_and(|exe| in_velopack_layout(&exe))
+}
+
+fn in_velopack_layout(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else { return false };
+    dir.join("UpdateMac").exists() || dir.ends_with("current") && dir.with_file_name("Update.exe").exists()
+}
+
+/// 옮겨 온 뒤 남은 Velopack 파일을 지운다. 설치 프로그램이 이미 지우지만, 그때 다른 프로그램이 붙잡고 있던 것까지 확실히 지운다.
+fn remove_velopack_files() {
+    if installed_by_velopack() { return; }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent).filter(|dir| dir.join("uninstall.exe").exists()) {
+        let _ = fs::remove_file(dir.join("Update.exe"));
+        let _ = fs::remove_dir_all(dir.join("current"));
+        let _ = fs::remove_dir_all(dir.join("packages"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(dirs) = directories::BaseDirs::new() {
+        let _ = fs::remove_dir_all(dirs.cache_dir().join("velopack/Cloudroom"));
+    }
+}
+
 fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -83,7 +108,8 @@ pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>
     if !valid_sha256(&remote.sha256) {
         return Err("invalid_sha256".into());
     }
-    if !is_newer(&remote.version, current) {
+    // Velopack으로 설치된 앱은 같은 버전이라도 새 설치 방식으로 한 번 다시 설치해 옮겨 온다.
+    if !is_newer(&remote.version, current) && !(installed_by_velopack() && remote.version == current) {
         return Ok(None);
     }
     let url = base.join(remote.url.trim()).map_err(|_| "invalid_download_url".to_owned())?;
@@ -222,6 +248,7 @@ fn shell_quote(path: &Path) -> String {
 
 pub fn startup_housekeeping() {
     let _ = fs::remove_dir_all(staging_directory());
+    remove_velopack_files();
 }
 
 #[cfg(test)]
@@ -236,6 +263,17 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn only_the_velopack_layout_is_moved_over() {
+        let root = std::env::temp_dir().join(format!("cloudroom-layout-{}", std::process::id()));
+        fs::create_dir_all(root.join("current")).unwrap();
+        let (inside, outside) = (root.join("current/Cloudroom.exe"), root.join("Cloudroom.exe"));
+        assert!(!in_velopack_layout(&inside));
+        fs::write(root.join("Update.exe"), "x").unwrap();
+        assert!(in_velopack_layout(&inside) && !in_velopack_layout(&outside));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

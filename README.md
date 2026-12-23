@@ -81,38 +81,52 @@ cargo run -q -p cloudroom-clean                         # 빌드 폴더에서 �
 
 | 위치 | 내용 |
 |---|---|
-| `%LOCALAPPDATA%\Cloudroom` | Velopack이 관리하는 설치 폴더(`current`, `Update.exe`, `packages`). 업데이트가 교체하는 곳 |
+| `%LOCALAPPDATA%\Cloudroom` | 설치 폴더(`Cloudroom.exe`, `uninstall.exe`). 업데이트가 교체하는 곳 |
 | `%LOCALAPPDATA%\CloudroomData` | 사용자 데이터. `settings.json`(설정), `cache\cache`(채팅 기록, 입장권, 재입장 정보), `logs\` |
 
 설치와 업데이트, 제거가 사용자 데이터를 건드리지 않도록 두 폴더를 나눴습니다. 예전 버전이 설치 폴더 아래에 두던 데이터는 처음 실행할 때 `CloudroomData`로 옮깁니다. 로그인 토큰은 설정 파일이 아니라 운영체제 보안 저장소에 둡니다.
 
 ## 배포용 빌드
 
-도구는 `tools/package`이며, 앱을 `dist` 프로필(release + LTO)로 빌드한 뒤 [Velopack](https://velopack.io)(`vpk`)으로 묶습니다. `vpk`가 PATH에 있어야 합니다.
+도구는 `tools/package`이며, 앱을 `dist` 프로필(release + LTO)로 빌드해 묶습니다. 따로 설치할 도구는 없습니다.
 
 ```sh
 cargo run -p cloudroom-package -- win --out release   # Windows
 cargo run -p cloudroom-package -- mac --out release   # macOS
 ```
 
-- 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트가 만들어집니다(같은 버전은 이전 묶음을 지우고 다시 만듭니다).
-- 결과물(Windows): `Cloudroom64Setup.exe`, `client-version.json`(버전, sha256, 파일 이름), `velopack/`(`releases.win.json`, `*.nupkg`).
-- Windows는 변경분(delta) 패키지를 만들지 않고 전체 패키지(`*-full.nupkg`)만 만듭니다. 앱이 실행 파일 하나라 변경분이 전체의 대부분이라 얻는 것이 적고(0.2.1은 13.6MB 대 15.6MB), 실행 파일 이름이 바뀐 업데이트에서 새 파일이 만들어지지 않은 일이 있었기 때문입니다. 서버에 이전 `*-delta.nupkg`가 남아 있으면 지웁니다. macOS는 `CLOUDROOM_VELOPACK_FEED=https://서버/downloads/velopack/`를 주면 이전 릴리스를 내려받아 변경분을 만듭니다.
-- 설치 파일 안의 24MB 남짓한 Setup은 brotli 품질 9로 압축합니다(품질 11보다 1.7% 크지만 빌드가 몇 분에서 약 9초로 줄었습니다). 서명 인증서를 주지 않으면 `No signing parameters provided`가 나오며 서명 없이 만듭니다.
-- macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`, `CLOUDROOM_SIGN_INSTALL_IDENTITY`, `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
+- 버전은 `app/Cargo.toml`의 `version`입니다. 올려야 새 업데이트로 받아 갑니다.
+- 결과물(Windows): `Cloudroom64Setup.exe`(설치와 자동 업데이트에 함께 씀), `client-version.json`(버전, sha256, 파일 이름).
+- 앱은 brotli 품질 9로 압축해 설치 프로그램 뒤에 붙입니다. 앱이 실행 파일 하나라 변경분만 받는 업데이트는 하지 않고 늘 전체를 받습니다.
+- macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`와 `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
 
 ### 설치와 제거 (Windows)
 
-- `Cloudroom64Setup.exe`는 `installer/`의 설치 프로그램 뒤에 Velopack Setup을 붙인 파일입니다. 실행하면 [설치] 버튼이 있는 작은 창이 나오고, 끝나면 [실행]이 나옵니다. 관리자 권한은 필요 없고 `%LOCALAPPDATA%\Cloudroom`에 설치하며 시작 메뉴와 바탕 화면에 바로 가기를 만듭니다.
-- 옛 설치(NSIS)가 있는 PC에도 덮어 설치되며, 사용자 데이터는 새 폴더로 옮겨 보존합니다.
-- 제거할 때 Velopack이 앱을 `--veloapp-uninstall`로 한 번 실행해 주고, 이때 **설정을 지울지** 묻는 상자가 뜹니다. [삭제] 설정까지 지움, [유지] 설정을 남기고 제거, [취소] 제거 자체를 그만둡니다. 상자를 닫거나 Esc를 눌러도 [취소]와 같습니다. 취소는 부모 프로세스인 `Update.exe`를 종료하는 방식이며, Velopack이 이 단계에 주는 약 30초 안에 답하지 않으면 제거가 그대로 진행됩니다.
+- `Cloudroom64Setup.exe`는 `installer/`의 설치 프로그램 뒤에 압축한 앱을 붙인 파일입니다. 실행하면 [설치] 버튼이 있는 작은 창이 나오고, 끝나면 [실행]이 나옵니다. 관리자 권한은 필요 없고 `%LOCALAPPDATA%\Cloudroom`에 설치하며 시작 메뉴와 바탕 화면에 바로 가기를 만듭니다.
+- 새 파일을 옆에 풀어 확인한 뒤 바꿔치기하고, 실패하면 이전 파일로 되돌립니다. 업데이트(`/P /UPDATE /R`)는 묻지 않고 진행한 뒤 앱을 다시 켭니다. 사용자가 지운 바로 가기는 다시 만들지 않습니다.
+- 옛 설치(NSIS, Velopack)가 있는 PC에도 덮어 설치되며, Velopack이 남긴 `Update.exe`, `current`, `packages`와 등록 정보는 지웁니다. 사용자 데이터는 보존합니다.
+- 제거 프로그램은 설치 폴더의 `uninstall.exe`(설치 프로그램 본체의 복사본)입니다. "설정 파일 삭제"를 고르면 `CloudroomData`와 로그인 토큰까지 지웁니다.
+- 시험할 때는 `/D=<폴더>\Cloudroom /NOSYSTEM /KEEP`을 주면 실제 설치, 레지스트리, 바로 가기를 건드리지 않고 그 폴더에 설치합니다.
 
 ## 업데이트
 - 서버의 데이터 폴더(`CLOUDROOM_DATA`)의 `downloads/`로 빌드 결과를 올립니다.
-  - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`, `downloads/velopack/*`
+  - Windows: `client-version.json`, `downloads/Cloudroom64Setup.exe`
   - macOS: `client-version-mac.json`, `downloads/Cloudroom.app.tar.gz`(자동 업데이트), `downloads/Cloudroom.dmg`(새로 설치용, `/download-mac`으로 받을 수 있음)
-- 앱은 `downloads/velopack/`를 확인해 변경분만 받고, 받은 뒤 재시작하면서 적용합니다. Velopack으로 설치되지 않은 앱(개발 빌드, 포터블)은 옛 방식(`client-version.json`의 설치 파일)으로 업데이트합니다.
+- 앱은 버전 JSON을 확인해 새 버전이 있으면 파일 전체를 받아 sha256을 확인하고, 바꿔치기한 뒤 다시 켭니다.
 - ad-hoc 서명이라 macOS는 업데이트 후 입력 모니터링 권한이 풀릴 수 있습니다. 권한이 없으면 안내 팝업이 뜨고, "허용"을 눌러 시스템 설정에서 Cloudroom을 켜면 됩니다.
+
+### Velopack에서 옮겨 오기 (한 번만)
+
+0.2.1까지는 Velopack으로 업데이트해서, 그 앱들은 `downloads/velopack/`만 확인합니다. Velopack을 뺀 첫 버전을 낼 때 그 버전을 Velopack 패키지로도 **한 번** 만들어 함께 올립니다. 이 패키지로 업데이트한 앱은 켜지자마자 같은 버전의 새 설치 파일을 받아 스스로 옮겨 가고, Velopack 파일을 지웁니다.
+
+```sh
+mkdir release/bridge && cp target/dist/cloudroom-app.exe release/bridge/Cloudroom.exe
+vpk pack -u Cloudroom -v <버전> -e Cloudroom.exe --packTitle Cloudroom --shortcuts Desktop,StartMenuRoot --delta None -p release/bridge -o release/velopack   # Windows
+vpk pack -u Cloudroom -v <버전> -p target/dist/bundle/Cloudroom.app --packTitle Cloudroom -o release/velopack                                            # macOS
+```
+
+- `client-version.json`과 `Cloudroom64Setup.exe`(macOS는 `client-version-mac.json`과 `Cloudroom.app.tar.gz`)를 **먼저** 올리고, `velopack/*`를 나중에 올립니다. 같은 버전이 서버에 있어야 옮겨 갑니다.
+- 그 뒤 버전은 Velopack 패키지를 만들지 않습니다. 오래 켜지 않은 앱을 위해 서버의 `downloads/velopack/`는 그대로 둡니다.
 
 ## 화면과 설정
 

@@ -10,10 +10,6 @@ mod macos_input;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod updater;
-#[cfg(any(windows, target_os = "macos"))]
-pub mod velopack_update;
-#[cfg(windows)]
-pub mod shortcuts;
 pub mod mixer;
 pub mod audio;
 mod audio_events;
@@ -165,7 +161,7 @@ fn data_dir_override() -> Option<PathBuf> {
     std::env::var_os(DATA_DIR_ENV).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// 설정, 로그, 캐시가 놓이는 앱 폴더. 설치 프로그램(Velopack)이 관리하는 설치 폴더(`Cloudroom`)와 따로 둔다.
+/// 설정, 로그, 캐시가 놓이는 앱 폴더. 설치 프로그램이 관리하는 설치 폴더(`Cloudroom`)와 따로 둔다.
 /// 설치와 업데이트, 제거가 이 폴더를 건드리지 않게 하기 위해서이다.
 fn app_data_dir() -> Option<PathBuf> {
     data_dir_override().or_else(|| directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join(DATA_DIR_NAME)))
@@ -770,7 +766,7 @@ pub async fn disconnect_session(session: std::sync::Arc<SessionState>, leave: Op
 }
 
 pub fn app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+    env!("CLOUDROOM_VERSION").to_owned()
 }
 
 pub struct BuildInfo {
@@ -797,11 +793,8 @@ pub async fn check_update(server_url: String) -> Result<Option<updater::UpdateIn
     find_update(&server_url).await
 }
 
-// 새 버전이 있는지 확인한다. Velopack으로 설치된 앱(Windows, macOS)은 Velopack 피드를, 그 밖에는 서버의 version 파일을 본다.
 async fn find_update(server_url: &str) -> Result<Option<updater::UpdateInfo>, String> {
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Some(result) = velopack_update::check(server_url).await { return result; }
-    updater::check(server_url, env!("CARGO_PKG_VERSION")).await
+    updater::check(server_url, env!("CLOUDROOM_VERSION")).await
 }
 
 // 화면(JS)이 업데이트 팝업을 그리는 데 쓰는 상태. 시작할 때 Rust가 정하고, 화면은 준비되면 읽어 가거나 이벤트로 받는다.
@@ -850,13 +843,6 @@ pub async fn download_and_install(app: &AppHandle, info: &updater::UpdateInfo) -
     let progress = move |received, total| {
         let _ = emitter.emit("update-progress", serde_json::json!({ "received": received, "total": total }));
     };
-    // Velopack 업데이트: 변경분을 받고 재시작하면서 적용한다. 성공하면 이 프로세스는 여기서 끝난다.
-    #[cfg(any(windows, target_os = "macos"))]
-    if velopack_update::is_velopack_update(info) {
-        let result = velopack_update::download_and_restart(&load_settings().server_url, info, progress).await;
-        if let Err(error) = &result { diagnostic_log(format!("velopack update failed: {error}")); }
-        return result;
-    }
     let staging = updater::staging_path(&info.url)?;
     if let Err(error) = updater::download(info, &staging, progress).await {
         let _ = fs::remove_file(&staging);
@@ -1225,7 +1211,7 @@ mod migrate_tests {
         dir
     }
 
-    // velopack이 rustls의 ring 기능을 켜도, 시작할 때 구현을 정해 두면 HTTPS 클라이언트를 만들 때 패닉이 나지 않는다.
+    // 의존하는 크레이트가 rustls의 ring 기능을 켜도, 시작할 때 구현을 정해 두면 HTTPS 클라이언트를 만들 때 패닉이 나지 않는다.
     #[test]
     fn an_https_client_can_be_built_once_the_crypto_provider_is_installed() {
         install_crypto_provider();
