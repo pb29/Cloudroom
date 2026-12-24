@@ -30,6 +30,9 @@ pub const CHOICES: &[Choice] = &[
 /// CSS의 마지막 `sans-serif`에 해당하는 시스템 UI 글꼴.
 const SANS_SERIF: &str = ".SystemUIFont";
 
+/// 산돌고딕 Neo는 글꼴에 적힌 여백 때문에 글자가 줄 가운데보다 위에 놓인다. 프리텐다드와 같은 높이가 되게 글자 크기의 이만큼 내린다.
+const APPLE_SHIFT: f32 = 0.07;
+
 static FONT: RwLock<Option<Font>> = RwLock::new(None);
 static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -66,6 +69,9 @@ pub fn resolve(installed: &[String], saved: Option<&str>) -> Font {
 /// 설치된 글꼴을 조회해 글꼴 순서를 정한다. 창을 열기 전에 한 번 부른다.
 pub fn init(cx: &App) {
     let _ = INSTALLED.set(cx.text_system().all_font_names());
+    for family in CHOICES[0].families {
+        cx.text_system().set_baseline_shift(*family, APPLE_SHIFT);
+    }
     apply(None);
 }
 
