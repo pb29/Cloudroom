@@ -2,7 +2,9 @@
 //! 옛 Tauri 클라이언트의 run()과 그 주변(client/src-tauri/src/lib.rs L1304-1440, L1597-1700)을 옮겼다.
 //!
 //! 쓰는 순서: `claim_single_instance` → `prepare`(앱을 돌리기 전) → 창을 연 뒤 `attach`.
-use crate::host::{Host, HostEvent};
+use crate::host::Host;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::host::HostEvent;
 use cloudroom_core as core;
 use futures::{channel::mpsc, StreamExt};
 use gpui::*;
@@ -81,7 +83,9 @@ pub fn socket_path(dev: bool) -> String {
 /// 중복 실행을 막는 소켓의 경로 (tauri-plugin-single-instance와 같은 이름). 개발 빌드는 따로 쓴다.
 #[cfg(not(target_os = "linux"))]
 pub fn socket_path(dev: bool) -> String {
-    format!("/tmp/{}_si{}.sock", BUNDLE_ID.replace(['.', '-'], "_"), if dev { "_dev" } else { "" })
+    // 점검용으로 CLOUDROOM_INSTANCE_ID를 주면 설치된 앱과 따로 켤 수 있다.
+    let extra = std::env::var("CLOUDROOM_INSTANCE_ID").ok().filter(|value| !value.is_empty()).map(|extra| format!("_{extra}")).unwrap_or_default();
+    format!("/tmp/{}_si{}{extra}.sock", BUNDLE_ID.replace(['.', '-'], "_"), if dev { "_dev" } else { "" })
 }
 
 /// 첫 인스턴스라는 표식. 끝날 때 `release`한다.
