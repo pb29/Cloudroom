@@ -238,7 +238,7 @@ impl Host {
             return;
         }
         self.auto_join = false;
-        if home && self.settings.start_with_system && self.settings.auto_join {
+        if home && self.settings.auto_join {
             self.queue.push_back(Msg::Session(session::Input::AutoJoin));
         }
     }

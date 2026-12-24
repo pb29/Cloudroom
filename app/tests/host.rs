@@ -59,7 +59,6 @@ fn startup_returns_to_the_saved_cloud() {
 /// 자동 참가를 켜거나 끄고 앱을 켠 손님.
 fn started_with_auto_join(auto_join: bool, prepare: impl FnOnce(&Stage)) -> Stage {
     let mut settings = guest();
-    settings["startWithSystem"] = true.into();
     settings["autoJoin"] = auto_join.into();
     let stage = Stage::new(settings);
     prepare(&stage);
@@ -101,7 +100,6 @@ fn auto_join_prefers_the_cloud_left_behind() {
     for key in ["resumeCode", "resumeKey", "leftAt"] {
         saved[key] = serde_json::Value::Null;
     }
-    saved["startWithSystem"] = true.into();
     saved["autoJoin"] = true.into();
     let stage = Stage::new(saved);
     stage.host(|host, cx| host.begin(cx));

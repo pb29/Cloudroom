@@ -114,8 +114,7 @@ impl Render for SystemTab {
         let mut body = ui.body()
             .child(ui.heading(0.0, "시스템"))
             .child(ui.toggle_row(19.0, "시스템과 함께 시작", &self.start))
-            // 시스템과 함께 시작을 켜야 보인다.
-            .children(s.start_with_system.then(|| ui.hinted_toggle_row(8.0, "구름 자동 참가", "Cloudroom을 켤 때, 구름에 자동으로 참가합니다.", &self.auto_join)))
+            .child(ui.hinted_toggle_row(8.0, "구름 자동 참가", "앱을 켤 때, 구름에 자동으로 참가합니다.", &self.auto_join))
             // Windows에서만 관리자 권한 줄이 보인다.
             .children(self.admin.as_ref().map(|admin| ui.hinted_toggle_row(8.0, "관리자 권한으로 실행", "관리자 권한으로 실행되는 앱에서 입력을 감지합니다.", admin)))
             .child(ui.toggle_row(8.0, if mac { "메뉴 막대에서 보기" } else { "시스템 트레이에 최소화" }, &self.tray));
