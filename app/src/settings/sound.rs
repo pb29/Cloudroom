@@ -1,142 +1,17 @@
 //! 설정의 소리 탭: 스피커와 장치 음량, 소리 묶음, 듣기 옵션, 효과 (main.js L1665-1688, volumeMarkup, effectsMarkup).
-use super::rows::{sync_dropdown, Toggle, Ui, ROW_W, WIDE_W};
+use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT, WIDE_W};
 use super::{Choices, Model, TabEvent};
-use crate::theme::{rgba, Theme};
 use crate::ui::style::Unit;
-use crate::ui::drag::drag_layer;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
-use crate::ui::icon::{icon, Icon};
 use crate::ui::slider::{Slider, SliderEvent};
 use cloudroom_logic::settings::Settings;
+use cloudroom_logic::startup::{BALANCE_MAX, BALANCE_MIN};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// 채널 밸런스의 범위 (main.js L33-34).
-pub const BALANCE_MIN: f32 = 55.0;
-pub const BALANCE_MAX: f32 = 90.0;
-/// 밸런스 줄: 전체 폭, 사람 그림 폭과 높이, 간격 (css L114, L196).
-const BALANCE_W: f32 = 385.0;
-const PERSON_W: f32 = 46.0;
-const PERSON_H: f32 = 62.0;
-const BALANCE_GAP: f32 = 10.0;
-/// 밸런스 슬라이더: 폭, 높이, 음표 손잡이 폭, 레일 두께 (css L197-203).
-const RAIL_W: f32 = BALANCE_W - 2.0 * (PERSON_W + BALANCE_GAP);
-const RAIL_H: f32 = 39.0;
-const NOTE_W: f32 = 29.15;
-const RAIL_THICK: f32 = 6.0;
-/// 꺼진 밸런스의 투명도 (css L206).
+/// 채널 밸런스가 꺼졌을 때 거리 줄의 투명도 (css L206).
 const DISABLED_OPACITY: f32 = 0.42;
-
-/// 밸런스 값의 진행도 0..1.
-pub fn balance_ratio(v: f32) -> f32 {
-    ((v - BALANCE_MIN) / (BALANCE_MAX - BALANCE_MIN)).clamp(0.0, 1.0)
-}
-
-/// 포인터 x(슬라이더 왼쪽 기준, 디자인 단위)에 해당하는 밸런스 값. grab은 음표를 잡은 자리의 어긋남.
-pub fn balance_at(x: f32, grab: f32) -> f32 {
-    let p = ((x - grab - NOTE_W / 2.0) / (RAIL_W - NOTE_W)).clamp(0.0, 1.0);
-    (BALANCE_MIN + p * (BALANCE_MAX - BALANCE_MIN)).round()
-}
-
-/// 밸런스 비율 글자 (balanceLabel, main.js L1677).
-pub fn balance_label(enabled: bool, v: u8) -> String {
-    if enabled { format!("{v}:{}", 100 - v.min(100)) } else { "사용 안 함".to_owned() }
-}
-
-/// 음표를 끌어 좌우 비율을 정하는 슬라이더 (.balance-slider).
-pub struct BalanceSlider {
-    theme: Theme,
-    value: f32,
-    dragging: bool,
-    grab: f32,
-    bounds: Rc<Cell<Bounds<Pixels>>>,
-}
-
-impl EventEmitter<SliderEvent> for BalanceSlider {}
-
-impl BalanceSlider {
-    fn new(theme: Theme, value: f32) -> Self {
-        Self { theme, value: value.clamp(BALANCE_MIN, BALANCE_MAX), dragging: false, grab: 0.0, bounds: Rc::default() }
-    }
-
-    fn note_left(&self) -> f32 {
-        balance_ratio(self.value) * (RAIL_W - NOTE_W)
-    }
-
-    fn pointer_x(&self, pos: Point<Pixels>, window: &Window) -> f32 {
-        f32::from(pos.x - self.bounds.get().origin.x) / Unit::Stage.k(window)
-    }
-
-    fn drag_to(&mut self, pos: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let v = balance_at(self.pointer_x(pos, window), self.grab);
-        if v != self.value {
-            self.value = v;
-            cx.emit(SliderEvent::Changed(v));
-            cx.notify();
-        }
-    }
-}
-
-impl Render for BalanceSlider {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let k = Unit::Stage.k(window);
-        let u = |v: f32| px(v * k);
-        let t = self.theme;
-        let hooks = drag_layer(
-            cx.entity(),
-            self.bounds.clone(),
-            self.dragging,
-            |this: &mut Self, pos, window, cx| {
-                if this.dragging {
-                    this.drag_to(pos, window, cx);
-                }
-            },
-            |this, cx| {
-                if this.dragging {
-                    this.dragging = false;
-                    cx.emit(SliderEvent::Committed(this.value));
-                    cx.notify();
-                }
-            },
-        );
-        div()
-            .id("balance")
-            .relative()
-            .flex_none()
-            .w(u(RAIL_W))
-            .h(u(RAIL_H))
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                // 음표를 잡았으면 잡은 자리를 유지하고, 레일을 누르면 음표가 포인터로 온다.
-                let from_center = this.pointer_x(ev.position, window) - (this.note_left() + NOTE_W / 2.0);
-                this.grab = if from_center.abs() <= NOTE_W / 2.0 { from_center } else { 0.0 };
-                this.dragging = true;
-                this.drag_to(ev.position, window, cx);
-                cx.notify();
-            }))
-            // 레일은 음표 반 폭만큼 안쪽에서 시작하고, 고른 비율만큼 강조색으로 찬다.
-            .child(
-                div().absolute().left(u(NOTE_W / 2.0)).right(u(NOTE_W / 2.0)).top(u((RAIL_H - RAIL_THICK) / 2.0)).h(u(RAIL_THICK))
-                    .rounded(u(RAIL_THICK / 2.0)).overflow_hidden().bg(rgba(t.pal.hl_pale_2))
-                    .child(div().h_full().w(relative(balance_ratio(self.value))).bg(t.hl)),
-            )
-            .child(div().absolute().left(u(self.note_left())).top_0().child(icon(Icon::Note, NOTE_W * k, RAIL_H * k, t.hl)))
-            .child(hooks)
-    }
-}
-
-/// 사람 그림 (.balance-control .person). mark를 주면 몸통에 글자를 쓴다.
-fn person(ui: &Ui, mark: Option<&'static str>) -> Div {
-    let t = ui.t;
-    div().relative().flex_none().w(ui.u(PERSON_W)).h(ui.u(PERSON_H))
-        .child(div().absolute().left(ui.u(9.0)).top_0().size(ui.u(28.0)).rounded_full().bg(t.hl))
-        .child(
-            div().absolute().left_0().bottom_0().w(ui.u(PERSON_W)).h(ui.u(37.0)).rounded_t(ui.u(23.0)).rounded_b(ui.u(4.0)).bg(t.hl)
-                .pt(ui.u(11.0)).flex().justify_center().text_color(t.on_accent).font_weight(FontWeight::BOLD).text_size(ui.u(16.0)).line_height(ui.u(20.0))
-                .children(mark),
-        )
-}
 
 /// 음량 한 묶음: 이름, 슬라이더, 오른쪽의 드롭다운.
 struct Volume {
@@ -154,7 +29,8 @@ pub struct SoundTab {
     volumes: Vec<Volume>,
     /// 내 입력 소리 듣기부터 채널 밸런스까지, 화면 순서대로.
     toggles: Vec<Toggle>,
-    balance: Entity<BalanceSlider>,
+    /// 다른 사용자와의 최대 거리. 값은 채널 밸런스 비율이고, 클수록 좌우로 더 멀리 들린다.
+    distance: Entity<Slider>,
 }
 
 impl EventEmitter<TabEvent> for SoundTab {}
@@ -202,9 +78,9 @@ impl SoundTab {
             Toggle::new(&model, |s| s.spatial_audio, |s, v| s.spatial_audio = v, cx),
             Toggle::new(&model, |s| s.channel_balance_enabled, |s, v| s.channel_balance_enabled = v, cx),
         ];
-        let balance = cx.new(|_| BalanceSlider::new(theme, f32::from(model.settings.channel_balance)));
-        cx.subscribe(&balance, |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, |s, v| s.channel_balance = v as u8))).detach();
-        Self { model, volumes, toggles, balance }
+        let distance = cx.new(|_| Slider::new(BALANCE_MIN as f32, BALANCE_MAX as f32, 1.0, Unit::Stage, theme).without_tooltip().with_value(f32::from(model.settings.channel_balance)));
+        cx.subscribe(&distance, |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, |s, v| s.channel_balance = v as u8))).detach();
+        Self { model, volumes, toggles, distance }
     }
 
     /// 스피커 드롭다운. 갤러리가 열어 볼 때 쓴다.
@@ -228,16 +104,7 @@ impl SoundTab {
         for t in &self.toggles {
             t.sync(&m.settings, theme, cx);
         }
-        let value = f32::from(m.settings.channel_balance).clamp(BALANCE_MIN, BALANCE_MAX);
-        let look = m.theme;
-        self.balance.update(cx, |b, cx| {
-            // 끄는 동안에는 손에 쥔 값을 그대로 둔다.
-            if !b.dragging {
-                b.value = value;
-            }
-            b.theme = look;
-            cx.notify();
-        });
+        self.distance.update(cx, |s, cx| s.sync(f32::from(m.settings.channel_balance), theme, cx));
         cx.notify();
     }
 }
@@ -245,20 +112,21 @@ impl SoundTab {
 impl Render for SoundTab {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let ui = Ui::new(window, self.model.theme);
-        let s = &self.model.settings;
         // 이름과 슬라이더를 왼쪽에 쌓고 드롭다운을 오른쪽에 둔다. 드롭다운은 원본에서 가운데보다 2 아래에 있다.
         let volume = |gap: f32, v: &Volume| {
             ui.row(gap, WIDE_W, 48.0)
                 .child(div().flex().flex_col().child(v.label).child(div().mt(ui.u(8.0)).child(v.slider.clone())))
                 .child(div().mt(ui.u(4.0)).child(v.dropdown.clone()))
         };
-        let on = s.channel_balance_enabled;
-        let dim = if on { 1.0 } else { DISABLED_OPACITY };
-        // 꺼진 밸런스는 흐려지고 끌 수 없다 (css L206-207).
-        let mut slider = div().child(self.balance.clone());
-        if !on {
-            slider = slider.child(div().absolute().inset_0().occlude());
-        }
+        // 채널 밸런스가 꺼져 있으면 흐려지고 끌 수 없다 (css L206-207).
+        let on = self.model.settings.channel_balance_enabled;
+        let distance = div().flex_none().relative().mt(ui.u(12.0)).ml(ui.u(ROW_LEFT)).flex().flex_col().items_start().opacity(if on { 1.0 } else { DISABLED_OPACITY })
+            .child("다른 사용자와의 최대 거리")
+            .child(
+                div().mt(ui.u(8.0)).flex().flex_col().child(self.distance.clone())
+                    .child(div().mt(ui.u(6.0)).flex().justify_between().text_size(ui.u(14.0)).line_height(ui.u(20.0)).child("가까이").child("멀리")),
+            )
+            .children((!on).then(|| div().absolute().inset_0().occlude()));
         ui.body()
             .child(ui.heading(0.0, "스피커"))
             .child(volume(11.0, &self.volumes[0]))
@@ -272,39 +140,6 @@ impl Render for SoundTab {
             .child(ui.heading(23.0, "효과"))
             .child(ui.toggle_row(14.0, "가상 서라운드", &self.toggles[4]))
             .child(ui.toggle_row(16.0, "채널 밸런스", &self.toggles[5]))
-            .child(
-                ui.row(18.0, ROW_W, 19.0).opacity(dim).text_size(ui.u(16.0)).line_height(ui.u(19.0))
-                    .child("밸런스 비율")
-                    .child(div().font_weight(FontWeight::BOLD).child(balance_label(on, s.channel_balance))),
-            )
-            .child(
-                div().flex_none().mt(ui.u(19.0)).self_center().w(ui.u(BALANCE_W)).h(ui.u(60.0)).flex().items_center().gap(ui.u(BALANCE_GAP)).opacity(dim)
-                    .child(person(&ui, Some("나")))
-                    .child(slider.relative())
-                    .child(person(&ui, None)),
-            )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{balance_at, balance_label, balance_ratio, NOTE_W, RAIL_W};
-
-    #[core::prelude::v1::test]
-    fn balance_maps_between_pointer_and_value() {
-        assert_eq!(balance_ratio(55.0), 0.0);
-        assert_eq!(balance_ratio(90.0), 1.0);
-        assert_eq!(balance_at(NOTE_W / 2.0, 0.0), 55.0);
-        assert_eq!(balance_at(RAIL_W - NOTE_W / 2.0, 0.0), 90.0);
-        assert_eq!(balance_at(-100.0, 0.0), 55.0);
-        assert_eq!(balance_at(RAIL_W / 2.0, 0.0), 73.0);
-        // 음표를 가장자리에서 잡았으면 어긋남만큼 보정한다.
-        assert_eq!(balance_at(RAIL_W / 2.0 + 5.0, 5.0), 73.0);
-    }
-
-    #[core::prelude::v1::test]
-    fn balance_label_shows_ratio_or_off() {
-        assert_eq!(balance_label(true, 60), "60:40");
-        assert_eq!(balance_label(false, 60), "사용 안 함");
+            .child(distance)
     }
 }
