@@ -36,8 +36,8 @@ impl Rect {
     }
 }
 
-/// 무대가 창을 빈틈없이 덮는 배율의 한계(창 폭 약 1000px). 이보다 큰 창에서는 구름이 가장자리에서 떨어지기 시작한다.
-const COVER_MAX: f32 = 1.05;
+/// 무대가 창을 빈틈없이 덮는 배율의 한계(창 폭 1600px). 이보다 큰 창에서는 구름이 가장자리에서 떨어지기 시작한다.
+const COVER_MAX: f32 = 1600.0 / W;
 /// 다 떨어진 구름과 창 가장자리 사이의 여백(설계 px).
 const CLOUD_MARGIN: f32 = 12.0;
 /// 홈과 입력 화면의 구름 두 개를 감싸는 상자.
@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn small_windows_are_covered() {
         // 기본 크기와 최소 크기, 그리고 떨어지기 직전까지는 창을 덮는다.
-        for (w, h) in [(951.0, 692.0), (714.0, 519.0), (998.0, 726.0)] {
+        for (w, h) in [(951.0, 692.0), (714.0, 519.0), (1599.0, 1163.0)] {
             for cloud in CLOUDS {
                 assert_eq!(Stage::fit(w, h, cloud), cover(w, h));
             }
@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn large_windows_show_whole_clouds() {
         // 창 비율은 제목 표시줄을 포함해 930:810 ~ 951:641 안이다.
-        for (w, h) in [(1180.0, 800.0), (1300.0, 1000.0), (1600.0, 1080.0), (2200.0, 1500.0)] {
+        for (w, h) in [(1880.0, 1280.0), (1960.0, 1540.0), (2200.0, 1500.0), (3000.0, 2050.0)] {
             for cloud in CLOUDS {
                 let s = Stage::fit(w, h, cloud);
                 assert!(whole(&s, cloud), "{w}x{h} {cloud:?}");
