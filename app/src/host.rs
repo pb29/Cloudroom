@@ -129,6 +129,8 @@ pub struct Host {
     timers: HashMap<String, Task<()>>,
     resume_waiters: VecDeque<ResumeWaiter>,
     was_joined: bool,
+    /// 켜고 나서 홈에 처음 들어갈 때 자동 참가를 볼 차례인지.
+    auto_join: bool,
     window: Option<AnyWindowHandle>,
     _tasks: Vec<Task<()>>,
 }
@@ -219,8 +221,25 @@ impl Host {
             timers: HashMap::new(),
             resume_waiters: VecDeque::new(),
             was_joined: false,
+            auto_join: true,
             window: None,
             _tasks: vec![drain],
+        }
+    }
+
+    /// "구름 자동 참가"가 켜져 있으면 켜고 나서 한 번 구름에 참가한다.
+    /// 서버에 닿지 않으면 닿을 때까지 기다리고, 그사이 구름에 들어갔거나 로그인이 필요하면 하지 않는다.
+    fn try_auto_join(&mut self) {
+        if !self.auto_join || self.startup.first_view().is_none() {
+            return;
+        }
+        let home = self.view() == account::View::Home;
+        if home && !self.session.is_idle() {
+            return;
+        }
+        self.auto_join = false;
+        if home && self.settings.start_with_system && self.settings.auto_join {
+            self.queue.push_back(Msg::Session(session::Input::AutoJoin));
         }
     }
 
@@ -354,6 +373,9 @@ impl Host {
         self.pumping = true;
         while let Some(msg) = self.queue.pop_front() {
             self.dispatch(msg, cx);
+            if self.queue.is_empty() {
+                self.try_auto_join();
+            }
         }
         self.pumping = false;
         // 음소거는 구름 안에서만 유효하다. 구름 밖이면 푼다 (render, main.js L407).

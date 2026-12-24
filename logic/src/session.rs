@@ -432,6 +432,8 @@ pub enum Input {
         /// 구름 코드. 없으면 빈 문자열.
         code: Option<String>,
     },
+    /// 구름 자동 참가. 남겨 둔 자리, 공개된 구름, 새 구름 순서로 들어갈 수 있는 곳에 들어간다.
+    AutoJoin,
     /// 코드 입력창의 참가 버튼 (L1837). 입력 원문을 넘긴다.
     JoinClicked {
         /// 입력창 내용.
@@ -801,6 +803,8 @@ pub struct Session {
     intent: Intent,
     /// 되찾기가 실패하면 쓸 원래 의도 (sessionFallback).
     fallback: Option<Intent>,
+    /// 자동 참가 중인지. 들어갈 수 없으면 다음 방법으로 이어 간다.
+    auto_joining: bool,
     /// 연결 시도 중 도착한 이벤트 (pendingSessionEvents).
     pending: Vec<Pending>,
     /// 구름 코드 (roomCode).
@@ -875,6 +879,7 @@ impl Session {
             attempting: false,
             intent: Intent::Create,
             fallback: None,
+            auto_joining: false,
             pending: Vec::new(),
             room_code: String::new(),
             my_slot: -1,
@@ -956,6 +961,10 @@ impl Session {
     pub fn is_offline(&self) -> bool {
         self.offline
     }
+    /// 홈에 있고 연결이나 재시도가 진행 중이 아닌지.
+    pub fn is_idle(&self) -> bool {
+        self.view == View::Home && !(self.offline || self.offline_busy || self.attempting)
+    }
     /// 구름 안에서 끊겨 다시 연결하는 중인지.
     pub fn is_reconnecting(&self) -> bool {
         self.reconnecting
@@ -981,6 +990,10 @@ impl Session {
             Input::JoinClicked { text } => self.join_clicked(cx, &text),
             Input::FindClicked => self.find_clicked(cx),
             Input::ReturnDialog(choice) => self.return_dialog(cx, choice),
+            Input::AutoJoin => {
+                self.return_dialog(cx, ReturnChoice::Confirm);
+                self.auto_joining = true;
+            }
             Input::Leave { keep_seat } => self.leave_session(cx, keep_seat),
             Input::ConnectFinished { attempt, result } => self.connect_finished(cx, attempt, result),
             Input::DisconnectFinished { result } => self.disconnect_finished(cx, result),
@@ -1056,6 +1069,7 @@ impl Session {
             self.notice_anchor = Some(if intent == Intent::Random { NoticeAnchor::Find } else { NoticeAnchor::Join });
             self.room_code = code.unwrap_or_default();
         }
+        self.auto_joining = false;
         self.intent = intent;
         self.connect_session(cx, Cont::Nothing);
     }
@@ -1066,6 +1080,7 @@ impl Session {
             return;
         }
         self.notice_anchor = Some(NoticeAnchor::Join);
+        self.auto_joining = false;
         let code = js_trim(text).to_uppercase();
         if code.encode_utf16().count() != 6 {
             self.notify(cx, "구름 코드를 6자리로 입력해 주세요.", 5000);
@@ -1513,6 +1528,19 @@ impl Session {
             self.intent = fallback;
             self.connect_session(cx, Cont::Nothing);
             return;
+        }
+        if self.auto_joining {
+            let next = match (self.intent, code) {
+                (Intent::Join | Intent::Rejoin, "not_found" | "room_full") => Some(Intent::Random),
+                (Intent::Random, "no_public_rooms") => Some(Intent::Create),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.leave_session(cx, false);
+                self.enter_room(cx, next, None);
+                self.auto_joining = true;
+                return;
+            }
         }
         let resuming = self.intent == Intent::Resume;
         if resuming && code == "not_found" {
@@ -2983,6 +3011,34 @@ mod tests {
         // 자리가 없으면 곧바로 무작위.
         let mut d = Driver::new();
         assert!(Driver::connect_of(&d.feed(Input::FindClicked)).expect("connect").random);
+    }
+
+    #[test]
+    fn auto_join_tries_the_kept_seat_then_a_public_cloud_then_creates_one() {
+        let mut d = Driver::new();
+        (d.p.pin_public, d.p.pin_chat) = (true, true);
+        remember_seat(&mut d.p, "ABCDEF", "k", false, true, d.now);
+        let params = Driver::connect_of(&d.feed(Input::AutoJoin)).expect("kept seat");
+        assert_eq!(params.code.as_deref(), Some("ABCDEF"));
+        let refused = |d: &mut Driver, params: ConnectParams, code: &str| {
+            let fx = d.reply(params.connection_id, &[error(code)]);
+            assert!(notifies(&fx).is_empty(), "다음 방법이 있으면 알리지 않는다");
+            d.finish_disconnects().expect("next")
+        };
+        let params = refused(&mut d, params, "not_found");
+        assert_eq!((params.code.as_deref(), params.resume_key.as_deref()), (Some("ABCDEF"), None));
+        let params = refused(&mut d, params, "not_found");
+        assert!(params.random && !params.create);
+        let params = refused(&mut d, params, "no_public_rooms");
+        assert!(params.create && params.public && params.chat);
+        // 만들지도 못하면 알리고 멈춘다.
+        assert_eq!(notifies(&d.reply(params.connection_id, &[error("server_full")])).len(), 1);
+        assert!(d.finish_disconnects().is_none());
+        // 직접 누른 "구름 찾기"는 새로 만들지 않는다.
+        let mut d = Driver::new();
+        d.feed(Input::FindClicked);
+        assert_eq!(notifies(&d.reply(1, &[error("no_public_rooms")])).len(), 1);
+        assert!(d.finish_disconnects().is_none());
     }
 
     // ----- 오프라인 보조 입력 -----

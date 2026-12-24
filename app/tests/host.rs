@@ -56,6 +56,59 @@ fn startup_returns_to_the_saved_cloud() {
     assert_eq!(stage.read(|host| host.room().code.clone()), "ABCDEF");
 }
 
+/// 자동 참가를 켜거나 끄고 앱을 켠 손님.
+fn started_with_auto_join(auto_join: bool, prepare: impl FnOnce(&Stage)) -> Stage {
+    let mut settings = guest();
+    settings["startWithSystem"] = true.into();
+    settings["autoJoin"] = auto_join.into();
+    let stage = Stage::new(settings);
+    prepare(&stage);
+    stage.host(|host, cx| host.begin(cx));
+    stage.settle();
+    stage
+}
+
+#[test]
+fn auto_join_enters_a_cloud_once_and_only_when_enabled() {
+    assert!(connects(&started_with_auto_join(false, |_| ()).backend.calls()).is_empty());
+    let stage = started_with_auto_join(true, |_| ());
+    assert_eq!(connects(&stage.backend.calls()).len(), 1);
+    stage.backend.connects.answer(Ok(vec![support::joined("ABCDEF", 2)]));
+    stage.settle();
+    assert_eq!(stage.read(|host| host.view()), account::View::Session);
+    // 구름을 떠나 홈으로 와도 다시 참가하지 않는다.
+    stage.send(leave(false));
+    stage.backend.take();
+    stage.advance(60_000);
+    assert!(connects(&stage.backend.calls()).is_empty());
+}
+
+#[test]
+fn auto_join_waits_until_the_server_is_reachable() {
+    let stage = started_with_auto_join(true, |stage| stage.backend.pings.always(Ok(false)));
+    assert!(stage.read(|host| host.session().is_offline()));
+    assert!(connects(&stage.backend.calls()).is_empty());
+    stage.backend.pings.always(Ok(true));
+    stage.advance(60_000);
+    assert_eq!(connects(&stage.backend.calls()).len(), 1);
+}
+
+#[test]
+fn auto_join_prefers_the_cloud_left_behind() {
+    let first = Stage::in_room("ABCDEF");
+    first.send(leave(true));
+    let mut saved = serde_json::to_value(first.backend.saved.borrow().last().unwrap()).unwrap();
+    for key in ["resumeCode", "resumeKey", "leftAt"] {
+        saved[key] = serde_json::Value::Null;
+    }
+    saved["startWithSystem"] = true.into();
+    saved["autoJoin"] = true.into();
+    let stage = Stage::new(saved);
+    stage.host(|host, cx| host.begin(cx));
+    stage.settle();
+    assert_eq!(connects(&stage.backend.calls()), [Call::Connect { connection_id: 1, create: false, code: Some("ABCDEF".to_owned()) }]);
+}
+
 // ----- 구름 드나들기 -----
 
 #[test]

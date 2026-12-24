@@ -139,6 +139,8 @@ pub struct Settings {
     pub chat_taskbar_flash: bool,
     /// 시스템과 함께 시작.
     pub start_with_system: bool,
+    /// 앱을 켤 때 구름에 자동으로 참가한다. start_with_system도 켜져 있어야 한다.
+    pub auto_join: bool,
     /// 관리자로 실행(Windows). 관리자 권한으로 도는 앱의 입력도 감지한다.
     pub run_as_admin: bool,
     /// 채팅 메시지 크기(%).
@@ -211,6 +213,7 @@ impl Default for Settings {
             chat_tray_notify: true,
             chat_taskbar_flash: true,
             start_with_system: false,
+            auto_join: false,
             run_as_admin: false,
             chat_scale: 100,
             font: None,
@@ -332,6 +335,7 @@ impl Settings {
             chat_tray_notify: true,
             chat_taskbar_flash: true,
             start_with_system: false,
+            auto_join: false,
             run_as_admin: false,
             idle_minutes: 30,
             chat_scale: 100,
@@ -469,7 +473,7 @@ mod tests {
             "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
-            "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "runAsAdmin", "chatScale", "font",
+            "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "autoJoin", "runAsAdmin", "chatScale", "font",
             "muteOthers", "muteOnIdle", "muteNotificationsOnMute",
         ];
         expected.sort_unstable();
