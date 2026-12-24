@@ -1231,7 +1231,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cloudroom-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "cloudroom-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
