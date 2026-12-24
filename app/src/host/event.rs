@@ -27,6 +27,8 @@ pub enum HostEvent {
     ClearSpeaking,
     /// 이전 구름으로 돌아갈지 묻는 창을 열거나 닫는다.
     ReturnDialog(bool),
+    /// "관리자 권한으로 실행"을 바꿨는데 지금 권한과 다르다(Windows만). 다시 시작할지 묻는다.
+    AdminPrompt { elevated_now: bool },
     /// 구름에 들어갔다. macOS 입력 모니터링 권한을 확인한다.
     PromptInputAccess,
     /// macOS 입력 모니터링 권한을 요청한 결과. `from_button`은 안내 창의 버튼으로 요청했는지.

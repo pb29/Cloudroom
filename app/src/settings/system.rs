@@ -24,6 +24,8 @@ pub struct SystemTab {
     model: Model,
     look: Rc<Cell<Theme>>,
     start: Toggle,
+    /// 관리자로 실행(Windows만).
+    admin: Option<Toggle>,
     tray: Toggle,
     menu_bar_only: Toggle,
     alpha_rows: Toggle,
@@ -49,6 +51,7 @@ impl SystemTab {
         let (open_logs, reset) = (button("로그 폴더 열기", TabEvent::OpenLogs), button("설정 초기화", TabEvent::Reset));
         Self {
             start: Toggle::new(&model, |s| s.start_with_system, |s, v| s.start_with_system = v, cx),
+            admin: cfg!(windows).then(|| Toggle::new(&model, |s| s.run_as_admin, |s, v| s.run_as_admin = v, cx)),
             tray: Toggle::new(&model, |s| s.minimize_to_tray, |s, v| s.minimize_to_tray = v, cx),
             menu_bar_only: Toggle::new(&model, |s| s.menu_bar_only_on_close, |s, v| s.menu_bar_only_on_close = v, cx),
             alpha_rows: Toggle::new(&model, |s| s.random_alpha_rows, |s, v| s.random_alpha_rows = v, cx),
@@ -69,7 +72,7 @@ impl SystemTab {
         self.model = model;
         self.look.set(self.model.theme);
         let s = &self.model.settings;
-        for t in [&self.start, &self.tray, &self.menu_bar_only, &self.alpha_rows, &self.use_24h, &self.log, &self.input_log] {
+        for t in [&self.start, &self.tray, &self.menu_bar_only, &self.alpha_rows, &self.use_24h, &self.log, &self.input_log].into_iter().chain(&self.admin) {
             t.sync(s, theme, cx);
         }
         sync_dropdown(&self.idle, &idle_choice(s.idle_minutes).to_string(), theme, cx);
@@ -88,7 +91,9 @@ impl Render for SystemTab {
         let (s, mac) = (&self.model.settings, self.model.is_mac);
         let mut body = ui.body()
             .child(ui.heading(0.0, "시스템"))
-            .child(ui.toggle_row(19.0, "시스템과 함께 자동 실행", &self.start))
+            .child(ui.toggle_row(19.0, "시스템과 함께 시작", &self.start))
+            // Windows에서만 관리자 권한 줄이 보인다.
+            .children(self.admin.as_ref().map(|admin| ui.hinted_toggle_row(8.0, "관리자 권한으로 실행", "관리자 권한으로 실행되는 앱에서 입력을 감지합니다.", admin)))
             .child(ui.toggle_row(8.0, if mac { "메뉴 막대에서 보기" } else { "시스템 트레이에 최소화" }, &self.tray));
         // 맥에서 메뉴 막대 표시를 켜면 한 줄이 더 생긴다.
         if mac && s.minimize_to_tray {

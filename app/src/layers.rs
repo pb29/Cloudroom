@@ -43,6 +43,8 @@ pub enum Layer {
     ChatNotice,
     /// 기본값 고정 안내 창.
     PinTip,
+    /// 관리자 권한 바꾼 뒤 재시작할지 묻는 창(Windows).
+    AdminRestart,
     /// 이전 구름으로 돌아갈지 묻는 창.
     Return,
     /// 참가자 프로필 창.
@@ -172,6 +174,8 @@ pub enum Ask {
     Notice(SwitchKind),
     /// 기본값 고정 안내.
     PinTip,
+    /// 관리자 권한 설정을 바꾼 뒤 다시 시작할지. 참이면 지금 관리자로 돈다.
+    AdminRestart(bool),
     /// 이전 구름으로 돌아갈지. 창 밖을 누르면 닫힌다 (returnDialogMarkup, main.js L492).
     Return,
     /// 연결이 끊겼다는 알림. 버튼이 없어 답도 없다.
@@ -195,6 +199,8 @@ pub enum Answer {
     Notice(SwitchKind, bool),
     /// 기본값 고정 안내를 읽었다.
     PinTip,
+    /// 관리자 권한을 맞게 다시 시작할지.
+    AdminRestart(bool),
     /// 이전 구름으로 돌아갈지.
     Return(ReturnChoice),
 }
@@ -213,6 +219,7 @@ impl Ask {
             Ask::InputAccess => Layer::InputAccess,
             Ask::Notice(kind) => Layer::notice(*kind),
             Ask::PinTip => Layer::PinTip,
+            Ask::AdminRestart(_) => Layer::AdminRestart,
             Ask::Return => Layer::Return,
             Ask::Offline => Layer::Offline,
         }
@@ -234,6 +241,8 @@ impl Ask {
             Ask::Notice(SwitchKind::Chat) => ModalSpec { wide: true, ..card(room::CHAT_DIALOG_MESSAGE, "활성화", no) },
             Ask::Notice(SwitchKind::Public) => card(room::PUBLIC_DIALOG_MESSAGE, "전환", no),
             Ask::PinTip => card(room::PIN_TIP_DIALOG_MESSAGE, "확인", None),
+            Ask::AdminRestart(false) => card("관리자 권한으로 켜져있지 않습니다.\n앱을 다시 시작할까요?", "다시 시작", later),
+            Ask::AdminRestart(true) => card("관리자 권한으로 켜져있습니다.\n앱을 다시 시작할까요?", "다시 시작", later),
             Ask::Return => ModalSpec { dismiss_on_backdrop: true, ..card("이전에 참가했던 구름으로 돌아갈까요?", "돌아가기", Some(("무작위 참가", "random"))) },
             Ask::Offline => bare("서버와 연결이 끊겼습니다.\n재연결 시도 중", Vec::new()),
         }
@@ -250,6 +259,7 @@ impl Ask {
             Ask::InputAccess => Answer::InputAccess(yes),
             Ask::Notice(kind) => Answer::Notice(*kind, yes),
             Ask::PinTip => Answer::PinTip,
+            Ask::AdminRestart(_) => Answer::AdminRestart(yes),
             Ask::Return => Answer::Return(match event {
                 ModalEvent::Chosen(_) if yes => ReturnChoice::Confirm,
                 ModalEvent::Chosen(_) => ReturnChoice::Random,
@@ -579,7 +589,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn every_modal_layer_takes_the_keyboard() {
-        for ask in [Ask::Reset, Ask::InputAccess, Ask::Notice(SwitchKind::Chat), Ask::Notice(SwitchKind::Public), Ask::PinTip, Ask::Return, Ask::Offline] {
+        for ask in [Ask::Reset, Ask::InputAccess, Ask::Notice(SwitchKind::Chat), Ask::Notice(SwitchKind::Public), Ask::PinTip, Ask::AdminRestart(false), Ask::Return, Ask::Offline] {
             assert!(ask.layer().takes_keys(), "{ask:?}");
         }
         for layer in [Layer::OfflineDroplet, Layer::UpdatePopup, Layer::Profile, Layer::ProfilePicker, Layer::DevBadge, Layer::Toast] {
@@ -596,6 +606,9 @@ mod tests {
         assert_eq!(Ask::InputAccess.answer(&chosen("later")), Some(Answer::InputAccess(false)));
         assert_eq!(Ask::Notice(SwitchKind::Chat).answer(&chosen("ok")), Some(Answer::Notice(SwitchKind::Chat, true)));
         assert_eq!(Ask::PinTip.answer(&chosen("ok")), Some(Answer::PinTip));
+        // 재시작 창: [재시작]이 그렇다, [나중에]와 Esc는 아니다.
+        assert_eq!(Ask::AdminRestart(false).answer(&chosen("ok")), Some(Answer::AdminRestart(true)));
+        assert_eq!(Ask::AdminRestart(true).answer(&chosen("later")), Some(Answer::AdminRestart(false)));
         assert_eq!(Ask::Offline.answer(&ModalEvent::Dismissed), None);
     }
 

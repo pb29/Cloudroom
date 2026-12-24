@@ -137,8 +137,10 @@ pub struct Settings {
     pub chat_tray_notify: bool,
     /// 숨겨진 동안 채팅을 작업표시줄 깜빡임으로 알릴지 여부.
     pub chat_taskbar_flash: bool,
-    /// 시스템 시작 시 실행.
+    /// 시스템과 함께 시작.
     pub start_with_system: bool,
+    /// 관리자로 실행(Windows). 관리자 권한으로 도는 앱의 입력도 감지한다.
+    pub run_as_admin: bool,
     /// 채팅 메시지 크기(%).
     pub chat_scale: u32,
     /// 고른 글꼴. 바꾼 적이 없으면 None이고, 그때는 설치된 첫 글꼴을 쓴다.
@@ -209,6 +211,7 @@ impl Default for Settings {
             chat_tray_notify: true,
             chat_taskbar_flash: true,
             start_with_system: false,
+            run_as_admin: false,
             chat_scale: 100,
             font: None,
             mute_others: false,
@@ -329,6 +332,7 @@ impl Settings {
             chat_tray_notify: true,
             chat_taskbar_flash: true,
             start_with_system: false,
+            run_as_admin: false,
             idle_minutes: 30,
             chat_scale: 100,
             font: None,
@@ -465,7 +469,7 @@ mod tests {
             "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
-            "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "chatScale", "font",
+            "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "runAsAdmin", "chatScale", "font",
             "muteOthers", "muteOnIdle", "muteNotificationsOnMute",
         ];
         expected.sort_unstable();

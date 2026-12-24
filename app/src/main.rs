@@ -16,6 +16,10 @@ fn main() {
     if std::env::args().any(|arg| arg == "--update-check") { return; }
     // 0.2.1까지 쓰던 Velopack이 설치, 업데이트, 제거 때 앱을 이런 인자로 부른다. 할 일이 없으므로 바로 끝낸다.
     if std::env::args().any(|arg| arg.starts_with("--veloapp-")) { return; }
+    // Windows: "관리자 권한으로 실행"이 켜져 있고 지금 관리자가 아니면, UAC 동의를 받은 뒤 원본 인자를 물려주며 다시 켠다.
+    // 시스템 시작(--minimized)으로도 이 길을 타므로 "시스템과 함께 시작"도 관리자 권한으로 켜진다. 성공하면 여기서 끝낸다.
+    #[cfg(windows)]
+    if shell::elevate_at_startup() { return; }
     // 이미 켜져 있으면 그 창을 앞으로 부르고 끝낸다.
     let Some(claim) = shell::claim_single_instance() else { return };
     // 화면보다 먼저 백엔드를 켠다. 이벤트는 호스트가 받아 간다.

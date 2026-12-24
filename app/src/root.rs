@@ -11,6 +11,7 @@ use crate::session::chat::{ChatEvent, ChatPanel};
 use crate::session::profile::{ProfileDialog, ProfileEvent};
 use crate::session::{SessionEvent, SessionScreen};
 use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab, TabEvent};
+use crate::shell;
 use crate::theme::{Theme, ThemeId};
 use crate::ui::style::Unit;
 use crate::ui::modal::Modal;
@@ -344,6 +345,13 @@ impl Root {
                 }
             }
             Answer::Reset(false) | Answer::PinTip => {}
+            // [다시 시작]: 설정한 권한에 맞게 앱을 다시 켠다. 성공했으면 이미 끝냈다.
+            Answer::AdminRestart(yes) => {
+                if yes && let Err(error) = shell::relaunch_for_admin(self.host.read(cx).settings().run_as_admin, cx) {
+                    self.host.read(cx).log(format!("admin relaunch failed: {error}"));
+                    self.toast(ToastSpec::text("다시 시작하지 못했어요."), cx);
+                }
+            }
             Answer::Return(choice) => self.send(Msg::Session(session::Input::ReturnDialog(choice)), cx),
         }
     }
@@ -542,6 +550,7 @@ impl Root {
             HostEvent::ClearSpeaking => self.session.update(cx, |s, cx| s.clear_speaking(cx)),
             HostEvent::ReturnDialog(true) => self.ask(Ask::Return, window, cx),
             HostEvent::ReturnDialog(false) => self.close(Layer::Return, window, cx),
+            HostEvent::AdminPrompt { elevated_now } => self.ask(Ask::AdminRestart(*elevated_now), window, cx),
             // 팝업의 글자와 버튼이 바뀌었다. 개발 빌드 표시도 여기서 처음 붙는다.
             HostEvent::OverlaysChanged => {
                 let screen = self.host.update(cx, |host, _| host.screen());

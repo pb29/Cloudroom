@@ -46,13 +46,14 @@ mod native {
     use super::clamp_sizing;
     use std::sync::{atomic::{AtomicUsize, Ordering}, OnceLock};
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM},
-        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::{CreateMutexW, ReleaseMutex}},
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Security::{DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY},
+        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::{CreateMutexW, CreateProcessWithTokenW, OpenProcess, OpenProcessToken, ReleaseMutex, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW}},
         UI::{
-            Shell::{DefSubclassProc, ExtractIconExW, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, ExtractIconExW, RemoveWindowSubclass, SetWindowSubclass, IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, ShellExecuteExW, SHELLEXECUTEINFOW},
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, FlashWindowEx, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
-                RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, GWL_STYLE, HTCAPTION,
+                AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, FlashWindowEx, GetShellWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
+                RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SW_SHOWNORMAL, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, GWL_STYLE, HTCAPTION,
                 SC_MAXIMIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WM_COPYDATA, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_SETICON, WM_SIZING, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_OVERLAPPED,
             },
@@ -231,6 +232,71 @@ mod native {
             CloseHandle(claim.mutex as _);
             DestroyWindow(claim.target as _);
         }
+    }
+
+    /// 지금 프로세스가 관리자 권한(승격된 토큰)으로 도는지.
+    pub fn is_elevated() -> bool {
+        // 안전: 매개변수가 없는 조회다.
+        unsafe { IsUserAnAdmin() != 0 }
+    }
+
+    /// 앱을 다시 켠다(--relaunch). `target_admin`가 지금 권한과 다르면 동의를 받는다:
+    /// 관리자로는 runas verb가 UAC 창을 열고, 일반으로는 explorer의 토큰을 빌려 연다.
+    /// 권한이 같으면 지금 토큰을 물려받은 채로 그냥 다시 켠다.
+    pub fn relaunch(target_admin: bool, extra_args: &[String]) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut args = vec!["--relaunch".to_owned()];
+        args.extend(extra_args.iter().cloned());
+        if target_admin && !is_elevated() {
+            shell_execute(&exe, Some("runas"), &args.join(" "))?;
+        } else if !target_admin && is_elevated() {
+            spawn_as_shell_user(&exe, &args.join(" "))?;
+        } else {
+            std::process::Command::new(&exe).args(&args).spawn().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// 관리자에서 일반 권한으로 켠다: 바탕 화면을 그리는 explorer의 토큰으로 프로세스를 만든다.
+    /// explorer.exe에 경로를 넘기는 방법은 인자를 붙이면 앱을 켜지 않고 폴더만 연다.
+    fn spawn_as_shell_user(exe: &std::path::Path, params: &str) -> Result<(), String> {
+        let mut command = wide(&format!("\"{}\" {params}", exe.display()));
+        let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut started = PROCESS_INFORMATION::default();
+        let (mut pid, mut token, mut primary) = (0, std::ptr::null_mut(), std::ptr::null_mut());
+        // 안전: 넘기는 포인터는 모두 이 함수의 지역 변수이고, 연 핸들은 끝에서 닫는다. 널 핸들로 부른 함수는 실패만 한다.
+        unsafe {
+            GetWindowThreadProcessId(GetShellWindow(), &mut pid);
+            let shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+            let ok = OpenProcessToken(shell, TOKEN_DUPLICATE, &mut token) != 0
+                && DuplicateTokenEx(token, access, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) != 0
+                && CreateProcessWithTokenW(primary, 0, std::ptr::null(), command.as_mut_ptr(), 0, std::ptr::null(), std::ptr::null(), &startup, &mut started) != 0;
+            let error = GetLastError();
+            for handle in [shell, token, primary, started.hProcess, started.hThread] {
+                if !handle.is_null() { CloseHandle(handle); }
+            }
+            if ok { Ok(()) } else { Err(format!("일반 권한으로 다시 시작하지 못했습니다. (오류 {error})")) }
+        }
+    }
+
+    /// ShellExecuteExW로 파일을 연다. `verb`가 있으면(runas 등) 동의 창에서 답할 때까지 기다린다.
+    fn shell_execute(file: &std::path::Path, verb: Option<&str>, params: &str) -> Result<(), String> {
+        let (file_wide, verb_wide, params_wide) = (wide(&file.display().to_string()), verb.map(wide), wide(params));
+        // 안전: 구조체는 zeroed로 만들고 모든 필드를 채운다(Default가 추가 feature에 묶여 있다).
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = verb_wide.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        info.lpFile = file_wide.as_ptr();
+        info.lpParameters = params_wide.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        // 안전: ShellExecuteExW는 부르는 동안 info의 포인터를 쓴다.
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            let error = unsafe { GetLastError() };
+            return Err(if error == ERROR_CANCELLED { "관리자 권한 동의를 얻지 못했어요.".to_owned() } else { format!("다시 시작하지 못했습니다. (오류 {error})") });
+        }
+        Ok(())
     }
 }
 

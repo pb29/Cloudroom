@@ -2,7 +2,7 @@
 //! 옛 Tauri 클라이언트의 run()과 그 주변(client/src-tauri/src/lib.rs L1304-1440, L1597-1700)을 옮겼다.
 //!
 //! 쓰는 순서: `claim_single_instance` → `prepare`(앱을 돌리기 전) → 창을 연 뒤 `attach`.
-use crate::host::Host;
+use crate::host::{Host, HostEvent};
 use cloudroom_core as core;
 use futures::{channel::mpsc, StreamExt};
 use gpui::*;
@@ -191,9 +191,11 @@ pub fn prepare(app: &Application, claim: Claim) -> Pending {
 fn watch_tray(tx: &mpsc::UnboundedSender<Cmd>) {
     let menu_tx = tx.clone();
     tray_icon::menu::MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
-        if event.id.as_ref() == EXIT_ID {
-            let _ = menu_tx.unbounded_send(Cmd::Quit);
-        }
+        let cmd = match event.id.as_ref() {
+            EXIT_ID => Cmd::Quit,
+            _ => return,
+        };
+        let _ = menu_tx.unbounded_send(cmd);
     }));
     let tray_tx = tx.clone();
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
@@ -220,6 +222,46 @@ pub fn show(cx: &mut App) {
     with_shell(cx, Shell::show);
 }
 
+/// 재시작 팝업에서 [다시 시작]을 눌렀다: `desired_admin` 권한에 맞게 앱을 다시 켠다. 성공하면 지금 앱은 끝낸다.
+pub fn relaunch_for_admin(desired_admin: bool, cx: &mut App) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (desired_admin, cx);
+        Err("관리자 권한은 Windows에서만 바꿀 수 있어요.".to_owned())
+    }
+    #[cfg(windows)]
+    {
+        // 새 인스턴스는 이 프로세스가 끝날 때까지 기다린다(--relaunch).
+        windows::relaunch(desired_admin, &[])?;
+        cx.quit();
+        Ok(())
+    }
+}
+
+/// Windows 시작: "관리자 권한으로 실행"이 켜져 있고 지금 프로세스가 관리자가 아니면, 원본 인자를 물려주며 UAC 동의 후 다시 켠다.
+/// 성공하면 이 프로세스는 끝나야 한다. 시스템 시작으로 켜졌으면 --minimized도 따라간다.
+pub fn elevate_at_startup() -> bool {
+    #[cfg(not(windows))]
+    {
+        false
+    }
+    #[cfg(windows)]
+    {
+        if windows::is_elevated() || !cloudroom_core::load_settings().run_as_admin {
+            return false;
+        }
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match windows::relaunch(true, &args) {
+            Ok(()) => true,
+            // 동의를 얻지 못했으면 일반 권한으로 계속 돈다. 설정은 다음 시작부터 적용된다.
+            Err(error) => {
+                core::write_diagnostic_log(format!("admin relaunch at startup failed: {error}"));
+                false
+            }
+        }
+    }
+}
+
 /// 트레이 아이콘이 지금 있는지. 예제에서 확인할 때 쓴다.
 pub fn has_tray(cx: &App) -> bool {
     cx.try_global::<ShellHandle>().is_some_and(|handle| handle.0.read(cx).has_tray())
@@ -231,12 +273,13 @@ struct Flags {
     tray: bool,
     menu_bar_only: bool,
     autostart: bool,
+    admin: bool,
 }
 
 impl Flags {
     fn of(host: &Host) -> Self {
         let s = host.settings();
-        Self { tray: s.minimize_to_tray, menu_bar_only: s.menu_bar_only_on_close, autostart: s.start_with_system }
+        Self { tray: s.minimize_to_tray, menu_bar_only: s.menu_bar_only_on_close, autostart: s.start_with_system, admin: s.run_as_admin }
     }
 }
 
@@ -395,9 +438,14 @@ impl Shell {
             cx.defer(move |cx| {
                 host.update(cx, |host, cx| {
                     host.edit_settings(&move |s| s.start_with_system = before.autostart, true, cx);
-                    host.toast("시스템과 함께 자동 실행 설정을 바꾸지 못했어요.", cx);
+                    host.toast("시스템과 함께 시작 설정을 바꾸지 못했어요.", cx);
                 });
             });
+        }
+        // 바꾼 설정이 지금 권한과 다를 때만 다시 시작할지 묻는다.
+        #[cfg(windows)]
+        if now.admin != before.admin && now.admin != windows::is_elevated() {
+            self.host.update(cx, |_, cx| cx.emit(HostEvent::AdminPrompt { elevated_now: !now.admin }));
         }
     }
 
