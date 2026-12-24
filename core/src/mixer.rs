@@ -1,4 +1,4 @@
-use std::{io::Cursor, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 pub struct Decoded {
     pub rate: u32,
@@ -7,7 +7,7 @@ pub struct Decoded {
 }
 
 pub fn decode_wav(bytes: &[u8]) -> Result<Decoded, String> {
-    let mut reader = hound::WavReader::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let spec = reader.spec();
     let source_channels = spec.channels.max(1) as usize;
     let samples: Vec<f32> = match spec.sample_format {
@@ -222,22 +222,33 @@ impl Reverb {
     }
 }
 
-pub struct Voice {
-    sound: Arc<Decoded>,
-    position: f64,
-    step: f64,
-    gain: f32,
-    left: f32,
-    right: f32,
-    eq: Option<SpatialEq>,
-    tail: usize,
+impl Decoded {
+    fn frames(&self) -> usize { self.data.len() / self.channels }
+
+    /// 크기가 고른 가운데 구간(프레임). 서서히 커지고 작아지는 앞뒤를 뺀다.
+    fn steady(&self) -> Range<usize> {
+        const WINDOW_SECONDS: f32 = 0.05;
+        let window = ((self.rate as f32 * WINDOW_SECONDS) as usize).max(1);
+        let levels: Vec<f32> = self.data.chunks_exact(window * self.channels).map(|part| (part.iter().map(|x| x * x).sum::<f32>() / part.len() as f32).sqrt()).collect();
+        let mut sorted = levels.clone();
+        sorted.sort_by(f32::total_cmp);
+        let Some(loud) = sorted.get(sorted.len() * 3 / 4) else { return 0..self.frames() };
+        let (mut best, mut start) = (0..0, 0);
+        for (index, level) in levels.iter().enumerate() {
+            if *level < loud * 0.7 { start = index + 1; }
+            else if index + 1 - start > best.len() { best = start..index + 1; }
+        }
+        best.start * window..best.end * window
+    }
 }
 
-impl Voice {
-    pub fn new(sound: Arc<Decoded>, device_rate: u32, gain: f32, placement: Placement) -> Self {
-        let step = sound.rate as f64 / device_rate.max(1) as f64;
-        let eq = placement.eq.then(|| SpatialEq::new(placement.azimuth, placement.depth, placement.spread, device_rate.max(1) as f32));
-        Self { sound, position: 0.0, step, gain, left: placement.left.clamp(0.0, 1.0), right: placement.right.clamp(0.0, 1.0), tail: if placement.eq { (device_rate as f32 * 0.12) as usize } else { 0 }, eq }
+/// 소리 하나를 앞으로 읽어 가는 자리.
+struct Cursor { sound: Arc<Decoded>, position: f64, step: f64 }
+
+impl Cursor {
+    fn new(sound: Arc<Decoded>, start: usize, device_rate: f32) -> Self {
+        let step = sound.rate as f64 / device_rate as f64;
+        Self { sound, position: start as f64, step }
     }
 
     fn frame_at(&self, index: usize) -> (f32, f32) {
@@ -249,23 +260,134 @@ impl Voice {
         }
     }
 
-    fn next_frame(&mut self) -> Option<(f32, f32, f32)> {
-        let frames = self.sound.data.len() / self.sound.channels;
+    fn next(&mut self) -> Option<(f32, f32)> {
         let index = self.position as usize;
-        if index >= frames {
+        let frames = self.sound.frames();
+        if index >= frames { return None; }
+        let fraction = (self.position - index as f64) as f32;
+        let (l0, r0) = self.frame_at(index);
+        let (l1, r1) = self.frame_at((index + 1).min(frames - 1));
+        self.position += self.step;
+        Some((l0 + (l1 - l0) * fraction, r0 + (r1 - r0) * fraction))
+    }
+}
+
+/// 이어지는 소리가 다음 소식 없이 유지되는 시간과, 조각을 겹치는 시간, 끝날 때 줄어드는 시간(초).
+const HOLD_SECONDS: f32 = 0.7;
+const CROSSFADE_SECONDS: f32 = 0.08;
+const RELEASE_SECONDS: f32 = 0.12;
+
+/// 펜을 긋는 동안 이어지는 소리. 첫 소리의 시작 부분을 한 번 내고, 여러 파일의 고른 가운데에서 매번 다른 조각을 골라 겹쳐 잇는다.
+struct Held {
+    owner: i64,
+    sounds: Vec<(Arc<Decoded>, Range<usize>)>,
+    /// 지금 조각과 남은 프레임, 겹쳐 들어오는 다음 조각.
+    current: (Cursor, usize),
+    incoming: Option<(Cursor, usize)>,
+    rate: f32,
+    remaining: usize,
+    envelope: f32,
+    random: u32,
+}
+
+impl Held {
+    fn new(owner: i64, sounds: Vec<Arc<Decoded>>, rate: f32, random: u32) -> Self {
+        let sounds: Vec<_> = sounds.into_iter().map(|sound| { let steady = sound.steady(); (sound, steady) }).collect();
+        let (first, steady) = &sounds[0];
+        let length = (steady.end as f32 / first.rate as f32 * rate) as usize;
+        let current = (Cursor::new(first.clone(), 0, rate), length);
+        Self { owner, current, incoming: None, rate, remaining: (HOLD_SECONDS * rate) as usize, envelope: 1.0, random: random | 1, sounds }
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 17;
+        self.random ^= self.random << 5;
+        self.random as usize % n.max(1)
+    }
+
+    /// 고른 구간에서 0.2~0.4초짜리 조각을 아무 데나 고른다.
+    fn grain(&mut self) -> (Cursor, usize) {
+        let pick = self.below(self.sounds.len());
+        let (sound, steady) = self.sounds[pick].clone();
+        let shortest = (sound.rate as usize / 5).min(steady.len());
+        let length = shortest + self.below((sound.rate as usize * 2 / 5).min(steady.len()) - shortest + 1);
+        let start = steady.start + self.below(steady.len() - length + 1);
+        let frames = (length as f32 / sound.rate as f32 * self.rate) as usize;
+        (Cursor::new(sound, start, self.rate), frames)
+    }
+
+    fn next(&mut self) -> Option<(f32, f32)> {
+        if self.remaining > 0 { self.remaining -= 1; } else { self.envelope -= 1.0 / (RELEASE_SECONDS * self.rate); }
+        if self.envelope <= 0.0 { return None; }
+        let fade = (CROSSFADE_SECONDS * self.rate) as usize;
+        let (mut left, mut right) = self.current.0.next().unwrap_or_default();
+        if self.current.1 <= fade {
+            if self.incoming.is_none() { self.incoming = Some(self.grain()); }
+            let (out, into) = (self.current.1 as f32 / fade as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+            if let Some((cursor, frames)) = &mut self.incoming {
+                let (l, r) = cursor.next().unwrap_or_default();
+                *frames = frames.saturating_sub(1);
+                (left, right) = (left * out + l * into, right * out + r * into);
+            }
+        }
+        self.current.1 = self.current.1.saturating_sub(1);
+        if self.current.1 == 0 && let Some(next) = self.incoming.take() { self.current = next; }
+        Some((left * self.envelope, right * self.envelope))
+    }
+}
+
+enum Source { Once(Cursor), Held(Held) }
+
+pub struct Voice {
+    source: Source,
+    gain: f32,
+    left: f32,
+    right: f32,
+    eq: Option<SpatialEq>,
+    tail: usize,
+}
+
+impl Voice {
+    pub fn new(sound: Arc<Decoded>, device_rate: u32, gain: f32, placement: Placement) -> Self {
+        let source = Source::Once(Cursor::new(sound, 0, device_rate.max(1) as f32));
+        Self::with_source(source, device_rate, gain, placement)
+    }
+
+    /// `owner`가 긋는 동안 이어지는 소리. `sounds`의 첫 소리로 시작한다.
+    pub fn held(owner: i64, sounds: Vec<Arc<Decoded>>, device_rate: u32, gain: f32, placement: Placement, random: u32) -> Self {
+        Self::with_source(Source::Held(Held::new(owner, sounds, device_rate.max(1) as f32, random)), device_rate, gain, placement)
+    }
+
+    fn with_source(source: Source, device_rate: u32, gain: f32, placement: Placement) -> Self {
+        let eq = placement.eq.then(|| SpatialEq::new(placement.azimuth, placement.depth, placement.spread, device_rate.max(1) as f32));
+        Self { source, gain, left: placement.left.clamp(0.0, 1.0), right: placement.right.clamp(0.0, 1.0), tail: if placement.eq { (device_rate as f32 * 0.12) as usize } else { 0 }, eq }
+    }
+
+    /// `owner`의 이어지는 소리를 더 유지한다. 그런 소리가 없거나 이미 줄어들고 있으면 false.
+    pub fn extend(&mut self, owner: i64) -> bool {
+        let Source::Held(held) = &mut self.source else { return false };
+        if held.owner != owner || held.envelope < 1.0 || held.remaining == 0 { return false; }
+        held.remaining = (HOLD_SECONDS * held.rate) as usize;
+        true
+    }
+
+    /// `owner`의 이어지는 소리를 부드럽게 끝낸다.
+    pub fn release(&mut self, owner: i64) {
+        if let Source::Held(held) = &mut self.source && held.owner == owner { held.remaining = 0; }
+    }
+
+    fn next_frame(&mut self) -> Option<(f32, f32, f32)> {
+        let frame = match &mut self.source { Source::Once(cursor) => cursor.next(), Source::Held(held) => held.next() };
+        let Some((left, right)) = frame else {
             if self.tail == 0 {
                 return None;
             }
             self.tail -= 1;
             let (left, right, wet) = self.eq.as_mut().map(|eq| eq.process(0.0, 0.0)).unwrap_or((0.0, 0.0, 0.0));
             return Some((left * self.left, right * self.right, wet));
-        }
-        let fraction = (self.position - index as f64) as f32;
-        let (l0, r0) = self.frame_at(index);
-        let (l1, r1) = self.frame_at((index + 1).min(frames - 1));
-        self.position += self.step;
-        let mut left = (l0 + (l1 - l0) * fraction) * self.gain;
-        let mut right = (r0 + (r1 - r0) * fraction) * self.gain;
+        };
+        let (mut left, mut right) = (left * self.gain, right * self.gain);
         let mut wet = 0.0;
         if let Some(eq) = self.eq.as_mut() {
             (left, right, wet) = eq.process(left, right);
@@ -302,7 +424,7 @@ mod tests {
 
     fn wav(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
         let spec = hound::WavSpec { channels, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut cursor = Cursor::new(Vec::new());
+        let mut cursor = std::io::Cursor::new(Vec::new());
         {
             let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
             for sample in samples { writer.write_sample(*sample).unwrap(); }
@@ -320,6 +442,40 @@ mod tests {
         assert_eq!((stereo.channels, stereo.data.len()), (2, 4));
         assert!((stereo.data[1] + 0.5).abs() < 1e-4);
         assert!(decode_wav(b"nope").is_err());
+    }
+
+    #[test]
+    fn a_held_sound_stays_even_until_released() {
+        // 앞뒤 0.2초가 서서히 커지고 작아지는 0.8초짜리 잡음 둘
+        let noise = |mut seed: u32| {
+            let samples: Vec<i16> = (0..35280).map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 16) as i16 / 8) as f32 * (i.min(35280 - i) as f32 / 8820.0).min(1.0)) as i16
+            }).collect();
+            Arc::new(decode_wav(&wav(44100, 1, &samples)).unwrap())
+        };
+        let sounds = vec![noise(1), noise(2)];
+        let steady = sounds[0].steady();
+        assert!(steady.start > 4000 && steady.end < 31500 && steady.len() > 17000, "{steady:?}");
+        let mut voices = vec![Voice::held(3, sounds, 48000, 1.0, Placement::default(), 7)];
+        let level = |voices: &mut Vec<Voice>| ((0..4800).map(|_| mix_frame(voices).0.powi(2)).sum::<f32>() / 4800.0).sqrt();
+        let levels: Vec<f32> = (0..50).map(|_| { assert!(voices[0].extend(3)); level(&mut voices) }).collect();
+        let (low, high) = levels[3..].iter().fold((f32::MAX, 0.0f32), |(low, high), x| (low.min(*x), high.max(*x)));
+        assert!(high / low < 1.35, "5초 동안 크기가 고르다: {low} {high}");
+        assert!(!voices[0].extend(4), "다른 사람의 소리");
+        voices[0].release(3);
+        assert!(!voices[0].extend(3));
+        level(&mut voices);
+        level(&mut voices);
+        assert!(voices.is_empty(), "떼면 0.12초 뒤 끝난다");
+    }
+
+    #[test]
+    fn a_held_sound_ends_without_news() {
+        let sound = Arc::new(decode_wav(&wav(44100, 1, &vec![8192; 22050])).unwrap());
+        let mut voices = vec![Voice::held(1, vec![sound], 48000, 1.0, Placement::default(), 7)];
+        let frames = (0..96000).take_while(|_| { mix_frame(&mut voices); !voices.is_empty() }).count();
+        assert!((38000..40500).contains(&frames), "{frames}");
     }
 
     #[test]

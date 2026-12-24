@@ -1,5 +1,6 @@
 // Linux 전역 입력. /dev/input을 직접 읽어 Wayland와 X11에서 똑같이 동작하고, 장치를 독점(grab)하지 않는다.
 // 읽을 권한이 없을 때 X11에서는 XInput2로 대신 받는다. Wayland에는 대신할 방법이 없다.
+use crate::input::Pens;
 use std::{error::Error, ffi::OsString, fs::{self, File, OpenOptions}, io::{self, Read}, os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::OpenOptionsExt}}};
 
 pub struct Event { pub event_type: EventType }
@@ -34,27 +35,25 @@ const EVIOCSMASK: u32 = 0x4010_4593;
 
 /// 한 장치의 펜 상태. 터치패드와 터치스크린도 BTN_TOUCH를 보내므로 펜이 가까이 있을 때만 접촉으로 본다.
 #[derive(Default)]
-struct Pen { near: bool, tip: bool, moved: bool, contact: Contact }
-
-#[derive(Default, Clone, Copy, PartialEq)]
-enum Contact { #[default] None, Tapped, Stroked }
+struct Pen {
+    near: bool,
+    tip: bool,
+    /// 알려 온 가로·세로 위치. 커널은 바뀐 축만 알린다.
+    position: [Option<i32>; 2],
+    /// 긋기로 볼 이동 거리.
+    stroke: [u32; 2],
+    pens: Pens,
+}
 
 impl Pen {
     fn convert(&mut self, kind: u16, code: u16, value: i32) -> Option<EventType> {
         match (kind, code) {
             (EV_KEY, 0x140..=0x144) => self.near = value != 0,
             (EV_KEY, BTN_TOUCH) => self.tip = value != 0,
-            (EV_ABS, 0 | 1) => self.moved = true,
+            (EV_ABS, 0 | 1) => self.position[usize::from(code)] = Some(value),
             (EV_SYN, 0) => {
-                let moved = std::mem::take(&mut self.moved);
-                let (contact, sound) = match self.contact {
-                    _ if !(self.near && self.tip) => (Contact::None, None),
-                    Contact::None => (Contact::Tapped, Some(EventType::Pen(32))),
-                    Contact::Tapped if moved => (Contact::Stroked, Some(EventType::Pen(33))),
-                    same => (same, None),
-                };
-                self.contact = contact;
-                return sound;
+                let position = self.position[0].zip(self.position[1]).map(|(x, y)| (x as u32, y as u32));
+                return self.pens.update(1, self.near && self.tip, position, self.stroke, std::time::Instant::now()).map(EventType::Pen);
             }
             // 고해상도 휠(11, 12)은 같은 움직임을 한 번 더 알리는 것이라 쓰지 않는다.
             (EV_REL, REL_WHEEL | REL_HWHEEL) => return Some(EventType::Wheel),
@@ -79,7 +78,8 @@ struct Device { name: OsString, file: File, pen: Pen }
 impl Device {
     fn open(name: OsString) -> Option<Self> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/dev/input/{}", name.display())).ok()?;
-        let device = Self { name, file, pen: Pen::default() };
+        let stroke = [0, 1].map(|axis| stroke_distance(&file, axis));
+        let device = Self { name, file, pen: Pen { stroke, ..Default::default() } };
         device.watch_position(false);
         device.mask(EV_REL, 1 << REL_WHEEL | 1 << REL_HWHEEL);
         Some(device)
@@ -91,7 +91,7 @@ impl Device {
         unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSMASK as _, &mask) };
     }
 
-    // 위치는 펜이 닿은 뒤 처음 움직일 때까지만 필요하다.
+    // 위치는 펜이 가까이 있을 때만 필요하다.
     fn watch_position(&self, on: bool) {
         self.mask(EV_SYN, 1 << EV_KEY | 1 << EV_REL | u64::from(on) << EV_ABS);
     }
@@ -102,12 +102,20 @@ impl Device {
         let read = unsafe { libc::read(self.file.as_raw_fd(), events.as_mut_ptr().cast(), size_of_val(&events)) };
         if read < 0 { return matches!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted); }
         for event in &events[..read as usize / size_of::<libc::input_event>()] {
-            let before = self.pen.contact;
+            let before = self.pen.near;
             if let Some(event_type) = self.pen.convert(event.type_, event.code, event.value) { callback(Event { event_type }); }
-            if before != self.pen.contact { self.watch_position(self.pen.contact == Contact::Tapped); }
+            if before != self.pen.near { self.watch_position(self.pen.near); }
         }
         read > 0
     }
+}
+
+/// 긋기로 볼 이동 거리. 장치가 해상도(1mm의 좌표 수)를 알리지 않으면 좌표 범위로 정한다.
+fn stroke_distance(file: &File, axis: u32) -> u32 {
+    let mut info: libc::input_absinfo = unsafe { std::mem::zeroed() };
+    // EVIOCGABS(axis)
+    if unsafe { libc::ioctl(file.as_raw_fd(), (0x8018_4540 + axis) as _, &mut info) } < 0 { return 0; }
+    if info.resolution > 0 { (f64::from(info.resolution) * crate::input::PEN_STROKE_MM) as u32 } else { info.maximum.abs_diff(info.minimum) / crate::input::PEN_STROKE_PART }
 }
 
 fn device_names() -> impl Iterator<Item = OsString> {
@@ -214,7 +222,7 @@ mod tests {
     use super::*;
 
     fn convert(events: &[(u16, u16, i32)]) -> Vec<EventType> {
-        let mut pen = Pen::default();
+        let mut pen = Pen { stroke: [100; 2], ..Default::default() };
         events.iter().filter_map(|&(kind, code, value)| pen.convert(kind, code, value)).collect()
     }
 
@@ -234,8 +242,10 @@ mod tests {
 
     #[test]
     fn pen_taps_then_strokes_once_per_contact() {
-        let (near, down, up, x, sync) = ((EV_KEY, 0x140, 1), (EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOUCH, 0), (EV_ABS, 0, 9), (EV_SYN, 0, 0));
-        assert_eq!(convert(&[near, x, sync, down, x, sync, sync, x, sync, x, sync, up, sync, down, sync]), [EventType::Pen(32), EventType::Pen(33), EventType::Pen(32)]);
+        let (near, down, up, x, y, far, sync) = ((EV_KEY, 0x140, 1), (EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOUCH, 0), (EV_ABS, 0, 9), (EV_ABS, 1, 5), (EV_ABS, 0, 109), (EV_SYN, 0, 0));
+        assert_eq!(convert(&[near, x, y, sync, down, x, sync, sync, x, sync, far, sync, x, sync, up, sync, down, sync]), [EventType::Pen(32), EventType::Pen(33), EventType::Pen(35), EventType::Pen(32)]);
+        // 콕 찍을 때의 떨림은 긋기가 아니고, 앞 접촉의 위치와도 견주지 않는다.
+        assert_eq!(convert(&[near, x, y, down, sync, (EV_ABS, 0, 60), sync, up, sync, far, sync, down, sync, far, sync]), [EventType::Pen(32), EventType::Pen(32)]);
         // 터치패드와 터치스크린.
         assert_eq!(convert(&[(EV_KEY, 0x145, 1), down, x, sync, x, sync]), []);
     }

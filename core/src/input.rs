@@ -7,6 +7,8 @@ use std::{collections::{HashMap, HashSet}, sync::{LazyLock, Mutex}};
 #[cfg(not(windows))]
 use std::{sync::Arc, time::{Duration, Instant}};
 use crate::shim::{AppHandle, Emitter};
+#[cfg(any(windows, target_os = "linux"))]
+use crate::soundcore::{PEN_STROKE, PEN_STROKE_END, PEN_STROKE_ON};
 #[cfg(not(windows))]
 use std::sync::mpsc;
 #[cfg(windows)]
@@ -64,8 +66,11 @@ fn click_release(button: u8, click_kind: u8, release_kind: u8, emit: ClickEmit) 
 
 #[cfg(windows)]
 struct PenDeviceState {
-    preparsed: HashMap<usize, Vec<u32>>,
-    contacts: HashMap<usize, PenContact>,
+    // 장치별 보고서 설명과, 긋기로 볼 가로·세로 이동 거리
+    preparsed: HashMap<usize, (Vec<u32>, [u32; 2])>,
+    pens: Pens,
+    // 마우스 장치별로, 타블렛의 펜이 마우스로 보이는 장치인지
+    pen_mice: HashMap<usize, bool>,
     pressed_keys: HashSet<u32>,
     pressed_mouse: HashSet<u16>,
     // SendInput으로 합성된 Ctrl이 눌려 있는지(가로 휠 -> Ctrl+Tab 판별용)
@@ -73,12 +78,131 @@ struct PenDeviceState {
     app: AppHandle,
 }
 
+/// 펜이 닿은 뒤 이만큼(mm) 움직이면 긋기로 본다. 콕 찍을 때도 1mm쯤은 미끄러진다.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) const PEN_STROKE_MM: f64 = 2.0;
+/// 실제 크기를 모를 때는 좌표 범위의 이만큼(1/64)을 쓴다.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) const PEN_STROKE_PART: u32 = 64;
+
+/// 좌표 범위와 HID가 알리는 실제 길이(단위, 10의 지수)로 긋기로 볼 거리를 구한다.
 #[cfg(windows)]
-#[derive(Default)]
+fn stroke_distance(range: u32, physical: i32, units: u32, exponent: u32) -> u32 {
+    let unit = match units { 0x11 => 10.0, 0x13 => 25.4, _ => 0.0 }; // cm, inch
+    let mm = f64::from(physical) * unit * 10f64.powi((exponent as i32 & 0xF ^ 8) - 8);
+    if mm > 10.0 { (f64::from(range) * PEN_STROKE_MM / mm) as u32 } else { range / PEN_STROKE_PART }
+}
+
+/// 소식이 이만큼 끊긴 접촉은 끝난 것으로 본다. 닿아 있는 펜은 가만히 있어도 계속 보고한다.
+#[cfg(any(windows, target_os = "linux"))]
+const PEN_STALE: std::time::Duration = std::time::Duration::from_secs(1);
+/// 긋는 중이라고 알리는 간격과, 이만큼 움직이지 않으면 멈춘 것으로 보는 시간.
+#[cfg(any(windows, target_os = "linux"))]
+const PEN_TELL: std::time::Duration = std::time::Duration::from_millis(300);
+#[cfg(any(windows, target_os = "linux"))]
+const PEN_STOPPED: std::time::Duration = std::time::Duration::from_millis(120);
+/// 마우스 모드의 펜에 붙이는 장치 번호.
+#[cfg(any(windows, target_os = "linux"))]
+const PEN_AS_MOUSE: usize = 0;
+
+#[cfg(any(windows, target_os = "linux"))]
 struct PenContact {
-    touching: bool,
-    stroke_emitted: bool,
-    position: Option<(u32, u32)>,
+    device: usize,
+    start: Option<(u32, u32)>,
+    stroked: bool,
+    seen: std::time::Instant,
+    /// 긋기로 본 뒤: 마지막으로 움직인 때, 긋는 중이라고 마지막으로 알린 때(멈췄으면 None).
+    moved: std::time::Instant,
+    told: Option<std::time::Instant>,
+}
+
+/// 지금 닿아 있는 펜. 한 펜을 드라이버가 여러 장치로 알릴 수 있어서, 먼저 알린 장치만 따른다.
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Default)]
+pub(crate) struct Pens {
+    contact: Option<PenContact>,
+    // 펜 장치가 마지막으로 알린 때(띄운 상태 포함)
+    reported: Option<std::time::Instant>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Pens {
+    /// 펜 상태 하나를 받아 낼 소리를 돌려준다. 닿을 때 32, 그 뒤 처음 `stroke`만큼 움직였을 때 33, 긋는 동안 34, 멈추거나 떼면 35.
+    pub(crate) fn update(&mut self, device: usize, touching: bool, position: Option<(u32, u32)>, stroke: [u32; 2], now: std::time::Instant) -> Option<u8> {
+        // 펜 장치가 직접 알리는 동안에는 펜을 뗄 때 Windows가 덧붙이는 마우스 클릭을 무시한다.
+        if device != PEN_AS_MOUSE {
+            self.reported = Some(now);
+        } else if self.reported.is_some_and(|at| now.duration_since(at) <= PEN_STALE) {
+            return None;
+        }
+        // Linux는 펜이 가만히 있으면 알리지 않는다.
+        self.contact.take_if(|contact| cfg!(windows) && now.duration_since(contact.seen) > PEN_STALE);
+        let Some(contact) = &mut self.contact else {
+            self.contact = touching.then_some(PenContact { device, start: position, stroked: false, seen: now, moved: now, told: None });
+            return touching.then_some(32);
+        };
+        if contact.device != device { return None; }
+        if !touching {
+            return self.contact.take().and_then(|contact| contact.told).map(|_| PEN_STROKE_END);
+        }
+        contact.seen = now;
+        contact.start = contact.start.or(position);
+        // 긋기로 본 뒤에는 조금만 움직여도 긋는 중이고, 기준점이 펜을 따라간다.
+        let stroke = if contact.stroked { stroke.map(|distance| (distance / 8).max(1)) } else { stroke };
+        let moved = contact.start.zip(position).is_some_and(|(from, to)| from.0.abs_diff(to.0) >= stroke[0] || from.1.abs_diff(to.1) >= stroke[1]);
+        if moved { (contact.start, contact.moved) = (position, now); }
+        if !contact.stroked {
+            if !moved { return None; }
+            (contact.stroked, contact.told) = (true, Some(now));
+            return Some(PEN_STROKE);
+        }
+        match contact.told {
+            Some(_) if now.duration_since(contact.moved) > PEN_STOPPED => { contact.told = None; Some(PEN_STROKE_END) }
+            Some(told) if now.duration_since(told) < PEN_TELL => None,
+            None if !moved => None,
+            _ => { contact.told = Some(now); Some(PEN_STROKE_ON) }
+        }
+    }
+
+    /// 펜이 마우스인 척 만든 클릭을 누르고 있는지.
+    #[cfg(windows)]
+    fn is_mouse_down(&self) -> bool {
+        self.contact.as_ref().is_some_and(|contact| contact.device == PEN_AS_MOUSE)
+    }
+}
+
+/// 장치 이름에서 같은 기기인지 가르는 부분. 한 기기가 나눠 내놓는 장치의 번호(MI_, COL)는 뺀다.
+#[cfg(windows)]
+fn hardware_id(name: &str) -> Option<String> {
+    let id = name.split('#').nth(1)?.to_uppercase();
+    let end = ["&MI_", "&COL"].iter().filter_map(|part| id.find(part)).min().unwrap_or(id.len());
+    Some(id[..end].to_owned())
+}
+
+/// 이 마우스 장치가 펜 장치도 가진 기기(타블렛)의 것인지.
+#[cfg(windows)]
+fn is_pen_mouse(device_id: usize) -> bool {
+    use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RIM_TYPEHID};
+    let id_of = |device: usize| {
+        let (mut name, mut length) = ([0u16; 512], 512u32);
+        let read = unsafe { GetRawInputDeviceInfoW(device as _, RIDI_DEVICENAME, name.as_mut_ptr().cast(), &mut length) };
+        (read != u32::MAX).then(|| hardware_id(&String::from_utf16_lossy(&name[..(read as usize).min(name.len())]))).flatten()
+    };
+    let is_pen = |device: usize| {
+        let mut info: RID_DEVICE_INFO = unsafe { std::mem::zeroed() };
+        let mut size = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+        info.cbSize = size;
+        let read = unsafe { GetRawInputDeviceInfoW(device as _, RIDI_DEVICEINFO, (&raw mut info).cast(), &mut size) };
+        read != u32::MAX && matches!(unsafe { (info.Anonymous.hid.usUsagePage, info.Anonymous.hid.usUsage) }, (0x0D, 0x01 | 0x02))
+    };
+    let Some(id) = id_of(device_id) else { return false };
+    let size = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0;
+    unsafe { GetRawInputDeviceList(std::ptr::null_mut(), &mut count, size) };
+    let mut devices: Vec<RAWINPUTDEVICELIST> = vec![unsafe { std::mem::zeroed() }; count as usize];
+    let read = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size) };
+    if read == u32::MAX { return false; }
+    devices.iter().take(read as usize).any(|device| device.dwType == RIM_TYPEHID && is_pen(device.hDevice as usize) && id_of(device.hDevice as usize).as_ref() == Some(&id))
 }
 
 #[cfg(windows)]
@@ -94,7 +218,8 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
 
     let _ = PEN_DEVICE_STATE.set(Mutex::new(PenDeviceState {
         preparsed: HashMap::new(),
-        contacts: HashMap::new(),
+        pens: Pens::default(),
+        pen_mice: HashMap::new(),
         pressed_keys: HashSet::new(),
         pressed_mouse: HashSet::new(),
         injected_ctrl: false,
@@ -106,6 +231,7 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
         RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // keyboard
         RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // mouse
         RAWINPUTDEVICE { usUsagePage: 0x0D, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // digitizer pen
+        RAWINPUTDEVICE { usUsagePage: 0x0D, usUsage: 0x01, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }, // external digitizer (pen tablet)
     ];
     let registered = unsafe {
         RegisterRawInputDevices(
@@ -131,7 +257,7 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
 /// `lparam` must come from a WM_INPUT message sent to the window that registered via `register_raw_input`, and the raw input handle it carries must still be valid.
 pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
     use windows_sys::Win32::{
-        Devices::HumanInterfaceDevice::{HidP_GetUsages, HidP_GetUsageValue, HidP_Input},
+        Devices::HumanInterfaceDevice::{HidP_GetSpecificValueCaps, HidP_GetUsages, HidP_GetUsageValue, HidP_Input, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS},
         UI::Input::{
             GetRawInputData, GetRawInputDeviceInfoW, RAWINPUT, RIDI_PREPARSEDDATA, RID_INPUT,
             RIM_TYPEHID,
@@ -228,6 +354,16 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         let flags = buttons.usButtonFlags;
         let mut kinds = Vec::with_capacity(4);
         let mut state = match state_lock.lock() { Ok(state) => state, Err(_) => return };
+        // 마우스 모드의 펜. Huion은 장치 없이 MOUSE_VIRTUAL_DESKTOP을 붙여 보내고, 와콤은 타블렛에 딸린 마우스 장치가 절대 좌표(MOUSE_MOVE_ABSOLUTE)로 보낸다.
+        let from_pen = if device_id == 0 { mouse.usFlags & 0x02 != 0 } else { mouse.usFlags & 0x01 != 0 && *state.pen_mice.entry(device_id).or_insert_with(|| is_pen_mouse(device_id)) };
+        if from_pen && (flags & 0x0003 != 0 || state.pens.is_mouse_down()) {
+            let position = (mouse.usFlags & 0x01 != 0).then_some((mouse.lLastX as u32, mouse.lLastY as u32));
+            let kind = state.pens.update(PEN_AS_MOUSE, flags & 0x0002 == 0, position, [0x10000 / PEN_STROKE_PART; 2], std::time::Instant::now());
+            let app = state.app.clone();
+            drop(state);
+            if let Some(kind) = kind { emit_input(&app, kind); }
+            return;
+        }
         let click_emit = key_click_emit(&state.app);
         for (button, down_flag, up_flag, click_kind, hold_kind, release_kind) in [
             (0u16, 0x0001u16, 0x0002u16, 0u8, 11u8, 8u8), // left
@@ -282,11 +418,17 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         if read == u32::MAX {
             return;
         }
-        e.insert(preparsed);
+        let stroke = [0x30, 0x31].map(|usage| {
+            let mut caps: HIDP_VALUE_CAPS = unsafe { std::mem::zeroed() };
+            let found = unsafe { HidP_GetSpecificValueCaps(HidP_Input, 0x01, 0, usage, &mut caps, &mut 1, preparsed.as_ptr() as isize) } == HIDP_STATUS_SUCCESS;
+            let range = caps.LogicalMax.saturating_sub(caps.LogicalMin);
+            if found && range > 0 { stroke_distance(range as u32, caps.PhysicalMax.saturating_sub(caps.PhysicalMin), caps.Units, caps.UnitsExp) } else { 512 }
+        });
+        e.insert((preparsed, stroke));
         crate::diagnostic_log("Windows pen Raw Input device descriptor loaded");
     }
-    let preparsed = match state.preparsed.get(&device_id) {
-        Some(bytes) => bytes.as_ptr() as isize,
+    let (preparsed, stroke) = match state.preparsed.get(&device_id) {
+        Some((bytes, stroke)) => (bytes.as_ptr() as isize, *stroke),
         None => return,
     };
     let report_bytes = unsafe {
@@ -312,18 +454,18 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
                 report.len() as u32,
             )
         };
-        if usage_status != 0 {
+        if usage_status != HIDP_STATUS_SUCCESS {
             continue;
         }
         // Digitizer usage 0x42 is Tip Switch. In-range (0x32) alone is hover,
         // so it must not trigger a tap or stroke sound.
         let touching = usages[..(usage_count as usize).min(usages.len())].contains(&0x42);
-        let read_position = |page: u16, usage: u16| -> Option<u32> {
+        let read_position = |usage: u16| -> Option<u32> {
             let mut value = 0u32;
             let status = unsafe {
                 HidP_GetUsageValue(
                     HidP_Input,
-                    page,
+                    0x01,
                     0,
                     usage,
                     &mut value,
@@ -332,32 +474,12 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
                     report.len() as u32,
                 )
             };
-            (status == 0).then_some(value)
+            (status == HIDP_STATUS_SUCCESS).then_some(value)
         };
-        let read_point = |page: u16| read_position(page, 0x30).zip(read_position(page, 0x31));
-        let position = read_point(0x0D).or_else(|| read_point(0x01));
-        let mut emitted_kind = None;
-        let contact = state.contacts.entry(device_id).or_default();
-        if !touching {
-            *contact = PenContact::default();
-        } else if !contact.touching {
-            *contact = PenContact { touching: true, stroke_emitted: false, position };
-            emitted_kind = Some(32);
-        } else {
-            let moved = position.zip(contact.position).is_some_and(|(current, previous)| current != previous);
-            if moved && !contact.stroke_emitted {
-                contact.stroke_emitted = true;
-                emitted_kind = Some(33);
-            }
-            contact.position = position.or(contact.position);
-        }
-        if let Some(kind) = emitted_kind {
+        let position = read_position(0x30).zip(read_position(0x31));
+        if let Some(kind) = state.pens.update(device_id, touching, position, stroke, std::time::Instant::now()) {
             emitted_kinds.push(kind);
-            crate::input_log(if kind == 32 {
-                "Windows pen tip contact detected (kind 32)"
-            } else {
-                "Windows pen stroke detected (kind 33)"
-            });
+            crate::input_log(format!("Windows pen: kind {kind}"));
         }
     }
     let app = state.app.clone();
@@ -733,5 +855,65 @@ mod linux_tests {
             assert_eq!(key_down(Key(code)), Some(kind), "{code}");
         }
         assert!(matches!(classify(&EventType::Wheel), Some((Some(2), true, None))) && matches!(classify(&EventType::Pen(32)), Some((Some(32), true, None))));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod pen_tests {
+    use super::*;
+
+    #[test]
+    fn stroke_distance_is_two_millimetres() {
+        // 와콤 147.2x92mm, Huion 8x5인치, 크기를 알리지 않는 장치
+        assert_eq!([stroke_distance(32767, 14720, 0x11, 13), stroke_distance(32767, 9200, 0x11, 13)], [445, 712]);
+        assert_eq!([stroke_distance(32767, 8000, 0x13, 13), stroke_distance(32767, 0, 0, 0)], [322, 511]);
+    }
+
+    #[test]
+    fn pen_taps_once_and_strokes_only_after_moving() {
+        let (mut pens, now) = (Pens::default(), std::time::Instant::now());
+        // 콕 찍기: 띄운 채로는 조용하고, 닿을 때 한 번만 난다. 손이 조금 떨려도 긋기가 아니다.
+        assert_eq!(pens.update(7, false, Some((500, 500)), [256; 2], now), None);
+        assert_eq!(pens.update(7, true, Some((500, 500)), [256; 2], now), Some(32));
+        assert_eq!(pens.update(7, true, Some((583, 366)), [256; 2], now), None);
+        assert_eq!(pens.update(7, false, Some((583, 366)), [256; 2], now), None);
+        // 긋기: 충분히 움직인 순간 한 번만 난다.
+        assert_eq!(pens.update(7, true, Some((500, 500)), [256; 2], now), Some(32));
+        assert_eq!(pens.update(7, true, Some((900, 500)), [256; 2], now), Some(33));
+        assert_eq!(pens.update(7, true, Some((2000, 500)), [256; 2], now), None);
+        // 긋는 동안 0.3초마다 알리고, 멈추면 끝났다가 다시 움직이면 이어진다. 떼면 끝난다.
+        let at = |ms| now + std::time::Duration::from_millis(ms);
+        assert_eq!(pens.update(7, true, Some((3000, 500)), [256; 2], at(290)), None);
+        assert_eq!(pens.update(7, true, Some((3100, 500)), [256; 2], at(310)), Some(34));
+        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(400)), None);
+        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(440)), Some(35));
+        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(700)), None);
+        assert_eq!(pens.update(7, true, Some((3200, 500)), [256; 2], at(710)), Some(34));
+        assert_eq!(pens.update(7, false, Some((3200, 500)), [256; 2], at(720)), Some(35));
+    }
+
+    #[test]
+    fn devices_of_one_tablet_share_a_hardware_id() {
+        let id = |name| hardware_id(name).unwrap();
+        // 와콤의 마우스와 펜 장치
+        assert_eq!(id(r"\\?\HID#VID_056A&PID_00DE&Col01#7&27e07ac9&0&0000#{378de44c}"), id(r"\\?\HID#VID_056A&PID_00DE&Col05#7&27e07ac9&0&0004#{4d1e55b2}"));
+        assert_eq!(id(r"\\?\HID#VID_046D&PID_C548&MI_01&Col01#9&14cfa939&0&0000#{378de44c}"), "VID_046D&PID_C548");
+        assert_eq!(hardware_id(""), None);
+    }
+
+    #[test]
+    fn one_pen_reported_by_two_devices_sounds_once() {
+        let (mut pens, now) = (Pens::default(), std::time::Instant::now());
+        assert_eq!(pens.update(7, true, None, [256; 2], now), Some(32));
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, None, [512; 2], now), None);
+        assert_eq!(pens.update(PEN_AS_MOUSE, false, None, [512; 2], now), None);
+        assert_eq!(pens.update(7, false, None, [256; 2], now), None);
+        // 펜을 뗀 뒤 Windows가 덧붙이는 클릭도 조용하고, 펜 장치가 말이 없으면 마우스 모드의 펜으로 본다.
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, None, [512; 2], now), None);
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, None, [512; 2], now + 2 * PEN_STALE), Some(32));
+        assert_eq!(pens.update(PEN_AS_MOUSE, false, None, [512; 2], now + 2 * PEN_STALE), None);
+        // 떼는 소식 없이 사라진 장치가 다음 펜을 막지 않는다.
+        assert_eq!(pens.update(7, true, None, [256; 2], now), Some(32));
+        assert_eq!(pens.update(8, true, None, [256; 2], now + 2 * PEN_STALE), Some(32));
     }
 }

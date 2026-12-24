@@ -155,6 +155,7 @@ enum Who {
 #[derive(Debug, PartialEq)]
 struct Picked {
     url: String,
+    others: Vec<String>,
     name: String,
 }
 
@@ -250,6 +251,11 @@ pub struct LocalFlags {
     pub send_done: bool,
 }
 
+/// 긋기 시작, 긋는 중(0.3초마다), 긋기 끝.
+pub(crate) const PEN_STROKE: u8 = 33;
+pub(crate) const PEN_STROKE_ON: u8 = 34;
+pub(crate) const PEN_STROKE_END: u8 = 35;
+
 fn kind_name(kind: u8) -> Option<&'static str> {
     Some(match kind {
         0 => "left", 1 => "middle", 2 => "wheel", 3 => "right", 4 => "side_back", 5 => "side_forward",
@@ -257,7 +263,7 @@ fn kind_name(kind: u8) -> Option<&'static str> {
         11 => "left_hold", 12 => "middle_hold", 13 => "right_hold",
         16 => "key_normal", 17 => "mod_tab", 18 => "mod_caps", 19 => "mod_shift_hold", 20 => "mod_ctrl_hold", 21 => "mod_alt_hold",
         22 => "mod_enter", 23 => "mod_escape", 24 => "mod_shift", 25 => "mod_ctrl", 26 => "mod_alt",
-        32 => "pen_tap", 33 => "pen_stroke",
+        32 => "pen_tap", PEN_STROKE | PEN_STROKE_ON => "pen_stroke",
         40 => "alpha_R1", 41 => "alpha_R2", 42 => "alpha_R3", 43 => "alpha_R4", 44 => "mod_space", 45 => "mod_backspace",
         46 => "mod_shift_release", 47 => "mod_ctrl_release", 48 => "mod_alt_release",
         49 => "alpha_fallback",
@@ -372,8 +378,10 @@ fn select(catalog: &Prepared, state: &SoundState, who: Who, kind: u8, rng: &mut 
         }
     }
     if found.is_empty() { return None; }
-    let chosen = found[rng.below(found.len())];
-    Some(Picked { url: chosen.url.clone(), name })
+    let chosen = rng.below(found.len());
+    // 긋는 소리는 같은 종류의 파일을 섞어 잇는다.
+    let others = if name == "pen_stroke" { found.iter().enumerate().filter(|(index, _)| *index != chosen).map(|(_, file)| file.url.clone()).collect() } else { Vec::new() };
+    Some(Picked { url: found[chosen].url.clone(), others, name })
 }
 
 fn gain_for(state: &SoundState, who: Who, kind: u8, velocity: u8) -> f32 {
@@ -410,6 +418,11 @@ fn seed() -> u64 {
 }
 
 fn play(app: &AppHandle, who: Who, kind: u8, velocity: u8) {
+    let engine = app.state::<AudioEngine>();
+    let owner = match who { Who::Local => -1, Who::Slot(slot) => slot };
+    let stroke = matches!(kind, PEN_STROKE | PEN_STROKE_ON);
+    if kind == PEN_STROKE_END { return engine.release(owner); }
+    if stroke && engine.extend(owner) { return; }
     let (picked, gain, placement) = {
         let Ok(mut core) = CORE.lock() else { return };
         if core.rng == 0 { core.rng = seed(); }
@@ -423,8 +436,13 @@ fn play(app: &AppHandle, who: Who, kind: u8, velocity: u8) {
         let Some(picked) = picked else { return };
         (picked, gain, placement)
     };
-    let engine = app.state::<AudioEngine>();
-    let result = engine.play(&picked.url, gain, placement.unwrap_or_default(), || crate::load_sound_bytes(app, &picked.url));
+    let (placement, load) = (placement.unwrap_or_default(), |url: &str| crate::load_sound_bytes(app, url));
+    let result = if stroke {
+        let urls: Vec<String> = std::iter::once(picked.url.clone()).chain(picked.others).collect();
+        engine.hold(owner, &urls, gain, placement, load)
+    } else {
+        engine.play(&picked.url, gain, placement, || load(&picked.url))
+    };
     match result {
         Ok(()) => crate::input_log(format!("native sound: kind={}, file={}, gain={gain:.3}", picked.name, picked.url)),
         Err(error) => crate::diagnostic_log(format!("native sound failed: {error}")),
@@ -486,7 +504,8 @@ fn worker() -> &'static mpsc::Sender<Job> {
 }
 
 fn send_to_server(app: &AppHandle, kind: u8, velocity: u8) {
-    {
+    // 긋기의 시작과 끝은 앞 입력에 바로 이어져도 빠뜨리지 않는다.
+    if !matches!(kind, PEN_STROKE | PEN_STROKE_END) {
         let Ok(mut core) = CORE.lock() else { return };
         let now = Instant::now();
         if core.last_sent.is_some_and(|last| now.duration_since(last) < SEND_INTERVAL) { return; }

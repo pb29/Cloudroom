@@ -69,6 +69,7 @@ impl SoundTab {
             }),
             volume("키보드 음량", model.keyboard_packs.clone(), |s| s.keyboard_volume, |s, v| s.keyboard_volume = v, |m| pack_choice(&m.keyboard_packs, &m.settings.keyboard_sound), |s, _, id| s.keyboard_sound = id.to_owned()),
             volume("마우스 음량", model.mouse_packs.clone(), |s| s.mouse_volume, |s, v| s.mouse_volume = v, |m| pack_choice(&m.mouse_packs, &m.settings.mouse_sound), |s, _, id| s.mouse_sound = id.to_owned()),
+            volume("타블렛 음량", model.tablet_packs.clone(), |s| s.tablet_volume, |s, v| s.tablet_volume = v, |m| pack_choice(&m.tablet_packs, &m.settings.tablet_sound), |s, _, id| s.tablet_sound = id.to_owned()),
         ];
         let toggles = vec![
             Toggle::new(&model, |s| s.listen_self, |s, v| s.listen_self = v, cx),
@@ -133,6 +134,7 @@ impl Render for SoundTab {
             .child(ui.heading(51.0, "장치"))
             .child(volume(15.0, &self.volumes[1]))
             .child(volume(21.0, &self.volumes[2]))
+            .child(volume(21.0, &self.volumes[3]))
             .child(ui.toggle_row(24.0, "내 입력 소리 듣기", &self.toggles[0]))
             .child(ui.toggle_row(16.0, "다른 사용자의 소리도 내가 선택한 소리로 듣기", &self.toggles[1]))
             .child(ui.toggle_row(16.0, "음소거 시 알림 소리도 끄기", &self.toggles[2]))

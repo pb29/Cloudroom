@@ -46,6 +46,7 @@ pub struct Model {
     pub keyboard_packs: Choices,
     /// 마우스 소리 묶음.
     pub mouse_packs: Choices,
+    pub tablet_packs: Choices,
     /// 알림음.
     pub notifications: Choices,
     /// macOS인지. 몇몇 줄의 이름과 유무가 달라진다.
@@ -64,6 +65,7 @@ impl Model {
             devices: devices.iter().map(|d| pair((d.id.clone(), d.name.clone()))).collect(),
             keyboard_packs: catalog.pack_choices(Category::Key).into_iter().map(pair).collect(),
             mouse_packs: catalog.pack_choices(Category::Mouse).into_iter().map(pair).collect(),
+            tablet_packs: catalog.pack_choices(Category::Pen).into_iter().map(pair).collect(),
             notifications: catalog.notifications().iter().map(|n| pair((n.id.clone(), n.name.clone()))).collect(),
             is_mac: cfg!(target_os = "macos"),
             build: cloudroom_core::app_build().map(|b| (b.hash.into(), b.built_at)),

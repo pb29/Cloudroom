@@ -25,7 +25,7 @@ use tower_http::services::ServeDir;
 use unicode_segmentation::UnicodeSegmentation;
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const KNOWN_KINDS: &[u8] = &[0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,32,33,40,41,42,43,44,45,46,47,48,49];
+const KNOWN_KINDS: &[u8] = &[0,1,2,3,4,5,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,32,33,34,35,40,41,42,43,44,45,46,47,48,49];
 const TEXT_LIMIT: usize = 1024;
 const CLIENT_EVENT_SIZE: usize = 2;
 // 입력 프레임 형식은 접속할 때 협상한 부 프로토콜에 따라 다르다.
@@ -937,8 +937,11 @@ fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
     for (kind, velocity) in events {
         if !KNOWN_KINDS.contains(&kind) { continue; }
         // 입력 폭주로 막힌 사용자의 입력은 세지도, 다른 사람에게 전달하지도 않는다. (입력 중 표시도 뜨지 않는다)
-        if !member.guard.lock().unwrap().observe(Instant::now()) { continue; }
-        member.events.fetch_add(1, Ordering::Relaxed); // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
+        // 긋기(33~35)는 펜이 닿은 입력(32)에 이어지는 소리라 따로 세지 않는다.
+        if (33..=35).contains(&kind) {
+            if member.guard.lock().unwrap().blocked { continue; }
+        } else if !member.guard.lock().unwrap().observe(Instant::now()) { continue; }
+        else { member.events.fetch_add(1, Ordering::Relaxed); } // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
         if !consume_event(member) { continue; }
         let slots = room.slots.lock().unwrap();
         for recipient in slots.iter().flatten() {

@@ -449,7 +449,7 @@ impl Default for AudioSettings {
             volume: 30.0,
             keyboard_volume: 100.0,
             mouse_volume: 80.0,
-            tablet_volume: 80.0,
+            tablet_volume: 50.0,
             keyboard_sound: String::new(),
             mouse_sound: String::new(),
             tablet_sound: String::new(),
@@ -973,7 +973,7 @@ mod tests {
         let expected = serde_json::json!({"state": {
             "mySlot": 1, "listenSelf": false, "othersUseMySounds": false, "spatialAudio": true,
             "channelBalanceEnabled": true, "channelBalance": 60,
-            "volume": 30, "keyboardVolume": 100, "mouseVolume": 80, "tabletVolume": 80,
+            "volume": 30, "keyboardVolume": 100, "mouseVolume": 80, "tabletVolume": 50,
             "keyboardSound": "plastic", "mouseSound": "plastic", "tabletSound": "paper",
             "joined": true, "idleMinutes": 30,
             "members": [

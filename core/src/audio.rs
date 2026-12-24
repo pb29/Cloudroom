@@ -325,20 +325,42 @@ impl AudioEngine {
         answer.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
     }
 
+    fn sound(&self, key: &str, load: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Arc<Decoded>, String> {
+        if let Some(sound) = self.cache.lock().map_err(|_| "cache_poisoned".to_owned())?.get(key) { return Ok(sound.clone()); }
+        let decoded = Arc::new(decode_wav(&load()?)?);
+        self.cache.lock().map_err(|_| "cache_poisoned".to_owned())?.insert(key.to_owned(), decoded.clone());
+        Ok(decoded)
+    }
+
     pub fn play(&self, key: &str, gain: f32, placement: Placement, load: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<(), String> {
         if !self.is_ready() {
             return Err("audio_unavailable".into());
         }
-        let cached = self.cache.lock().map_err(|_| "cache_poisoned".to_owned())?.get(key).cloned();
-        let sound = match cached {
-            Some(sound) => sound,
-            None => {
-                let decoded = Arc::new(decode_wav(&load()?)?);
-                self.cache.lock().map_err(|_| "cache_poisoned".to_owned())?.insert(key.to_owned(), decoded.clone());
-                decoded
-            }
-        };
-        let voice = Voice::new(sound, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement);
+        let sound = self.sound(key, load)?;
+        self.start(Voice::new(sound, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement))
+    }
+
+    /// `owner`가 긋는 동안 이어지는 소리를 시작한다. `keys`는 섞어 쓸 파일들이고 첫 파일로 시작한다.
+    pub fn hold(&self, owner: i64, keys: &[String], gain: f32, placement: Placement, load: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<(), String> {
+        if !self.is_ready() {
+            return Err("audio_unavailable".into());
+        }
+        let sounds = keys.iter().map(|key| self.sound(key, || load(key))).collect::<Result<Vec<_>, _>>()?;
+        let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+        self.start(Voice::held(owner, sounds, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement, random))
+    }
+
+    /// `owner`의 이어지는 소리를 더 유지한다. 그런 소리가 없으면 false.
+    pub fn extend(&self, owner: i64) -> bool {
+        self.voices.lock().is_ok_and(|mut active| active.iter_mut().any(|voice| voice.extend(owner)))
+    }
+
+    /// `owner`의 이어지는 소리를 부드럽게 끝낸다.
+    pub fn release(&self, owner: i64) {
+        if let Ok(mut active) = self.voices.lock() { active.iter_mut().for_each(|voice| voice.release(owner)); }
+    }
+
+    fn start(&self, voice: Voice) -> Result<(), String> {
         let mut active = self.voices.lock().map_err(|_| "voices_poisoned".to_owned())?;
         if active.len() >= MAX_VOICES {
             active.remove(0);
