@@ -3,7 +3,7 @@ use crate::font::AppFont;
 use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::drag::drag_layer;
-use crate::ui::style::Unit;
+use crate::ui::style::{lerp_rgba, Unit};
 use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -84,6 +84,8 @@ pub struct Slider {
     value: f32,
     /// 따라다니는 말풍선을 그릴지.
     show_tip: bool,
+    /// 바탕색을 섞어 흐리게 그리는 정도. 1이면 본래 색이다.
+    strength: f32,
     hovered: bool,
     thumb_hovered: bool,
     dragging: bool,
@@ -107,6 +109,7 @@ impl Slider {
             width: 244.0,
             value: min,
             show_tip: true,
+            strength: 1.0,
             hovered: false,
             thumb_hovered: false,
             dragging: false,
@@ -121,6 +124,12 @@ impl Slider {
     pub fn with_width(mut self, w: f32) -> Self {
         self.width = w;
         self
+    }
+
+    /// 흐리게 그린다. 투명하게 하면 손잡이 뒤로 트랙이 비쳐서, 바탕색(surface)을 섞은 불투명한 색을 쓴다.
+    pub fn set_strength(&mut self, strength: f32, cx: &mut Context<Self>) {
+        self.strength = strength;
+        cx.notify();
     }
 
     /// 처음 값을 정한다.
@@ -198,7 +207,8 @@ impl Render for Slider {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.unit.k(window);
         let pal = self.theme.pal;
-        let hl = self.theme.hl;
+        let faded = |color: Rgba| lerp_rgba(self.theme.surface, color, self.strength);
+        let hl = faded(self.theme.hl);
         let now = Instant::now();
         let s = self.thumb_scale.value(now);
         let tip_a = self.tip.value(now);
@@ -284,7 +294,7 @@ impl Render for Slider {
                     .h(px(TRACK_H * k))
                     .rounded(px(3.0 * k))
                     // css는 손잡이 보정 없이 --percent를 트랙 전체에 건다 (css L176).
-                    .bg(linear_gradient(90.0, linear_color_stop(hl, p), linear_color_stop(rgba(pal.hl_pale_2), p))),
+                    .bg(linear_gradient(90.0, linear_color_stop(hl, p), linear_color_stop(faded(rgba(pal.hl_pale_2)), p))),
             )
             // 손잡이: 가운데 기준으로 배율만큼 커진다.
             .child(
@@ -296,7 +306,7 @@ impl Render for Slider {
                     .rounded_full()
                     .border(px(THUMB_BORDER * s * k))
                     .border_color(hl)
-                    .bg(rgba(pal.slider_thumb_fill)),
+                    .bg(faded(rgba(pal.slider_thumb_fill))),
             )
             // 말풍선: 손잡이 위 가운데
             .child(

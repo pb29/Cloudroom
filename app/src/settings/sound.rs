@@ -1,5 +1,5 @@
 //! 설정의 소리 탭: 스피커와 장치 음량, 소리 묶음, 듣기 옵션, 효과 (main.js L1665-1688, volumeMarkup, effectsMarkup).
-use super::rows::{sync_dropdown, Toggle, Ui, ROW_LEFT, WIDE_W};
+use super::rows::{sync_dropdown, Toggle, Ui, ROW_H, ROW_W, WIDE_W};
 use super::{Choices, Model, TabEvent};
 use crate::ui::style::Unit;
 use crate::ui::dropdown::{Dropdown, DropdownEvent};
@@ -10,8 +10,10 @@ use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// 채널 밸런스가 꺼졌을 때 거리 줄의 투명도 (css L206).
-const DISABLED_OPACITY: f32 = 0.42;
+/// 거리 줄의 투명도. 채널 밸런스가 꺼지면 흐려진다 (css L206).
+fn distance_opacity(settings: &Settings) -> f32 {
+    if settings.channel_balance_enabled { 1.0 } else { 0.42 }
+}
 
 /// 음량 한 묶음: 이름, 슬라이더, 오른쪽의 드롭다운.
 struct Volume {
@@ -79,7 +81,11 @@ impl SoundTab {
             Toggle::new(&model, |s| s.spatial_audio, |s, v| s.spatial_audio = v, cx),
             Toggle::new(&model, |s| s.channel_balance_enabled, |s, v| s.channel_balance_enabled = v, cx),
         ];
-        let distance = cx.new(|_| Slider::new(BALANCE_MIN as f32, BALANCE_MAX as f32, 1.0, Unit::Stage, theme).without_tooltip().with_value(f32::from(model.settings.channel_balance)));
+        let distance = cx.new(|cx| {
+            let mut slider = Slider::new(BALANCE_MIN as f32, BALANCE_MAX as f32, 1.0, Unit::Stage, theme).without_tooltip().with_value(f32::from(model.settings.channel_balance));
+            slider.set_strength(distance_opacity(&model.settings), cx);
+            slider
+        });
         cx.subscribe(&distance, |_, _, ev: &SliderEvent, cx| cx.emit(TabEvent::slide(*ev, |s, v| s.channel_balance = v as u8))).detach();
         Self { model, volumes, toggles, distance }
     }
@@ -105,7 +111,10 @@ impl SoundTab {
         for t in &self.toggles {
             t.sync(&m.settings, theme, cx);
         }
-        self.distance.update(cx, |s, cx| s.sync(f32::from(m.settings.channel_balance), theme, cx));
+        self.distance.update(cx, |s, cx| {
+            s.sync(f32::from(m.settings.channel_balance), theme, cx);
+            s.set_strength(distance_opacity(&m.settings), cx);
+        });
         cx.notify();
     }
 }
@@ -120,12 +129,13 @@ impl Render for SoundTab {
                 .child(div().mt(ui.u(4.0)).child(v.dropdown.clone()))
         };
         // 채널 밸런스가 꺼져 있으면 흐려지고 끌 수 없다 (css L206-207).
-        let on = self.model.settings.channel_balance_enabled;
-        let distance = div().flex_none().relative().mt(ui.u(12.0)).ml(ui.u(ROW_LEFT)).flex().flex_col().items_start().opacity(if on { 1.0 } else { DISABLED_OPACITY })
-            .child("다른 사용자와의 최대 거리")
+        let (on, opacity) = (self.model.settings.channel_balance_enabled, distance_opacity(&self.model.settings));
+        // 가까이/멀리는 줄 높이에 넣지 않아서 이름과 슬라이더가 나란하고, 대신 아래에 그만큼(15) 띄운다.
+        let distance = ui.row(16.0, ROW_W, ROW_H).relative().mb(ui.u(15.0))
+            .child(div().opacity(opacity).child("다른 사용자와의 최대 거리"))
             .child(
-                div().mt(ui.u(8.0)).flex().flex_col().child(self.distance.clone())
-                    .child(div().mt(ui.u(6.0)).flex().justify_between().text_size(ui.u(14.0)).line_height(ui.u(20.0)).child("가까이").child("멀리")),
+                div().relative().child(self.distance.clone())
+                    .child(div().absolute().left_0().right_0().top(ui.u(20.0)).opacity(opacity).flex().justify_between().text_size(ui.u(14.0)).line_height(ui.u(20.0)).child("가까이").child("멀리")),
             )
             .children((!on).then(|| div().absolute().inset_0().occlude()));
         ui.body()
