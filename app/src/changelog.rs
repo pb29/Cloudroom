@@ -6,7 +6,7 @@ use crate::theme::{rgba, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::button::{emitter, Button, ButtonSpec, Face};
 use crate::ui::icon::{icon, Icon};
-use crate::ui::modal::{space_width, Opening};
+use crate::ui::modal::{space_width, Opening, CARD_RADIUS};
 use crate::ui::scroll::{ScrollArea, ScrollSpec};
 use crate::ui::style::{hover_progress, lerp_rgba, painted, Layout, Unit};
 use cloudroom_logic::changelog::{ChangelogEntry, ChangelogPager, DeltaMode, Direction, IdleTimer, ScrollAnchor};
@@ -124,7 +124,7 @@ impl ChangelogDialog {
             body(entry, has_head(entry), t.get(), space_width(window, ITEM_FONT, FontWeight::NORMAL)).into_any_element()
         });
         let now_theme = theme.get();
-        let scroll = cx.new(|_| ScrollArea::new(ScrollSpec::plain(Unit::Fixed), now_theme, content).without_bar().with_fade(card_bg(now_theme)));
+        let scroll = cx.new(|_| ScrollArea::new(ScrollSpec::plain(Unit::Fixed), now_theme, content).without_bar().with_fade(card_bg(now_theme)).fade_radius(CARD_RADIUS));
 
         let t = theme.clone();
         let close_face = Rc::new(move |f: &Face, _: &mut Window, _: &mut App| {

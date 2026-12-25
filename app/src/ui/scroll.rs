@@ -175,6 +175,8 @@ pub struct ScrollArea {
     fade: Option<Rgba>,
     /// 아래쪽 페이드만 다른 색일 때. 바탕이 세로 그라데이션인 구름 위에서 쓴다.
     fade_bottom: Option<Rgba>,
+    /// 아래쪽 페이드의 아래 모서리 반지름. 둥근 카드의 바닥에 닿을 때 쓴다.
+    fade_radius: f32,
     /// 스크롤바를 그릴지. 끄면 페이드만 남는다 (.scroll-area).
     bar: bool,
     content: ContentFn,
@@ -200,6 +202,7 @@ impl ScrollArea {
             theme,
             fade: None,
             fade_bottom: None,
+            fade_radius: 0.0,
             bar: true,
             content,
             handle: ScrollHandle::new(),
@@ -219,6 +222,12 @@ impl ScrollArea {
     /// 페이드 바탕색을 정해 돌려준다.
     pub fn with_fade(mut self, color: Rgba) -> Self {
         self.fade = Some(color);
+        self
+    }
+
+    /// 아래쪽 페이드의 아래 모서리를 둥글게 한다.
+    pub fn fade_radius(mut self, radius: f32) -> Self {
+        self.fade_radius = radius;
         self
     }
 
@@ -421,7 +430,7 @@ impl Render for ScrollArea {
 
         // 페이드와 손잡이는 이번 프레임의 스크롤 범위로 그린다. 범위는 prepaint에서야 정해진다.
         let (handle, view, overflowing) = (self.handle.clone(), self.view.clone(), self.overflowing.clone());
-        let (spec, fade, fade_bottom, bar, dragging) = (self.spec, self.fade, self.fade_bottom, self.bar, self.drag.is_some());
+        let (spec, fade, fade_bottom, radius, bar, dragging) = (self.spec, self.fade, self.fade_bottom, px(self.fade_radius * k), self.bar, self.drag.is_some());
         let entity = cx.entity();
         let (for_prepaint, for_wheel) = (entity.clone(), entity.clone());
         let overlay = canvas(
@@ -450,7 +459,8 @@ impl Render for ScrollArea {
                     if below {
                         let r = Bounds { origin: point(b.origin.x, b.origin.y + b.size.height - h), size: size(b.size.width, h) };
                         let c = fade_bottom.unwrap_or(c);
-                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(Rgba { a: 0.0, ..c }, 0.0), linear_color_stop(c, 1.0))));
+                        let corners = Corners { bottom_left: radius, bottom_right: radius, ..Default::default() };
+                        window.paint_quad(fill(r, linear_gradient(180.0, linear_color_stop(Rgba { a: 0.0, ..c }, 0.0), linear_color_stop(c, 1.0))).corner_radii(corners));
                     }
                 }
                 if bar && max > 0.0 && thumb_color.a > 0.001 {

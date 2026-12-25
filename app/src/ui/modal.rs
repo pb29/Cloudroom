@@ -86,6 +86,8 @@ const BTN_FONT: f32 = 16.0;
 const BTN_GAP: f32 = 10.0;
 // L221 modal-fade .14s ease, L222 modal-pop .16s ease (translateY(6px)).
 const FADE_MS: u64 = 140;
+/// 카드 모서리 반지름.
+pub const CARD_RADIUS: f32 = 14.0;
 const POP_MS: u64 = 160;
 const POP_DY: f32 = 6.0;
 
@@ -129,7 +131,7 @@ impl Opening {
     /// 너비 w인 카드의 바탕.
     pub fn card(&self, w: f32, t: &Theme, now: Instant) -> Div {
         let pop = self.pop.value(now);
-        let card = div().relative().top(px(POP_DY * (1.0 - pop))).w(px(w)).rounded(px(14.0)).bg(t.surface).shadow(vec![theme::box_shadow(t.pal.card_shadow, 1.0)])
+        let card = div().relative().top(px(POP_DY * (1.0 - pop))).w(px(w)).rounded(px(CARD_RADIUS)).bg(t.surface).shadow(vec![theme::box_shadow(t.pal.card_shadow, 1.0)])
             // 카드 안 클릭은 배경 클릭으로 새지 않게 한다.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if pop < 1.0 { card.opacity(pop) } else { card }
