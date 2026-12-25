@@ -4,9 +4,20 @@
 // TSMGetInputSourceProperty, which recent macOS versions only allow on the main thread
 // (dispatch_assert_queue -> SIGTRAP). Tauri owns the main thread, so the listener has to
 // run elsewhere; this tap only reads keycodes/buttons/flags and never touches TSM.
-// Events are still delivered as rdev types so input.rs mapping stays shared with Linux.
-use rdev::{Button, Event, EventType, Key, ListenError};
-use std::{ffi::c_void, ptr, time::SystemTime};
+// Keys and buttons are still rdev types; the event itself has the same shape as linux_input's so input.rs mapping stays shared with Linux.
+use crate::input::Pens;
+use rdev::{Button, Key, ListenError};
+use std::{ffi::c_void, ptr};
+
+pub struct Event { pub event_type: EventType }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EventType { KeyPress(Key), KeyRelease(Key), ButtonPress(Button), ButtonRelease(Button), Wheel, Scroll, Pen(u8) }
+
+#[repr(C)]
+struct CGPoint { x: f64, y: f64 }
+#[repr(C)]
+struct CGRect { origin: CGPoint, width: f64, height: f64 }
 
 type CFTypeRef = *mut c_void;
 type CGEventTapCallBack = unsafe extern "C" fn(CFTypeRef, u32, CFTypeRef, *mut c_void) -> CFTypeRef;
@@ -17,6 +28,9 @@ unsafe extern "C" {
     fn CGEventTapEnable(tap: CFTypeRef, enable: bool);
     fn CGEventGetIntegerValueField(event: CFTypeRef, field: u32) -> i64;
     fn CGEventGetFlags(event: CFTypeRef) -> u64;
+    fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
 }
@@ -43,6 +57,7 @@ const LEFT_MOUSE_DOWN: u32 = 1;
 const LEFT_MOUSE_UP: u32 = 2;
 const RIGHT_MOUSE_DOWN: u32 = 3;
 const RIGHT_MOUSE_UP: u32 = 4;
+const LEFT_MOUSE_DRAGGED: u32 = 6;
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
 const FLAGS_CHANGED: u32 = 12;
@@ -53,6 +68,9 @@ const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
 const FIELD_MOUSE_BUTTON_NUMBER: u32 = 3;
+// kCGMouseEventSubtype: 펜이 만든 마우스 이벤트는 1(kCGEventMouseSubtypeTabletPoint)이다. 마우스는 0, 트랙패드는 3.
+const FIELD_MOUSE_SUBTYPE: u32 = 7;
+const SUBTYPE_TABLET_POINT: i64 = 1;
 const FIELD_KEYBOARD_KEYCODE: u32 = 9;
 const FIELD_SCROLL_DELTA_AXIS_1: u32 = 96;
 const FIELD_SCROLL_DELTA_AXIS_2: u32 = 97;
@@ -63,6 +81,22 @@ const FIELD_SCROLL_PHASE: u32 = 99;
 const FIELD_SCROLL_MOMENTUM_PHASE: u32 = 123;
 // 트랙패드 스크롤 로그는 이 간격(ms)에 한 번만 남긴다. 이벤트가 초당 수십 번 오기 때문이다.
 const TRACKPAD_SCROLL_LOG_MS: u64 = 250;
+/// 트랙패드로 이만큼(화면 좌표) 밀 때마다 휠 소리를 한 번 내되, 이 간격보다 자주 내지 않는다.
+const TRACKPAD_SCROLL_STEP: i64 = 20;
+const TRACKPAD_SCROLL_GAP: std::time::Duration = std::time::Duration::from_millis(75);
+
+#[derive(Default)]
+struct Scroll { moved: i64, sounded: Option<std::time::Instant> }
+
+impl Scroll {
+    /// 이번 스크롤에 휠 소리를 낼지 정한다. 손을 뗀 뒤 관성으로 밀리는 동안에는 내지 않는다.
+    fn update(&mut self, moved: i64, momentum: bool, now: std::time::Instant) -> bool {
+        self.moved = if momentum { 0 } else { self.moved + moved };
+        if self.moved < TRACKPAD_SCROLL_STEP || self.sounded.is_some_and(|last| now.duration_since(last) < TRACKPAD_SCROLL_GAP) { return false; }
+        (self.moved, self.sounded) = (0, Some(now));
+        true
+    }
+}
 
 // Device-dependent modifier bits (IOLLEvent.h NX_DEVICE*KEYMASK) tell left/right apart,
 // so releasing one Shift while the other is held is still reported as a release.
@@ -99,7 +133,33 @@ pub fn request_input_access() -> bool {
 
 struct TapContext {
     tap: CFTypeRef,
+    pen: Pen,
+    scroll: Scroll,
     callback: Box<dyn FnMut(Event)>,
+}
+
+/// 좌표의 소수 부분까지 정수로 다루려고 곱하는 값.
+const FINE: f64 = 16.0;
+
+/// 펜 상태. 펜촉은 왼쪽 버튼으로 오고, 닿아 있으면 가만히 있어도 끌기 이벤트가 이어진다.
+struct Pen {
+    /// 긋기로 볼 이동 거리(화면 좌표).
+    stroke: [u32; 2],
+    pens: Pens,
+}
+
+impl Pen {
+    // 타블렛의 실제 크기는 알 수 없고, 펜이 움직이는 범위는 화면 크기와 같다. 그 1/128(폭 25cm면 약 2mm)을 긋기로 본다.
+    fn new() -> Self {
+        let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        Self { stroke: [screen.width, screen.height].map(|side| (side * FINE) as u32 / (crate::input::PEN_STROKE_PART * 2)), pens: Pens::default() }
+    }
+
+    fn convert(&mut self, event_type: u32, at: CGPoint, now: std::time::Instant) -> Option<EventType> {
+        // 주 화면의 왼쪽이나 위에 있는 화면에서는 좌표가 음수다.
+        let position = [at.x, at.y].map(|value| ((value + 65536.0) * FINE) as u32);
+        self.pens.update(1, event_type != LEFT_MOUSE_UP, Some(position.into()), self.stroke, now).map(EventType::Pen)
+    }
 }
 
 pub fn listen<T>(callback: T) -> Result<(), ListenError>
@@ -112,12 +172,12 @@ where
     }
     let mask = [
         LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP, KEY_DOWN, KEY_UP,
-        FLAGS_CHANGED, SCROLL_WHEEL, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP,
+        FLAGS_CHANGED, SCROLL_WHEEL, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP, LEFT_MOUSE_DRAGGED,
     ]
     .iter()
     .fold(0u64, |mask, event_type| mask | (1u64 << event_type));
     // Leaked on purpose: the tap callback may run until the process exits.
-    let context = Box::into_raw(Box::new(TapContext { tap: ptr::null_mut(), callback: Box::new(callback) }));
+    let context = Box::into_raw(Box::new(TapContext { tap: ptr::null_mut(), pen: Pen::new(), scroll: Scroll::default(), callback: Box::new(callback) }));
     unsafe {
         let tap = CGEventTapCreate(HID_EVENT_TAP, HEAD_INSERT_EVENT_TAP, TAP_OPTION_LISTEN_ONLY, mask, raw_callback, context.cast());
         if tap.is_null() {
@@ -142,8 +202,24 @@ unsafe extern "C" fn raw_callback(_proxy: CFTypeRef, event_type: u32, event: CFT
         unsafe { CGEventTapEnable(context.tap, true) };
         return event;
     }
+    // 펜이 만든 왼쪽 버튼 이벤트는 마우스 소리 대신 펜 소리를 낸다.
+    if matches!(event_type, LEFT_MOUSE_DOWN | LEFT_MOUSE_UP | LEFT_MOUSE_DRAGGED) && unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_SUBTYPE) } == SUBTYPE_TABLET_POINT {
+        if let Some(event_type) = context.pen.convert(event_type, unsafe { CGEventGetLocation(event) }, std::time::Instant::now()) {
+            (context.callback)(Event { event_type });
+        }
+        return event;
+    }
+    // 트랙패드 스크롤은 잘게 쏟아지므로 휠 소리를 가끔만 낸다.
+    if event_type == SCROLL_WHEEL && unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_IS_CONTINUOUS) } != 0 {
+        log_trackpad_scroll(event);
+        let field = |field| unsafe { CGEventGetIntegerValueField(event, field) };
+        let moved = field(FIELD_SCROLL_DELTA_AXIS_1).abs() + field(FIELD_SCROLL_DELTA_AXIS_2).abs();
+        let sound = context.scroll.update(moved, field(FIELD_SCROLL_MOMENTUM_PHASE) != 0, std::time::Instant::now());
+        (context.callback)(Event { event_type: if sound { EventType::Wheel } else { EventType::Scroll } });
+        return event;
+    }
     for converted in unsafe { convert(event_type, event) }.into_iter().flatten() {
-        (context.callback)(Event { time: SystemTime::now(), name: None, event_type: converted });
+        (context.callback)(Event { event_type: converted });
     }
     event
 }
@@ -182,16 +258,7 @@ unsafe fn convert(event_type: u32, event: CFTypeRef) -> [Option<EventType>; 2] {
         OTHER_MOUSE_UP => single(EventType::ButtonRelease(other_button(unsafe { CGEventGetIntegerValueField(event, FIELD_MOUSE_BUTTON_NUMBER) }))),
         KEY_DOWN => single(EventType::KeyPress(key_from_code(unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) }))),
         KEY_UP => single(EventType::KeyRelease(key_from_code(unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) }))),
-        SCROLL_WHEEL => {
-            let continuous = unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_IS_CONTINUOUS) } != 0;
-            if continuous {
-                log_trackpad_scroll(event);
-            }
-            single(EventType::Wheel {
-            delta_x: unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_2) },
-            delta_y: unsafe { CGEventGetIntegerValueField(event, FIELD_SCROLL_DELTA_AXIS_1) },
-            })
-        }
+        SCROLL_WHEEL => single(EventType::Wheel),
         FLAGS_CHANGED => {
             let code = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYBOARD_KEYCODE) };
             let key = key_from_code(code);
@@ -255,5 +322,55 @@ fn key_from_code(code: i64) -> Key {
         115 => Key::Home, 116 => Key::PageUp, 117 => Key::Delete, 119 => Key::End, 121 => Key::PageDown,
         123 => Key::LeftArrow, 124 => Key::RightArrow, 125 => Key::DownArrow, 126 => Key::UpArrow,
         other => Key::Unknown(other.clamp(0, u32::MAX as i64) as u32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn trackpad_scroll_sounds_only_now_and_then() {
+        let start = Instant::now();
+        // 10ms마다 온 스크롤 100개에서 난 소리 수
+        let count = |moved, momentum| { let mut scroll = Scroll::default(); (0..100).filter(|i| scroll.update(moved, momentum, start + Duration::from_millis(i * 10))).count() };
+        assert_eq!(count(30, false), 13, "빨리 밀어도 0.075초에 한 번까지");
+        assert_eq!(count(1, false), 5, "천천히 밀면 거리만큼만");
+        assert_eq!(count(30, true), 0, "관성");
+    }
+
+    #[test]
+    fn pen_motion_follows_speed_and_direction() {
+        let (mut pens, start) = (Pens::default(), Instant::now());
+        // 2mm가 100인 타블렛에서 오른쪽으로 초속 40mm(20), 이어서 아래로 초속 20mm(10)
+        for i in 0..200u32 { pens.update(1, true, Some((i * 10, 0)), [100; 2], start + Duration::from_millis(i as u64 * 5)); }
+        let right = pens.velocity();
+        for i in 0..200u32 { pens.update(1, true, Some((1990, i * 5)), [100; 2], start + Duration::from_millis(1000 + i as u64 * 5)); }
+        let down = pens.velocity();
+        assert!((right[0] - 20.0).abs() < 0.5 && right[1] == 0.0, "{right:?}");
+        assert!(down[0].abs() < 0.5 && (down[1] - 10.0).abs() < 0.5, "{down:?}");
+    }
+
+    /// (이벤트 종류, 좌표, 시각 ms)를 차례로 넣고 난 소리들을 모은다.
+    fn sounds(events: &[(u32, (f64, f64), u64)]) -> Vec<EventType> {
+        let (mut pen, start) = (Pen { stroke: [11, 7].map(|side| side * FINE as u32), pens: Pens::default() }, Instant::now());
+        events.iter().filter_map(|&(kind, (x, y), ms)| pen.convert(kind, CGPoint { x, y }, start + Duration::from_millis(ms))).collect()
+    }
+
+    #[test]
+    fn pen_taps_once_and_strokes_until_it_stops_or_lifts() {
+        const DOWN: u32 = LEFT_MOUSE_DOWN;
+        const DRAG: u32 = LEFT_MOUSE_DRAGGED;
+        const UP: u32 = LEFT_MOUSE_UP;
+        // 콕 찍을 때 미끄러진 거리는 실제 기록(Huion)의 값이다.
+        assert_eq!(sounds(&[(DOWN, (941.1, 617.1), 0), (DRAG, (939.2, 619.7), 100), (UP, (939.3, 620.0), 105)]), [EventType::Pen(32)]);
+        // 긋다가 멈추면 끝나고, 멈춘 채 떼면 더 나지 않는다.
+        assert_eq!(sounds(&[(DOWN, (0.0, 0.0), 0), (DRAG, (30.0, 0.0), 50), (DRAG, (90.0, 0.0), 360), (DRAG, (90.0, 0.0), 670)]), [32, 33, 34, 35].map(EventType::Pen));
+        assert_eq!(sounds(&[(DOWN, (0.0, 0.0), 0), (DRAG, (30.0, 0.0), 50), (DRAG, (30.0, 0.0), 400), (UP, (30.0, 0.0), 900)]), [32, 33, 35].map(EventType::Pen));
+        // 천천히 그어 좌표가 0.25초마다 바뀌어도 끊기지 않는다.
+        assert_eq!(sounds(&[(DOWN, (0.0, 0.0), 0), (DRAG, (30.0, 0.0), 50), (DRAG, (30.0, 0.0), 290), (DRAG, (33.0, 0.0), 300), (DRAG, (33.0, 0.0), 540), (UP, (36.0, 0.0), 550)]), [32, 33, 34, 35].map(EventType::Pen));
+        // 왼쪽 화면(음수 좌표)에서 경계를 넘어도 이어진다.
+        assert_eq!(sounds(&[(DOWN, (-5.0, 9.0), 0), (DRAG, (5.0, 9.0), 10), (DRAG, (25.0, 9.0), 20), (UP, (25.0, 9.0), 30)]), [32, 33, 35].map(EventType::Pen));
     }
 }

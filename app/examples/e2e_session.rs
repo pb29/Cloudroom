@@ -30,7 +30,7 @@ fn main() {
         let spoke = Rc::new(Cell::new(0u32));
         let count = spoke.clone();
         cx.subscribe(&host, move |host, event: &HostEvent, cx| {
-            if matches!(event, HostEvent::Spoke(slot) if *slot != host.read(cx).room().my_slot) {
+            if matches!(event, HostEvent::Spoke(slot, _) if *slot != host.read(cx).room().my_slot) {
                 count.set(count.get() + 1);
             }
         })

@@ -41,6 +41,7 @@ pub enum Call {
     SetSoundState,
     SetSplitClicks(Vec<u8>),
     SetRandomAlphaRows(bool),
+    SetSharePenMotion(bool),
     SetChatAlerts { tray: bool, flash: bool },
     FlashTaskbar(bool),
     ShowChatNotification { title: String, body: String },
@@ -291,6 +292,10 @@ impl Backend for Recording {
 
     fn set_random_alpha_rows(&self, enabled: bool) {
         self.note(Call::SetRandomAlphaRows(enabled));
+    }
+
+    fn set_share_pen_motion(&self, enabled: bool) {
+        self.note(Call::SetSharePenMotion(enabled));
     }
 
     fn set_chat_alerts(&self, tray: bool, flash: bool) {

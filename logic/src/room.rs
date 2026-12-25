@@ -20,6 +20,11 @@ pub const GUEST_NAME: &str = "게스트";
 pub const SEAT_COUNT: usize = 16;
 /// 말하는 중 표시가 켜져 있는 시간(ms). main.js L772.
 pub const SPEAKING_MS: i64 = 160;
+
+/// 이 입력으로 말하는 중 표시를 켜 둘 시간(ms). 펜을 긋는 동안(33, 34)에는 0.3초마다 오는 다음 소식까지 켜 둔다.
+pub fn speaking_ms(kind: u8) -> i64 {
+    if matches!(kind, 33 | 34) { 700 } else { SPEAKING_MS }
+}
 /// 줄 이동 애니메이션 시간(ms). main.js L828 setMembersHtml.
 pub const MEMBER_MOVE_MS: u32 = 300;
 /// 새 멤버가 들어올 때 애니메이션 시간(ms). style.css L102 `.member.entering`.
@@ -810,6 +815,13 @@ mod tests {
         let mut room = RoomState { joined: true, code: "ABCD".into(), my_slot: me, host, members, ..RoomState::default() };
         room.sync_seats(&mut XorShift64(1));
         room
+    }
+
+    #[test]
+    fn speaking_stays_on_while_a_pen_strokes() {
+        // 긋는 중이라는 소식은 0.3초마다 온다. 하나쯤 늦어도 꺼지지 않아야 한다.
+        assert!([33, 34].iter().all(|kind| speaking_ms(*kind) > 600));
+        assert!([0, 2, 32, 35].iter().all(|kind| speaking_ms(*kind) == SPEAKING_MS));
     }
 
     #[test]

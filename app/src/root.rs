@@ -519,7 +519,7 @@ impl Root {
                 self.clear_waiting_notice(cx);
                 self.home.update(cx, |home, cx| home.clear_notice(cx));
             }
-            HostEvent::Spoke(slot) => self.session.update(cx, |s, cx| s.spoke(*slot, cx)),
+            HostEvent::Spoke(slot, kind) => self.session.update(cx, |s, cx| s.spoke(*slot, *kind, cx)),
             HostEvent::ChatReceived { mine, inactive } => {
                 let (mine, inactive) = (*mine, *inactive);
                 self.chat_panel(cx).update(cx, |c, cx| c.received(mine, inactive, cx));

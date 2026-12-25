@@ -31,11 +31,16 @@ const CLIENT_EVENT_SIZE: usize = 2;
 // 입력 프레임 형식은 접속할 때 협상한 부 프로토콜에 따라 다르다.
 //  - cloudroom-v1(또는 협상 없음): 클라이언트 -> 서버 [종류, 세기]*, 서버 -> 클라이언트 [자리, 종류, 세기]*
 //  - cloudroom-v2(compact): 클라이언트 -> 서버 [종류]*, 서버 -> 클라이언트 [자리, 종류]*
+//  - cloudroom-v3(motion): v2와 같고, 펜 움직임을 그대로 전송하기로 한 사용자의 [36, (가로, 세로)*]가 더 있다. 받는 쪽에는 앞에 자리를 붙여 보낸다.
 // 세기는 쓰이지 않는 값(항상 255)이라 v2에는 없다. v1과 v2 사이에서는 255로 채워 서로 호환한다.
+const PROTOCOL_MOTION: &str = "cloudroom-v3";
 const PROTOCOL_COMPACT: &str = "cloudroom-v2";
 const PROTOCOL_LEGACY: &str = "cloudroom-v1";
 const DEFAULT_VELOCITY: u8 = 255;
 const MAX_FRAME_EVENTS: usize = 32;
+/// 펜 움직임 프레임의 첫 바이트와, 한 프레임에 담을 수 있는 움직임 수.
+const PEN_MOTION: u8 = 36;
+const MAX_FRAME_MOTIONS: usize = 8;
 const TOKEN_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const MAX_TOKENS_PER_USER: usize = 5;
 // 자리를 맡아 두는 시간. 연결이 끊긴 경우(OFFLINE_GRACE)와 직접 나간 경우(LEAVE_GRACE)는 client/src/seat-returns.js와 같은 값이어야 한다.
@@ -119,7 +124,7 @@ struct ServerMessage { t: String, #[serde(skip_serializing_if = "Option::is_none
 #[derive(Deserialize)]
 struct ClientMessage { t: String, slot: Option<usize>, nick: Option<String>, public: Option<bool>, chat: Option<bool>, emoji: Option<String>, code: Option<String>, key: Option<String>, mouse: Option<String>, pen: Option<String>, text: Option<String>, ticket: Option<String>, gid: Option<String> }
 
-enum Outgoing { Event(u8, u8, u8), Text(String), Close }
+enum Outgoing { Event(u8, u8, u8), Motion(Vec<u8>), Text(String), Close }
 /// 사용자별 소리 설정 묶음. 키·마우스·스타일러스 입력음과 이모지(자리비움 여부).
 #[derive(Default, Clone)]
 struct SoundSlots { key: Option<String>, mouse: Option<String>, pen: Option<String>, emoji: Option<String> }
@@ -131,7 +136,9 @@ struct Member {
     slot: Mutex<Option<usize>>,
     tx: mpsc::Sender<Outgoing>,
     compact: bool,
+    motion: bool,
     limiter: Mutex<(f64, Instant)>,
+    motion_limiter: Mutex<(f64, Instant)>,
     guard: Mutex<InputGuard>,
     chat_flood: Mutex<(VecDeque<Instant>, Option<Instant>)>,
     room: Mutex<Option<Weak<Room>>>,
@@ -144,9 +151,9 @@ struct Member {
     resume_key: String,
 }
 impl Member {
-    fn new(nick: String, user: Option<String>, uid: Option<String>, tx: mpsc::Sender<Outgoing>, compact: bool) -> Self {
+    fn new(nick: String, user: Option<String>, uid: Option<String>, tx: mpsc::Sender<Outgoing>, compact: bool, motion: bool) -> Self {
         let now = Instant::now();
-        Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new(SoundSlots::default()), slot: Mutex::new(None), tx, compact, limiter: Mutex::new((10.0, now)), guard: Mutex::new(InputGuard::new(now)), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() }
+        Member { nick: Mutex::new(nick), user, uid, cid: new_uid(), gid: Mutex::new(None), sounds: Mutex::new(SoundSlots::default()), slot: Mutex::new(None), tx, compact, motion, limiter: Mutex::new((10.0, now)), motion_limiter: Mutex::new((20.0, now)), guard: Mutex::new(InputGuard::new(now)), chat_flood: Mutex::new((VecDeque::new(), None)), room: Mutex::new(None), joined_at: Mutex::new(0), events: AtomicU64::new(0), join_seq: AtomicU64::new(0), offline: AtomicBool::new(false), left: AtomicBool::new(false), reconnected: AtomicBool::new(false), resume_key: new_uid() }
     }
     fn room(&self) -> Option<Arc<Room>> { self.room.lock().unwrap().as_ref().and_then(Weak::upgrade) }
     fn is_online(&self) -> bool { !self.offline.load(Ordering::Relaxed) }
@@ -670,15 +677,16 @@ async fn ws_upgrade(State(state): State<AppState>, Query(q): Query<WsQuery>, hea
     let token = bearer(&headers).or_else(|| requested_protocols(&headers).into_iter().find_map(|p| p.strip_prefix("cloudroom-auth.").map(str::to_owned)));
     let user = match token { Some(t) => match state.resolve_token(&t) { Some(u) => Some(u), None => return StatusCode::UNAUTHORIZED.into_response() }, None => None };
     let permit = match state.0.connections.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-    ws.max_message_size(TEXT_LIMIT).max_frame_size(TEXT_LIMIT).protocols([PROTOCOL_COMPACT.to_owned(), PROTOCOL_LEGACY.to_owned()])
+    ws.max_message_size(TEXT_LIMIT).max_frame_size(TEXT_LIMIT).protocols([PROTOCOL_MOTION.to_owned(), PROTOCOL_COMPACT.to_owned(), PROTOCOL_LEGACY.to_owned()])
         .on_upgrade(move |socket| websocket(socket, state, q.nick.trim().to_owned(), user, permit)).into_response()
 }
 
 async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Option<String>, _permit: OwnedSemaphorePermit) {
-    let compact = socket.protocol().is_some_and(|protocol| protocol.as_bytes() == PROTOCOL_COMPACT.as_bytes());
+    let motion = socket.protocol().is_some_and(|protocol| protocol.as_bytes() == PROTOCOL_MOTION.as_bytes());
+    let compact = motion || socket.protocol().is_some_and(|protocol| protocol.as_bytes() == PROTOCOL_COMPACT.as_bytes());
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1000);
     let uid = user.as_deref().and_then(|u| account_uid(&state, u));
-    let member = Arc::new(Member::new(nick, user, uid, tx, compact));
+    let member = Arc::new(Member::new(nick, user, uid, tx, compact, motion));
     let (mut sink, mut stream) = socket.split();
     let who = format!("{} cid={}", member.nick.lock().unwrap().clone(), member.cid);
     let mut end_reason = "closed";
@@ -699,10 +707,10 @@ async fn websocket(socket: WebSocket, state: AppState, nick: String, user: Optio
                     Outgoing::Text(text) => serde_json::from_str::<serde_json::Value>(text).ok()
                         .and_then(|value| value.get("t").and_then(|kind| kind.as_str()).map(str::to_owned))
                         .unwrap_or_else(|| "invalid-json".to_owned()),
-                    Outgoing::Event(..) => "event".to_owned(),
+                    Outgoing::Event(..) | Outgoing::Motion(_) => "event".to_owned(),
                     Outgoing::Close => String::new(),
                 };
-                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(encode_server_event(slot, kind, velocity, compact).into()), Outgoing::Close => break };
+                let msg = match outgoing { Outgoing::Text(s) => Message::Text(s.into()), Outgoing::Event(slot, kind, velocity) => Message::Binary(encode_server_event(slot, kind, velocity, compact).into()), Outgoing::Motion(frame) => Message::Binary(frame.into()), Outgoing::Close => break };
                 if sink.send(msg).await.is_err() {
                     eprintln!("WebSocket: failed to send {label} frame");
                     end_reason = "frame send failed";
@@ -929,8 +937,26 @@ fn encode_server_event(slot: u8, kind: u8, velocity: u8, compact: bool) -> Vec<u
     if compact { vec![slot, kind] } else { vec![slot, kind, velocity] }
 }
 
+// 펜 움직임 프레임이면 받는 쪽에 보낼 프레임(앞에 자리를 붙인 것)을 만든다.
+fn relay_motion(slot: u8, bytes: &[u8]) -> Option<Vec<u8>> {
+    let (&PEN_MOTION, samples) = bytes.split_first()? else { return None };
+    (!samples.is_empty() && samples.len().is_multiple_of(2) && samples.len() / 2 <= MAX_FRAME_MOTIONS).then(|| [&[slot], bytes].concat())
+}
+
+// 펜 움직임은 이 형식을 아는 사람에게만 전달한다. 입력으로 세지 않고, 저장하거나 기록하지 않는다.
+fn handle_motion(member: &Arc<Member>, bytes: &[u8]) {
+    let Some(room) = member.room() else { return };
+    let slot = member.slot.lock().unwrap().unwrap_or(0).min(255) as u8;
+    let Some(frame) = relay_motion(slot, bytes) else { return };
+    if member.guard.lock().unwrap().blocked || !consume(&member.motion_limiter, 20.0) { return; }
+    for recipient in room.slots.lock().unwrap().iter().flatten() {
+        if recipient.motion && !Arc::ptr_eq(recipient, member) && recipient.is_online() { let _ = recipient.tx.try_send(Outgoing::Motion(frame.clone())); }
+    }
+}
+
 fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
     if member.left.load(Ordering::Relaxed) { return; }
+    if member.motion && bytes.first() == Some(&PEN_MOTION) { return handle_motion(member, bytes); }
     let Some(events) = parse_client_events(bytes, member.compact) else { return };
     let Some(room) = member.room() else { return; };
     let slot = member.slot.lock().unwrap().unwrap_or(0).min(255) as u8;
@@ -942,7 +968,8 @@ fn handle_events(member: &Arc<Member>, bytes: &[u8]) {
             if member.guard.lock().unwrap().blocked { continue; }
         } else if !member.guard.lock().unwrap().observe(Instant::now()) { continue; }
         else { member.events.fetch_add(1, Ordering::Relaxed); } // 전달 제한(초당 10개)에 걸린 입력도 실제 입력으로 센다.
-        if !consume_event(member) { continue; }
+        // 긋기가 이어지거나(34) 끝났다는 신호(35)를 빠뜨리면 받는 쪽의 길이가 달라지므로 입력 제한과 따로 센다.
+        if !(if matches!(kind, 34 | 35) { consume(&member.motion_limiter, 20.0) } else { consume_event(member) }) { continue; }
         let slots = room.slots.lock().unwrap();
         for recipient in slots.iter().flatten() {
             if !Arc::ptr_eq(recipient, member) && recipient.is_online() { let _ = recipient.tx.try_send(Outgoing::Event(slot, kind, velocity)); }
@@ -988,9 +1015,12 @@ impl InputGuard {
     }
 }
 
-fn consume_event(member: &Arc<Member>) -> bool {
-    let now = Instant::now(); let mut limiter = member.limiter.lock().unwrap();
-    limiter.0 = (limiter.0 + now.duration_since(limiter.1).as_secs_f64() * 10.0).min(10.0); limiter.1 = now;
+fn consume_event(member: &Arc<Member>) -> bool { consume(&member.limiter, 10.0) }
+
+// 초당 rate개까지만 통과시킨다.
+fn consume(limiter: &Mutex<(f64, Instant)>, rate: f64) -> bool {
+    let now = Instant::now(); let mut limiter = limiter.lock().unwrap();
+    limiter.0 = (limiter.0 + now.duration_since(limiter.1).as_secs_f64() * rate).min(rate); limiter.1 = now;
     if limiter.0 < 1.0 { return false; } limiter.0 -= 1.0; true
 }
 
@@ -1195,6 +1225,40 @@ mod tests {
         assert_eq!(encode_server_event(3, 16, 255, true), vec![3, 16]);
     }
 
+    #[test]
+    fn pen_motion_reaches_only_those_who_know_it() {
+        assert_eq!(relay_motion(3, &[36, 1, 255, 2, 254]), Some(vec![3, 36, 1, 255, 2, 254]));
+        assert_eq!(relay_motion(3, &[36]), None);
+        assert_eq!(relay_motion(3, &[36, 1]), None);
+        assert_eq!(relay_motion(3, &[33, 1, 1]), None);
+        assert_eq!(relay_motion(3, &[&[36][..], &[1; 2 * MAX_FRAME_MOTIONS + 2]].concat()), None);
+        assert!(!KNOWN_KINDS.contains(&PEN_MOTION));
+
+        let join = |motion| { let (tx, rx) = mpsc::channel(8); (Arc::new(Member::new("n".into(), None, None, tx, true, motion)), rx) };
+        let ((sender, _own), (new, mut new_rx), (old, mut old_rx)) = (join(true), join(true), join(false));
+        let room = Arc::new(Room::new("ABCDEF".into(), "r".into(), 3, None));
+        for (slot, member) in [&sender, &new, &old].into_iter().enumerate() {
+            *member.slot.lock().unwrap() = Some(slot);
+            *member.room.lock().unwrap() = Some(Arc::downgrade(&room));
+            room.slots.lock().unwrap()[slot] = Some(member.clone());
+        }
+        handle_events(&sender, &[36, 5, 6]);
+        assert!(matches!(new_rx.try_recv(), Ok(Outgoing::Motion(frame)) if frame == [0, 36, 5, 6]));
+        assert!(old_rx.try_recv().is_err());
+        assert_eq!(sender.events.load(Ordering::Relaxed), 0);
+        // 움직임을 모르는 형식으로 접속했으면 보내도 전달하지 않는다.
+        handle_events(&old, &[36, 100, 101]);
+        assert!(new_rx.try_recv().is_err());
+        // 입력 제한에 걸려도 긋기가 이어지거나 끝났다는 신호는 전달한다.
+        for _ in 0..15 { handle_events(&sender, &[33]); while new_rx.try_recv().is_ok() {} }
+        handle_events(&sender, &[33]);
+        assert!(new_rx.try_recv().is_err());
+        for kind in [34, 35] {
+            handle_events(&sender, &[kind]);
+            assert!(matches!(new_rx.try_recv(), Ok(Outgoing::Event(0, sent, _)) if sent == kind));
+        }
+    }
+
     // 1초에 per_second회씩 seconds초 동안 입력한다. (start부터 시작해 끝난 시각을 돌려준다)
     fn type_for(guard: &mut InputGuard, start: Instant, from_second: u64, seconds: u64, per_second: u64) -> (Instant, bool) {
         let mut last_allowed = true;
@@ -1267,7 +1331,7 @@ mod tests {
 
     fn test_member(uid: Option<&str>) -> Arc<Member> {
         let (tx, _rx) = mpsc::channel(8);
-        let member = Member::new("n".into(), None, uid.map(str::to_owned), tx, false);
+        let member = Member::new("n".into(), None, uid.map(str::to_owned), tx, false, false);
         Arc::new(Member { slot: Mutex::new(Some(0)), joined_at: Mutex::new(unix_now() - 100), events: AtomicU64::new(7), ..member })
     }
 

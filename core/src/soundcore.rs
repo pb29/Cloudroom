@@ -16,6 +16,8 @@ use crate::shim::AppHandle;
 const SEAT_X: [f32; 4] = [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0];
 // 서버로 보내는 입력은 이 간격보다 촘촘하게 보내지 않는다.
 const SEND_INTERVAL: Duration = Duration::from_millis(100);
+/// 맥의 휠은 이보다 자주 보내지 않는다. 트랙패드를 오래 밀어도 서버의 입력 폭주 차단(초당 8회)에 걸리지 않게 한다.
+const WHEEL_SEND_INTERVAL: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 150 } else { 100 });
 
 #[derive(Deserialize, Clone, Default)]
 pub struct CatalogFile {
@@ -155,7 +157,6 @@ enum Who {
 #[derive(Debug, PartialEq)]
 struct Picked {
     url: String,
-    others: Vec<String>,
     name: String,
 }
 
@@ -239,6 +240,7 @@ static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 enum Job {
     Local { app: AppHandle, kind: u8, velocity: u8, listen: bool },
     Remote { app: AppHandle, events: Vec<(u8, u8, u8)> },
+    Motion { app: AppHandle, slot: i64, velocities: Vec<[f32; 2]> },
     Notify { app: AppHandle, id: &'static str },
 }
 
@@ -379,9 +381,7 @@ fn select(catalog: &Prepared, state: &SoundState, who: Who, kind: u8, rng: &mut 
     }
     if found.is_empty() { return None; }
     let chosen = rng.below(found.len());
-    // 긋는 소리는 같은 종류의 파일을 섞어 잇는다.
-    let others = if name == "pen_stroke" { found.iter().enumerate().filter(|(index, _)| *index != chosen).map(|(_, file)| file.url.clone()).collect() } else { Vec::new() };
-    Some(Picked { url: found[chosen].url.clone(), others, name })
+    Some(Picked { url: found[chosen].url.clone(), name })
 }
 
 fn gain_for(state: &SoundState, who: Who, kind: u8, velocity: u8) -> f32 {
@@ -438,8 +438,7 @@ fn play(app: &AppHandle, who: Who, kind: u8, velocity: u8) {
     };
     let (placement, load) = (placement.unwrap_or_default(), |url: &str| crate::load_sound_bytes(app, url));
     let result = if stroke {
-        let urls: Vec<String> = std::iter::once(picked.url.clone()).chain(picked.others).collect();
-        engine.hold(owner, &urls, gain, placement, load)
+        engine.hold(owner, gain, placement)
     } else {
         engine.play(&picked.url, gain, placement, || load(&picked.url))
     };
@@ -477,9 +476,12 @@ fn worker() -> &'static mpsc::Sender<Job> {
             while let Ok(job) = receiver.recv() {
                 match job {
                     Job::Local { app, kind, velocity, listen } => {
-                        if listen { play(&app, Who::Local, kind, velocity); }
-                        send_to_server(&app, kind, velocity);
+                        let as_heard = heard_by_others();
+                        if listen && !as_heard { play(&app, Who::Local, kind, velocity); }
+                        let sent = send_to_server(&app, kind, velocity);
+                        if listen && as_heard && sent { play(&app, Who::Local, kind, velocity); }
                     }
+                    Job::Motion { app, slot, velocities } => app.state::<AudioEngine>().guide(slot, &velocities),
                     Job::Notify { app, id } => play_notification(&app, id),
                     Job::Remote { app, events } => {
                         for (slot, kind, velocity) in events {
@@ -503,34 +505,128 @@ fn worker() -> &'static mpsc::Sender<Job> {
     })
 }
 
-fn send_to_server(app: &AppHandle, kind: u8, velocity: u8) {
-    // 긋기의 시작과 끝은 앞 입력에 바로 이어져도 빠뜨리지 않는다.
-    if !matches!(kind, PEN_STROKE | PEN_STROKE_END) {
-        let Ok(mut core) = CORE.lock() else { return };
+/// 내 소리를 다른 사람에게 들리는 대로(보내지 않는 입력은 빼고, 긋는 방향은 무작위로) 들려줄지. 저장하지 않는다.
+static HEARD_BY_OTHERS: AtomicBool = AtomicBool::new(false);
+
+pub fn heard_by_others() -> bool { HEARD_BY_OTHERS.load(Ordering::Relaxed) }
+pub fn set_heard_by_others(on: bool) { HEARD_BY_OTHERS.store(on, Ordering::Relaxed); }
+
+/// 내 입력 소리를 낼지. 구름 밖에서도 켜져 있으면 내고, 음소거 중에는 내지 않는다.
+fn hears_self(state: &SoundState) -> bool { state.listen_self && !state.mute_others }
+
+/// 지금 내 입력 소리를 듣고 있는지.
+pub fn listening() -> bool {
+    CORE.lock().is_ok_and(|core| core.state.as_ref().is_some_and(hears_self))
+}
+
+/// 펜 움직임을 그대로 전송할지(설정). 꺼져 있으면 움직임은 이 컴퓨터를 벗어나지 않는다.
+pub(crate) static SHARE_PEN_MOTION: AtomicBool = AtomicBool::new(false);
+pub(crate) fn shares_pen_motion() -> bool { SHARE_PEN_MOTION.load(Ordering::Relaxed) }
+
+/// 펜 움직임 프레임의 첫 바이트와, 한 프레임에 모아 보내는 움직임 수(0.1초).
+const PEN_MOTION: u8 = 36;
+const MOTION_BATCH: usize = 4;
+
+/// 긋는 중인 획의 번호(긋지 않으면 None)와 아직 보내지 않은 움직임.
+struct Sharing { count: u32, stroke: Option<u32>, waiting: Vec<u8> }
+static SHARING: Mutex<Sharing> = Mutex::new(Sharing { count: 0, stroke: None, waiting: Vec::new() });
+
+/// 속도를 두 바이트로 줄인다. 63을 넘는 속도는 소리가 더 달라지지 않으므로 방향만 남기고 줄인다.
+fn pack_motion([x, y]: [f32; 2]) -> [u8; 2] {
+    let fit = 2.0 * (63.0 / x.hypot(y).max(63.0));
+    [x, y].map(|value| (value * fit).round() as i8 as u8)
+}
+
+fn unpack_motion(bytes: &[u8]) -> Vec<[f32; 2]> {
+    bytes.as_chunks::<2>().0.iter().map(|pair| pair.map(|value| f32::from(value as i8) / 2.0)).collect()
+}
+
+fn motion_frame(waiting: &mut Vec<u8>) -> Vec<u8> { std::iter::once(PEN_MOTION).chain(waiting.drain(..)).collect() }
+
+/// 획이 시작되거나 이어지거나 끝났다. 입력과 함께 보낼 움직임 프레임을 돌려준다.
+fn share_stroke(app: &AppHandle, kind: u8) -> Option<Vec<u8>> {
+    if !matches!(kind, PEN_STROKE | PEN_STROKE_ON | PEN_STROKE_END) { return None; }
+    let mut sharing = SHARING.lock().ok()?;
+    if kind == PEN_STROKE_END || !shares_pen_motion() {
+        sharing.stroke = None;
+        let rest = motion_frame(&mut sharing.waiting);
+        return (shares_pen_motion() && rest.len() > 1).then_some(rest);
+    }
+    if sharing.stroke.is_some() { return None; }
+    sharing.count = sharing.count.wrapping_add(1);
+    let stroke = sharing.count;
+    (sharing.stroke, sharing.waiting) = (Some(stroke), pack_motion(crate::mixer::PEN_MOTION.get()).to_vec());
+    let app = app.clone();
+    crate::shim::async_runtime::spawn(async move {
+        let step = Duration::from_secs_f32(crate::mixer::MOTION_STEP);
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + step, step);
+        let mut news = (crate::mixer::PEN_MOTION.news(), Instant::now());
+        loop {
+            ticks.tick().await;
+            let now = crate::mixer::PEN_MOTION.news();
+            if now != news.0 { news = (now, Instant::now()); }
+            // 내 소리와 같이, 소식이 끊기면 멈춘 것으로 본다.
+            let velocity = if news.1.elapsed() > Duration::from_millis(60) { [0.0; 2] } else { crate::mixer::PEN_MOTION.get() };
+            let frame = {
+                let Ok(mut sharing) = SHARING.lock() else { return };
+                if sharing.stroke != Some(stroke) { return; }
+                if !shares_pen_motion() { (sharing.stroke, sharing.waiting) = (None, Vec::new()); return; }
+                sharing.waiting.extend(pack_motion(velocity));
+                if sharing.waiting.len() < MOTION_BATCH * 2 { continue; }
+                motion_frame(&mut sharing.waiting)
+            };
+            crate::send_pen_motion(&app, frame).await;
+        }
+    });
+    Some(motion_frame(&mut sharing.waiting))
+}
+
+/// 다른 사람이 그대로 전송한 펜 움직임([자리, 36, (가로, 세로)*])이면 그 사람의 긋는 소리에 이어 준다.
+pub fn on_pen_motion(app: &AppHandle, data: &[u8]) -> bool {
+    let [slot, PEN_MOTION, motion @ ..] = data else { return false };
+    let _ = worker().send(Job::Motion { app: app.clone(), slot: i64::from(*slot), velocities: unpack_motion(motion) });
+    true
+}
+
+/// 서버로 보낸다. 앞 입력에 너무 가까워 보내지 않으면 false.
+fn send_to_server(app: &AppHandle, kind: u8, velocity: u8) -> bool {
+    let motion = share_stroke(app, kind);
+    // 긋기의 시작, 이어짐(0.3초마다), 끝은 앞 입력에 바로 이어져도 빠뜨리지 않는다. 빠지면 받는 쪽의 길이가 달라진다.
+    if !matches!(kind, PEN_STROKE | PEN_STROKE_ON | PEN_STROKE_END) {
+        let Ok(mut core) = CORE.lock() else { return false };
         let now = Instant::now();
-        if core.last_sent.is_some_and(|last| now.duration_since(last) < SEND_INTERVAL) { return; }
+        if core.last_sent.is_some_and(|last| now.duration_since(last) < if kind == 2 { WHEEL_SEND_INTERVAL } else { SEND_INTERVAL }) { return false; }
         core.last_sent = Some(now);
     }
     let app = app.clone();
     crate::shim::async_runtime::spawn(async move {
+        // 받는 쪽은 소리가 난 뒤에야 움직임을 이을 수 있으므로, 끝날 때만 움직임을 먼저 보낸다.
+        let (before, after) = if kind == PEN_STROKE_END { (motion, None) } else { (None, motion) };
+        if let Some(frame) = before { crate::send_pen_motion(&app, frame).await; }
         crate::send_binary(&app, vec![kind, velocity]).await;
+        if let Some(frame) = after { crate::send_pen_motion(&app, frame).await; }
     });
+    true
 }
 
 fn active() -> bool {
     CORE.lock().map(|core| core.catalog.is_some() && core.state.is_some()).unwrap_or(false)
 }
 
-/// 이 컴퓨터에서 입력이 일어났을 때 호출한다. 입력을 감지한 스레드에서 부르므로 오래 걸리는 일은 별도 스레드가 한다.
-pub fn on_local_input(app: &AppHandle, kind: u8, velocity: u8) -> LocalFlags {
-    // 입력이 있었다는 사실은 소리 목록이나 상태가 없어도 항상 기록한다. (자리비움 판단)
+/// 입력이 있었다는 사실만 기록한다. (자리비움 판단)
+pub fn note_input(app: &AppHandle) {
     let woke = CORE.lock().map(|mut core| core.idle.input(Instant::now())).unwrap_or(false);
     if woke { emit_presence(app, false); }
+}
+
+/// 이 컴퓨터에서 입력이 일어났을 때 호출한다. 입력을 감지한 스레드에서 부르므로 오래 걸리는 일은 별도 스레드가 한다.
+pub fn on_local_input(app: &AppHandle, kind: u8, velocity: u8) -> LocalFlags {
+    // 입력이 있었다는 사실은 소리 목록이나 상태가 없어도 항상 기록한다.
+    note_input(app);
     let listen = {
         let Ok(core) = CORE.lock() else { return LocalFlags::default() };
         let (Some(_), Some(state)) = (core.catalog.as_ref(), core.state.as_ref()) else { return LocalFlags::default() };
-        // 음소거 중에는 "내 입력 소리 듣기"를 켜 두어도 내 입력 소리를 내지 않는다.
-        state.listen_self && !state.mute_others
+        hears_self(state)
     };
     let engine_ready = app.state::<AudioEngine>().is_ready();
     // 소리를 내야 하는데 오디오를 쓸 수 없으면 JS가 대신(WebAudio) 낸다.
@@ -776,6 +872,24 @@ mod tests {
         let pair = catalog(&[&format!("{MOUSE}plastic_left_hold.wav"), &format!("{MOUSE}plastic_left_release.wav")]);
         assert!(select(&pair, &state(), Who::Local, 11, &mut rng).unwrap().url.ends_with("left_hold.wav"));
         assert!(select(&pair, &state(), Who::Local, 8, &mut rng).unwrap().url.ends_with("left_release.wav"));
+    }
+
+    #[test]
+    fn own_sounds_play_outside_a_cloud_too() {
+        let outside = state();
+        assert!(!outside.joined && hears_self(&outside));
+        assert!(hears_self(&SoundState { joined: true, ..state() }));
+        assert!(!hears_self(&SoundState { listen_self: false, ..state() }));
+        assert!(!hears_self(&SoundState { mute_others: true, ..state() }));
+    }
+
+    #[test]
+    fn pen_motion_survives_two_bytes() {
+        assert_eq!(unpack_motion(&pack_motion([12.5, -30.0])), [[12.5, -30.0]]);
+        // 빠른 획은 방향을 지킨 채 줄인다.
+        let [[x, y]] = unpack_motion(&pack_motion([300.0, -400.0]))[..] else { panic!() };
+        assert!((x.hypot(y) - 63.0).abs() < 0.5 && (x / y + 0.75).abs() < 0.02, "{x} {y}");
+        assert_eq!(motion_frame(&mut vec![1, 2]), [36, 1, 2]);
     }
 
     #[test]

@@ -340,19 +340,25 @@ impl AudioEngine {
         self.start(Voice::new(sound, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement))
     }
 
-    /// `owner`가 긋는 동안 이어지는 소리를 시작한다. `keys`는 섞어 쓸 파일들이고 첫 파일로 시작한다.
-    pub fn hold(&self, owner: i64, keys: &[String], gain: f32, placement: Placement, load: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<(), String> {
+    /// `owner`가 긋는 동안 이어지는 소리를 시작한다.
+    pub fn hold(&self, owner: i64, gain: f32, placement: Placement) -> Result<(), String> {
         if !self.is_ready() {
             return Err("audio_unavailable".into());
         }
-        let sounds = keys.iter().map(|key| self.sound(key, || load(key))).collect::<Result<Vec<_>, _>>()?;
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-        self.start(Voice::held(owner, sounds, self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0), placement, random))
+        let (rate, gain) = (self.rate.load(Ordering::Relaxed), gain.clamp(0.0, 1.0));
+        let known = owner == -1 && (!crate::soundcore::heard_by_others() || crate::soundcore::shares_pen_motion());
+        self.start(Voice::rubbed(owner, known, rate, gain, placement, random))
     }
 
     /// `owner`의 이어지는 소리를 더 유지한다. 그런 소리가 없으면 false.
     pub fn extend(&self, owner: i64) -> bool {
         self.voices.lock().is_ok_and(|mut active| active.iter_mut().any(|voice| voice.extend(owner)))
+    }
+
+    /// `owner`의 긋는 소리에 받은 펜 움직임을 이어 준다.
+    pub fn guide(&self, owner: i64, velocities: &[[f32; 2]]) {
+        if let Ok(mut active) = self.voices.lock() { active.iter_mut().any(|voice| voice.guide(owner, velocities)); }
     }
 
     /// `owner`의 이어지는 소리를 부드럽게 끝낸다.

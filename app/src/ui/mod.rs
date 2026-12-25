@@ -5,6 +5,7 @@ pub mod button;
 pub mod drag;
 pub mod dropdown;
 pub mod field;
+pub mod help;
 pub mod icon;
 pub mod modal;
 pub mod scroll;

@@ -5,6 +5,7 @@ use crate::font::AppFont;
 use crate::theme::Theme;
 use crate::ui::button::{accent_face, Button, ButtonSpec, Face, ACCENT_HOVER};
 use crate::ui::dropdown::{Dropdown, DropdownEvent, BUTTON_H};
+use crate::ui::help::Help;
 use crate::ui::style::Unit;
 use crate::ui::switch::{Switch, SwitchEvent, SwitchVariant};
 use cloudroom_logic::layout;
@@ -72,6 +73,11 @@ impl Ui {
     /// 켜고 끄는 줄 (.toggle-row).
     pub fn toggle_row(&self, gap: f32, label: impl Into<SharedString>, toggle: &Toggle) -> Div {
         self.row(gap, ROW_W, ROW_H).child(label.into()).child(toggle.switch.clone())
+    }
+
+    /// 이름 옆에 도움말 버튼이 붙는 켜고 끄는 줄.
+    pub fn helped_toggle_row(&self, gap: f32, label: &'static str, help: &Entity<Help>, toggle: &Toggle) -> Div {
+        self.row(gap, ROW_W, ROW_H).child(div().flex().items_center().gap(self.u(8.0)).child(label).child(help.clone())).child(toggle.switch.clone())
     }
 
     /// 이름과 드롭다운이 있는 줄 (.volume-label + .dropdown).

@@ -37,8 +37,8 @@ pub enum HostEvent {
     OverlaysChanged,
     /// 변경사항 창을 index 번째 버전에서 연다.
     OpenChangelog { index: usize },
-    /// 이 자리의 참가자가 방금 입력했다. 구름 화면이 말하는 중 표시를 켠다 (flashSpeaking).
-    Spoke(i64),
+    /// 이 자리의 참가자가 방금 이 종류의 입력을 했다. 구름 화면이 말하는 중 표시를 켠다 (flashSpeaking).
+    Spoke(i64, u8),
     /// 채팅 한 줄이 목록에 붙었다. 화면이 어디까지 내릴지 정한다 (receiveChat, main.js L1185).
     ChatReceived { mine: bool, inactive: bool },
     /// 구름에 들어와 채팅 기록을 새로 받았다. 입력 칸에는 이 초안을 넣는다 (restoreChat).

@@ -683,7 +683,7 @@ impl Host {
             let slot = i64::from(event[0]);
             self.recent_inputs.record(slot, now, dev);
             if !self.room.is_muted(self.room.member(slot)) {
-                cx.emit(HostEvent::Spoke(slot));
+                cx.emit(HostEvent::Spoke(slot, event[1]));
             }
         }
     }
@@ -869,6 +869,9 @@ impl Host {
         }
         if now.random_alpha_rows != before.random_alpha_rows {
             self.backend.set_random_alpha_rows(now.random_alpha_rows);
+        }
+        if now.share_pen_motion != before.share_pen_motion {
+            self.backend.set_share_pen_motion(now.share_pen_motion);
         }
         if (now.chat_tray_notify, now.chat_taskbar_flash) != (before.chat_tray_notify, before.chat_taskbar_flash) {
             self.backend.set_chat_alerts(now.chat_tray_notify, now.chat_taskbar_flash);
@@ -1172,10 +1175,11 @@ impl Host {
             }
             "global-input" => {
                 // 소리와 서버 전송은 core가 했다. 구름 안이면 내 말하는 중 표시를 켠다 (main.js L2646).
-                let now = self.now_ms();
-                if self.session.is_joined() && now - self.last_input_flash >= 100 {
+                let (now, kind) = (self.now_ms(), p.get("kind").and_then(Value::as_u64).unwrap_or(0) as u8);
+                // 긋기의 시작과 끝은 앞 입력에 바로 이어져도 빠뜨리지 않는다.
+                if self.session.is_joined() && (now - self.last_input_flash >= 100 || matches!(kind, 33..=35)) {
                     self.last_input_flash = now;
-                    cx.emit(HostEvent::Spoke(self.room.my_slot));
+                    cx.emit(HostEvent::Spoke(self.room.my_slot, kind));
                 }
                 return;
             }

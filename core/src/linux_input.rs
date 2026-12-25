@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn pen_taps_then_strokes_once_per_contact() {
-        let (near, down, up, x, y, far, sync) = ((EV_KEY, 0x140, 1), (EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOUCH, 0), (EV_ABS, 0, 9), (EV_ABS, 1, 5), (EV_ABS, 0, 109), (EV_SYN, 0, 0));
+        let (near, down, up, x, y, far, sync) = ((EV_KEY, 0x140, 1), (EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOUCH, 0), (EV_ABS, 0, 9), (EV_ABS, 1, 5), (EV_ABS, 0, 159), (EV_SYN, 0, 0));
         assert_eq!(convert(&[near, x, y, sync, down, x, sync, sync, x, sync, far, sync, x, sync, up, sync, down, sync]), [EventType::Pen(32), EventType::Pen(33), EventType::Pen(35), EventType::Pen(32)]);
         // 콕 찍을 때의 떨림은 긋기가 아니고, 앞 접촉의 위치와도 견주지 않는다.
         assert_eq!(convert(&[near, x, y, down, sync, (EV_ABS, 0, 60), sync, up, sync, far, sync, down, sync, far, sync]), [EventType::Pen(32), EventType::Pen(32)]);

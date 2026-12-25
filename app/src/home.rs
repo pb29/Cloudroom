@@ -72,12 +72,18 @@ struct Look {
     returning: bool,
 }
 
+/// 내 소리 버튼의 크기(고정).
+const HEARD: (f32, f32) = (196.0, 38.0);
+
 pub struct Home {
     look: Rc<Cell<Look>>,
     nickname: String,
     /// 찾기 버튼과 설정 물방울의 호버 안내.
     search_tip: TipState,
     droplet_tip: TipState,
+    /// 내 소리를 나에게만 들리는 대로 들을지, 남에게 들리는 대로 들을지 바꾸는 버튼과 안내.
+    heard: Entity<Button>,
+    heard_tip: TipState,
     /// 버튼 위에 붙인 알림(.btn-notice)과 그 자리, 문구.
     notice_tip: TipState,
     notice: Option<(NoticeAnchor, SharedString)>,
@@ -132,6 +138,22 @@ impl Home {
         // 설정 물방울. 고정 크기다.
         let l = look.clone();
         let settings = droplet_button(move |_| (l.get().theme.droplet, None), emitter(cx, HomeEvent::OpenSettings), cx);
+        // 내 소리 바꿔 듣기. 고정 크기다.
+        let l = look.clone();
+        let this = cx.weak_entity();
+        let heard = Button::entity(ButtonSpec::centered(HEARD.0, HEARD.1, 1.03, 140, Unit::Fixed), Rc::new(move |f: &Face, _, _| {
+            let (t, u, on) = (l.get().theme, f.u, cloudroom_core::soundcore::heard_by_others());
+            let (bg, color) = if on { (t.surface, t.hl_text) } else { (t.hl_dark, t.on_accent) };
+            div().size_full().flex().items_center().justify_center().gap(px(7.0 * u)).rounded(px(HEARD.1 / 2.0 * u)).bg(bg)
+                .child(icon(if on { Icon::Speaker3 } else { Icon::Speaker1 }, 18.0 * u, 18.0 * u, color))
+                .child(div().app_font().text_size(px(15.0 * u)).text_color(color).child(if on { "남에게 들리는 내 소리" } else { "내게만 들리는 소리" }))
+                .into_any_element()
+        }), move |_: &mut Window, cx: &mut App| {
+            cloudroom_core::soundcore::set_heard_by_others(!cloudroom_core::soundcore::heard_by_others());
+            // 지금은 버튼이 눌림을 처리하는 중이라, 끝난 뒤에 다시 그린다.
+            let this = this.clone();
+            cx.defer(move |cx| { this.update(cx, |this, cx| { this.heard.update(cx, |_, cx| cx.notify()); cx.notify(); }).ok(); });
+        }, cx);
         // 코드 입력: 대문자로 바꾸고 6자에서 자른다.
         let spec = FieldSpec::new("코드 입력").normalize(|s| fields::clamp_utf16(&fields::normalize_room_code(s), fields::ROOM_CODE_LEN).to_string());
         let code = cx.new(|cx| TextField::new(spec, window, cx));
@@ -144,7 +166,7 @@ impl Home {
         })
         .detach();
         Self {
-            look, nickname, search_tip: TipState::hover(), droplet_tip: TipState::hover(), notice_tip: TipState::hover(), notice: None,
+            look, nickname, search_tip: TipState::hover(), droplet_tip: TipState::hover(), heard, heard_tip: TipState::hover(), notice_tip: TipState::hover(), notice: None,
             create, search, settings, code, entry_scale: Transition::new(1.0, 150, Easing::EASE),
         }
     }
@@ -212,7 +234,7 @@ impl Render for Home {
         let now = Instant::now();
         let f = self.entry_scale.value(now);
         let mut running = self.entry_scale.running(now);
-        for state in [&mut self.search_tip, &mut self.droplet_tip, &mut self.notice_tip] {
+        for state in [&mut self.search_tip, &mut self.droplet_tip, &mut self.heard_tip, &mut self.notice_tip] {
             running |= state.advance(now);
         }
         if running {
@@ -228,6 +250,14 @@ impl Render for Home {
         let find_notifying = find_notice.is_some() && self.notice_tip.visibility(now) > 0.0;
         let search_tip = (!find_notifying).then(|| tip(&self.search_tip, &hl_style, "공개된 구름 찾기", (92.0 * st.k, 80.0 * st.k), st.k, now).into_any_element());
         let droplet_tip = tip(&self.droplet_tip, &droplet_style, "설정", (35.0, 49.0), 1.0, now).into_any_element();
+        let heard = {
+            let style = TipStyle::surface(&t).place(Side::Above, Align::Start, 8.0);
+            let text = if cloudroom_core::soundcore::listening() { "눌러서 바꿔 듣기" } else { "설정에서 내 입력 소리 듣기를 켜야 들립니다" };
+            div().id("heard").absolute().left(px(18.0)).bottom(px(18.0))
+                .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.heard_tip))
+                .child(self.heard.clone())
+                .child(tip(&self.heard_tip, &style, text, HEARD, 1.0, now))
+        };
         // 코드 입력 상자 안의 점을 상자 가운데 기준으로 f배 한다.
         let (ecx, ecy) = (ENTRY.x + ENTRY.w / 2.0, ENTRY.y + ENTRY.h / 2.0);
         let ex = |x: f32| st.x(ecx + (ENTRY.x + x - ecx) * f);
@@ -274,5 +304,6 @@ impl Render for Home {
                 .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.droplet_tip))
                 .child(self.settings.clone())
                 .child(droplet_tip))
+            .child(heard)
     }
 }

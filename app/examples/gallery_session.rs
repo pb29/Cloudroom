@@ -320,7 +320,7 @@ fn scenes() -> Vec<Scene> {
             g.set_history(long_history(250), cx);
             g.chat_panel(cx).update(cx, |c, cx| c.scroll_to_top(cx));
         }),
-        scene("session_m3_speaking", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.spoke(1, cx))),
+        scene("session_m3_speaking", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.spoke(1, 0, cx))),
         scene("session_m3_host_hover_tip", room_with(3, 0, 0, false), |g, _, cx| g.session.update(cx, |s, cx| s.force_tips(Some("c-0"), None, false, cx))),
         scene("session_more_options_popup", room_with(3, 0, 0, false), move |g, _, cx| open_options(g, cx)),
         scene("session_more_options_popup_chat_on", room_with(3, 0, 0, true), move |g, _, cx| open_options(g, cx)),

@@ -81,6 +81,8 @@ pub struct Settings {
     pub use_24h: bool,
     /// 알파 키를 열에 따라 다른 소리로 낼지 여부.
     pub random_alpha_rows: bool,
+    /// 펜 움직임을 서버와 다른 사람에게 그대로 전송할지 여부.
+    pub share_pen_motion: bool,
     /// 떠나기로 나간 시각(ms).
     pub left_at: Option<i64>,
     /// 마지막으로 본 앱 버전.
@@ -186,6 +188,7 @@ impl Default for Settings {
             idle_minutes: 30,
             use_24h: false,
             random_alpha_rows: true,
+            share_pen_motion: false,
             left_at: None,
             last_seen_version: None,
             notification_sounds: BTreeMap::new(),
@@ -342,6 +345,7 @@ impl Settings {
             font: None,
             use_24h: false,
             random_alpha_rows: true,
+            share_pen_motion: false,
             log_enabled: false,
             input_log_enabled: false,
             ..std::mem::take(self)
@@ -470,7 +474,7 @@ mod tests {
         let mut expected = vec![
             "serverUrl", "username", "token", "isGuest", "nickname", "handle", "emoji", "emojiGuest", "theme", "systemTheme", "lightTheme", "darkTheme",
             "volume", "speakerDevice", "speakerDeviceName", "keyboardVolume", "mouseVolume", "tabletVolume", "keyboardSound", "mouseSound",
-            "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows",
+            "tabletSound", "listenSelf", "minimizeToTray", "menuBarOnlyOnClose", "idleMinutes", "use24h", "randomAlphaRows", "sharePenMotion",
             "leftAt", "lastSeenVersion", "notificationSounds", "resumeCode", "resumeKey", "seatReturns", "userVolumes", "othersUseMySounds",
             "spatialAudio", "channelBalanceEnabled", "channelBalance", "windowWidth", "windowHeight", "logEnabled", "inputLogEnabled",
             "mutedUsers", "roomTicket", "statsTicket", "gid", "pinPublic", "pinChat", "chatTrayNotify", "chatTaskbarFlash", "startWithSystem", "autoJoin", "runAsAdmin", "chatScale", "font",

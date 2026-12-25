@@ -179,6 +179,13 @@ fn main() {
 
                 scene(cx, T::System, false, &base);
                 shots.take(cx, &format!("settings_system__{theme}"), 600).await;
+                // 전송 방식의 도움말 팝업을 하나씩 연 모습.
+                let helps: Vec<_> = cx.update(|cx| gallery.read(cx).panel().read(cx).contents().system.read(cx).helps().cloned().collect());
+                for (i, help) in helps.iter().enumerate() {
+                    cx.update(|cx| help.update(cx, |h, cx| h.set_open(true, cx)));
+                    shots.take(cx, &format!("settings_system_help_{i}__{theme}"), 600).await;
+                    cx.update(|cx| help.update(cx, |h, cx| h.set_open(false, cx)));
+                }
                 let logging = |s: &mut Settings| {
                     base(s);
                     s.log_enabled = true;

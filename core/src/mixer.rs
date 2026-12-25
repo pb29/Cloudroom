@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{collections::VecDeque, sync::{Arc, OnceLock, atomic::{AtomicU32, Ordering}}};
 
 pub struct Decoded {
     pub rate: u32,
@@ -224,22 +224,6 @@ impl Reverb {
 
 impl Decoded {
     fn frames(&self) -> usize { self.data.len() / self.channels }
-
-    /// 크기가 고른 가운데 구간(프레임). 서서히 커지고 작아지는 앞뒤를 뺀다.
-    fn steady(&self) -> Range<usize> {
-        const WINDOW_SECONDS: f32 = 0.05;
-        let window = ((self.rate as f32 * WINDOW_SECONDS) as usize).max(1);
-        let levels: Vec<f32> = self.data.chunks_exact(window * self.channels).map(|part| (part.iter().map(|x| x * x).sum::<f32>() / part.len() as f32).sqrt()).collect();
-        let mut sorted = levels.clone();
-        sorted.sort_by(f32::total_cmp);
-        let Some(loud) = sorted.get(sorted.len() * 3 / 4) else { return 0..self.frames() };
-        let (mut best, mut start) = (0..0, 0);
-        for (index, level) in levels.iter().enumerate() {
-            if *level < loud * 0.7 { start = index + 1; }
-            else if index + 1 - start > best.len() { best = start..index + 1; }
-        }
-        best.start * window..best.end * window
-    }
 }
 
 /// 소리 하나를 앞으로 읽어 가는 자리.
@@ -272,31 +256,77 @@ impl Cursor {
     }
 }
 
-/// 이어지는 소리가 다음 소식 없이 유지되는 시간과, 조각을 겹치는 시간, 끝날 때 줄어드는 시간(초).
+/// 이어지는 소리가 다음 소식 없이 유지되는 시간과, 끝날 때 줄어드는 시간(초).
 const HOLD_SECONDS: f32 = 0.7;
-const CROSSFADE_SECONDS: f32 = 0.08;
 const RELEASE_SECONDS: f32 = 0.12;
 
-/// 펜을 긋는 동안 이어지는 소리. 첫 소리의 시작 부분을 한 번 내고, 여러 파일의 고른 가운데에서 매번 다른 조각을 골라 겹쳐 잇는다.
-struct Held {
+/// 이 컴퓨터의 펜이 움직이는 속도(가로, 세로). 입력 스레드가 쓰고 소리 스레드가 읽는다.
+pub(crate) struct PenMotion { velocity: [AtomicU32; 2], news: AtomicU32 }
+pub(crate) static PEN_MOTION: PenMotion = PenMotion { velocity: [AtomicU32::new(0), AtomicU32::new(0)], news: AtomicU32::new(0) };
+
+impl PenMotion {
+    pub(crate) fn set(&self, velocity: [f32; 2]) {
+        for (slot, value) in self.velocity.iter().zip(velocity) { slot.store(value.to_bits(), Ordering::Relaxed); }
+        self.news.fetch_add(1, Ordering::Relaxed);
+    }
+    pub(crate) fn get(&self) -> [f32; 2] { [0, 1].map(|axis| f32::from_bits(self.velocity[axis].load(Ordering::Relaxed))) }
+    pub(crate) fn news(&self) -> u32 { self.news.load(Ordering::Relaxed) }
+}
+
+/// 펜 움직임을 그대로 전송할 때 한 값이 맡는 시간(초).
+pub(crate) const MOTION_STEP: f32 = 0.025;
+/// 늦게 몰려온 움직임을 이만큼까지만 쌓아 둔다.
+const MOTION_QUEUE: usize = 12;
+
+/// 받은 펜 움직임: 차례를 기다리는 속도들, 지금 속도, 다음 값까지 남은 프레임, 획이 끝났는지.
+#[derive(Default)]
+struct Guided { waiting: VecDeque<[f32; 2]>, velocity: [f32; 2], left: usize, ended: bool }
+
+/// 속도(약 2mm를 1로 본 초속)와 방향(-1~1)이 소리에 주는 크기, 빠르기, 고음의 양.
+fn rubbing(speed: f32, lean: f32) -> (f32, f32, f32) {
+    let level = (speed / 25.0).sqrt().clamp(0.16, 1.5) * (speed * 2.0).min(1.0);
+    let pitch = (0.84 + 0.28 * (speed / 60.0).min(1.0).sqrt()) * (1.0 + 0.035 * lean);
+    let bright = (0.35 + (speed / 50.0).min(1.0).sqrt()) * 10f32.powf(0.15 * lean);
+    (level, pitch, bright)
+}
+
+/// 펜이 긋는 소리. 녹음에서 손 움직임을 지운 종이 결(paper/)을 잇고, 펜의 속도와 방향으로 크기와 음색을 바꾼다.
+/// 다른 사람의 펜은 움직임을 모르므로(무엇을 쓰는지 알 수 없게 보내지 않는다) 속도와 방향을 무작위로 정한다.
+/// 그 사람이 그대로 전송하기로 했으면 받은 움직임(`guided`)을 따라간다.
+struct Rub {
     owner: i64,
-    sounds: Vec<(Arc<Decoded>, Range<usize>)>,
-    /// 지금 조각과 남은 프레임, 겹쳐 들어오는 다음 조각.
-    current: (Cursor, usize),
-    incoming: Option<(Cursor, usize)>,
+    sounds: &'static [Arc<Decoded>],
+    /// 읽는 녹음과, 겹쳐 들어오는 다음 녹음과 그 뒤 지난 프레임.
+    current: (usize, Cursor),
+    incoming: Option<(usize, Cursor, f32)>,
     rate: f32,
     remaining: usize,
     envelope: f32,
+    /// 마지막으로 읽은 소식 번호와 그 뒤 지난 프레임.
+    news: (u32, usize),
+    /// 다른 사람의 펜: 무작위로 정한 속도와 방향, 다시 꺾기까지 남은 프레임.
+    guess: Option<(f32, f32, usize)>,
+    guided: Option<Guided>,
+    speed: f32,
+    lean: f32,
+    low: f32,
     random: u32,
 }
 
-impl Held {
-    fn new(owner: i64, sounds: Vec<Arc<Decoded>>, rate: f32, random: u32) -> Self {
-        let sounds: Vec<_> = sounds.into_iter().map(|sound| { let steady = sound.steady(); (sound, steady) }).collect();
-        let (first, steady) = &sounds[0];
-        let length = (steady.end as f32 / first.rate as f32 * rate) as usize;
-        let current = (Cursor::new(first.clone(), 0, rate), length);
-        Self { owner, current, incoming: None, rate, remaining: (HOLD_SECONDS * rate) as usize, envelope: 1.0, random: random | 1, sounds }
+impl Rub {
+    fn new(owner: i64, known: bool, rate: f32, random: u32) -> Self {
+        static SOUNDS: OnceLock<Vec<Arc<Decoded>>> = OnceLock::new();
+        let sounds = SOUNDS.get_or_init(|| [&include_bytes!("paper/1.wav")[..], include_bytes!("paper/2.wav"), include_bytes!("paper/3.wav")].into_iter().filter_map(|bytes| decode_wav(bytes).ok().map(Arc::new)).collect());
+        let first = random as usize / 8 % sounds.len();
+        let mut rub = Self { owner, sounds, current: (first, Cursor::new(sounds[first].clone(), 0, rate)), incoming: None, rate, remaining: (HOLD_SECONDS * rate) as usize, envelope: 1.0, news: (0, 0), guess: None, guided: None, speed: 0.0, lean: 0.0, low: 0.0, random: random | 1 };
+        if !known {
+            // 방향은 정한 데와 다른 데서 시작해 짧은 획에서도 흐르게 한다.
+            rub.lean = rub.below(2001) as f32 / 1000.0 - 1.0;
+            rub.guess();
+            // 서서히 커지면 힘없이 들리므로 처음부터 정한 속도로 시작한다.
+            rub.speed = rub.guess.map_or(0.0, |guess| guess.0);
+        }
+        rub
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -306,38 +336,70 @@ impl Held {
         self.random as usize % n.max(1)
     }
 
-    /// 고른 구간에서 0.2~0.4초짜리 조각을 아무 데나 고른다.
-    fn grain(&mut self) -> (Cursor, usize) {
-        let pick = self.below(self.sounds.len());
-        let (sound, steady) = self.sounds[pick].clone();
-        let shortest = (sound.rate as usize / 5).min(steady.len());
-        let length = shortest + self.below((sound.rate as usize * 2 / 5).min(steady.len()) - shortest + 1);
-        let start = steady.start + self.below(steady.len() - length + 1);
-        let frames = (length as f32 / sound.rate as f32 * self.rate) as usize;
-        (Cursor::new(sound, start, self.rate), frames)
+    /// 속도와 방향을 새로 정하고, 0.2~1초 뒤 아무 때나 다시 꺾는다. 실제로 꺾은 때는 받지 않는다.
+    fn guess(&mut self) {
+        let [speed, turn, wait] = [(); 3].map(|_| self.below(1001) as f32 / 1000.0);
+        // 꺾은 것이 들리도록 지금 방향에서 0.6 넘게 떨어진 곳으로 간다(-1~1을 고리처럼 돈다).
+        let lean = (self.lean + 1.0 + 0.6 + 0.8 * turn).rem_euclid(2.0) - 1.0;
+        self.guess = Some((36.0 + 24.0 * speed, lean, ((0.2 + 0.8 * wait) * self.rate) as usize));
+    }
+
+    /// 지금 따라갈 속도와 방향, 따라가는 데 걸리는 시간(초).
+    fn heading(&mut self) -> (f32, f32, [f32; 2]) {
+        if let Some(guided) = &mut self.guided {
+            if guided.left == 0 && let Some(next) = guided.waiting.pop_front() { (guided.velocity, guided.left) = (next, (MOTION_STEP * self.rate) as usize); }
+            guided.left = guided.left.saturating_sub(1);
+            let velocity = guided.velocity;
+            return self.along(velocity);
+        }
+        if let Some((speed, lean, left)) = &mut self.guess {
+            // 남은 시간으로 나누어 가면 다음에 꺾을 때까지 일정한 빠르기로 바뀐다.
+            let heading = (*speed, *lean, [(*left).max(1) as f32 / self.rate; 2]);
+            if *left <= 1 { self.guess(); } else { *left -= 1; }
+            return heading;
+        }
+        let news = PEN_MOTION.news();
+        self.news = if news == self.news.0 { (news, self.news.1 + 1) } else { (news, 0) };
+        // Linux는 펜이 멈추면 소식이 끊긴다.
+        let still = self.news.1 as f32 > 0.06 * self.rate;
+        self.along(if still { [0.0; 2] } else { PEN_MOTION.get() })
+    }
+
+    fn along(&self, [x, y]: [f32; 2]) -> (f32, f32, [f32; 2]) {
+        let speed = x.hypot(y);
+        // 오른쪽 아래로 그으면 1, 왼쪽 위로 그으면 -1. 거의 멈췄을 때는 방향을 바꾸지 않는다.
+        (speed, if speed > 1.0 { (x + y) / speed * std::f32::consts::FRAC_1_SQRT_2 } else { self.lean }, [0.015, 0.04])
     }
 
     fn next(&mut self) -> Option<(f32, f32)> {
         if self.remaining > 0 { self.remaining -= 1; } else { self.envelope -= 1.0 / (RELEASE_SECONDS * self.rate); }
         if self.envelope <= 0.0 { return None; }
-        let fade = (CROSSFADE_SECONDS * self.rate) as usize;
-        let (mut left, mut right) = self.current.0.next().unwrap_or_default();
-        if self.current.1 <= fade {
-            if self.incoming.is_none() { self.incoming = Some(self.grain()); }
-            let (out, into) = (self.current.1 as f32 / fade as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-            if let Some((cursor, frames)) = &mut self.incoming {
-                let (l, r) = cursor.next().unwrap_or_default();
-                *frames = frames.saturating_sub(1);
-                (left, right) = (left * out + l * into, right * out + r * into);
-            }
+        let (speed, lean, follow) = self.heading();
+        self.speed += (speed - self.speed) / (follow[0] * self.rate);
+        self.lean += (lean - self.lean) / (follow[1] * self.rate);
+        let (level, pitch, bright) = rubbing(self.speed, self.lean);
+        let rate = self.rate;
+        let read = |cursor: &mut Cursor| { cursor.step = cursor.sound.rate as f64 / rate as f64 * pitch as f64; cursor.next().unwrap_or_default().0 };
+        let (fade, mut value) = (0.1 * rate, read(&mut self.current.1));
+        if let Some((_, cursor, passed)) = &mut self.incoming {
+            let (into, out) = ((*passed / fade).min(1.0) * std::f32::consts::FRAC_PI_2).sin_cos();
+            value = value * out + read(cursor) * into;
+            *passed += 1.0;
+        } else if (self.current.1.sound.frames() as f64 - self.current.1.position) / self.current.1.step <= fade as f64 * 1.4 {
+            // 방금 쓴 녹음은 피하고, 앞쪽 아무 데서나 시작해 끝까지 읽는다.
+            let pick = (self.current.0 + 1 + self.below(self.sounds.len() - 1)) % self.sounds.len();
+            let sound = self.sounds[pick].clone();
+            let start = sound.rate as usize / 10 + self.below(sound.frames() / 4);
+            self.incoming = Some((pick, Cursor::new(sound, start, rate), 0.0));
         }
-        self.current.1 = self.current.1.saturating_sub(1);
-        if self.current.1 == 0 && let Some(next) = self.incoming.take() { self.current = next; }
-        Some((left * self.envelope, right * self.envelope))
+        if let Some((pick, cursor, _)) = self.incoming.take_if(|next| next.2 >= fade) { self.current = (pick, cursor); }
+        self.low += (value - self.low) * (1.0 - (-std::f32::consts::TAU * 2500.0 / rate).exp());
+        let value = (self.low + (value - self.low) * bright) * level * self.envelope;
+        Some((value, value))
     }
 }
 
-enum Source { Once(Cursor), Held(Held) }
+enum Source { Once(Cursor), Rub(Rub) }
 
 pub struct Voice {
     source: Source,
@@ -354,9 +416,9 @@ impl Voice {
         Self::with_source(source, device_rate, gain, placement)
     }
 
-    /// `owner`가 긋는 동안 이어지는 소리. `sounds`의 첫 소리로 시작한다.
-    pub fn held(owner: i64, sounds: Vec<Arc<Decoded>>, device_rate: u32, gain: f32, placement: Placement, random: u32) -> Self {
-        Self::with_source(Source::Held(Held::new(owner, sounds, device_rate.max(1) as f32, random)), device_rate, gain, placement)
+    /// `owner`의 긋는 소리. `known`이면 이 컴퓨터의 펜 움직임을 따라가고, 아니면 무작위로 바뀐다.
+    pub fn rubbed(owner: i64, known: bool, device_rate: u32, gain: f32, placement: Placement, random: u32) -> Self {
+        Self::with_source(Source::Rub(Rub::new(owner, known, device_rate.max(1) as f32, random)), device_rate, gain, placement)
     }
 
     fn with_source(source: Source, device_rate: u32, gain: f32, placement: Placement) -> Self {
@@ -366,19 +428,33 @@ impl Voice {
 
     /// `owner`의 이어지는 소리를 더 유지한다. 그런 소리가 없거나 이미 줄어들고 있으면 false.
     pub fn extend(&mut self, owner: i64) -> bool {
-        let Source::Held(held) = &mut self.source else { return false };
-        if held.owner != owner || held.envelope < 1.0 || held.remaining == 0 { return false; }
-        held.remaining = (HOLD_SECONDS * held.rate) as usize;
+        let Source::Rub(rub) = &mut self.source else { return false };
+        if rub.owner != owner || rub.remaining == 0 || rub.guided.as_ref().is_some_and(|guided| guided.ended) { return false; }
+        rub.remaining = (HOLD_SECONDS * rub.rate) as usize;
         true
     }
 
     /// `owner`의 이어지는 소리를 부드럽게 끝낸다.
     pub fn release(&mut self, owner: i64) {
-        if let Source::Held(held) = &mut self.source && held.owner == owner { held.remaining = 0; }
+        if let Source::Rub(rub) = &mut self.source && rub.owner == owner {
+            // 받아 둔 움직임이 남았으면 마저 들려주고 끝낸다.
+            rub.remaining = rub.guided.as_mut().map_or(0, |guided| { guided.ended = true; guided.left + guided.waiting.len() * (MOTION_STEP * rub.rate) as usize });
+        }
+    }
+
+    /// `owner`의 긋는 소리에 받은 펜 움직임을 이어 준다. 그런 소리가 없으면 false.
+    pub fn guide(&mut self, owner: i64, velocities: &[[f32; 2]]) -> bool {
+        let Source::Rub(rub) = &mut self.source else { return false };
+        if rub.owner != owner || rub.remaining == 0 || rub.guided.as_ref().is_some_and(|guided| guided.ended) { return false; }
+        let guided = rub.guided.get_or_insert_default();
+        guided.waiting.extend(velocities);
+        let late = guided.waiting.len().saturating_sub(MOTION_QUEUE);
+        guided.waiting.drain(..late);
+        true
     }
 
     fn next_frame(&mut self) -> Option<(f32, f32, f32)> {
-        let frame = match &mut self.source { Source::Once(cursor) => cursor.next(), Source::Held(held) => held.next() };
+        let frame = match &mut self.source { Source::Once(cursor) => cursor.next(), Source::Rub(rub) => rub.next() };
         let Some((left, right)) = frame else {
             if self.tail == 0 {
                 return None;
@@ -445,35 +521,67 @@ mod tests {
     }
 
     #[test]
-    fn a_held_sound_stays_even_until_released() {
-        // 앞뒤 0.2초가 서서히 커지고 작아지는 0.8초짜리 잡음 둘
-        let noise = |mut seed: u32| {
-            let samples: Vec<i16> = (0..35280).map(|i| {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                (((seed >> 16) as i16 / 8) as f32 * (i.min(35280 - i) as f32 / 8820.0).min(1.0)) as i16
-            }).collect();
-            Arc::new(decode_wav(&wav(44100, 1, &samples)).unwrap())
+    fn someone_elses_pen_turns_at_random_times() {
+        // 0.3초마다 신호가 6초 동안 올 때, 0.01초마다의 방향과 꺾은 때
+        let stroke = |random| {
+            let mut voice = Voice::rubbed(2, false, 48000, 1.0, Placement::default(), random);
+            let (mut leans, mut turns, mut target) = (Vec::new(), Vec::new(), None);
+            for tick in 0..600 {
+                if tick % 30 == 29 { assert!(voice.extend(2)); }
+                for _ in 0..480 { assert!(voice.next_frame().is_some()); }
+                let Source::Rub(rub) = &voice.source else { panic!() };
+                leans.push(rub.lean);
+                let next = rub.guess.map(|guess| guess.1);
+                if target.replace(next).is_some_and(|before| before != next) { turns.push(tick); }
+            }
+            (leans, turns)
         };
-        let sounds = vec![noise(1), noise(2)];
-        let steady = sounds[0].steady();
-        assert!(steady.start > 4000 && steady.end < 31500 && steady.len() > 17000, "{steady:?}");
-        let mut voices = vec![Voice::held(3, sounds, 48000, 1.0, Placement::default(), 7)];
-        let level = |voices: &mut Vec<Voice>| ((0..4800).map(|_| mix_frame(voices).0.powi(2)).sum::<f32>() / 4800.0).sqrt();
-        let levels: Vec<f32> = (0..50).map(|_| { assert!(voices[0].extend(3)); level(&mut voices) }).collect();
-        let (low, high) = levels[3..].iter().fold((f32::MAX, 0.0f32), |(low, high), x| (low.min(*x), high.max(*x)));
-        assert!(high / low < 1.35, "5초 동안 크기가 고르다: {low} {high}");
-        assert!(!voices[0].extend(4), "다른 사람의 소리");
-        voices[0].release(3);
-        assert!(!voices[0].extend(3));
-        level(&mut voices);
-        level(&mut voices);
-        assert!(voices.is_empty(), "떼면 0.12초 뒤 끝난다");
+        assert_ne!(stroke(7).1, stroke(123456).1);
+        for random in [7, 99, 5555, 123456] {
+            let (leans, turns) = stroke(random);
+            assert!((6..=20).contains(&turns.len()), "{turns:?}");
+            assert!(turns.windows(2).all(|pair| (19..=102).contains(&(pair[1] - pair[0]))), "{turns:?}");
+            assert!(turns.iter().any(|tick| tick % 30 != 29), "신호가 온 때와 상관없이 꺾는다: {turns:?}");
+            // 다음에 꺾을 때까지 일정한 빠르기로 바뀐다.
+            assert!(leans.iter().all(|lean| lean.abs() <= 1.001) && leans.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.08), "{leans:?}");
+            for pair in turns.windows(2) {
+                let steps: Vec<f32> = leans[pair[0] + 1..pair[1] - 1].windows(2).map(|pair| pair[1] - pair[0]).collect();
+                assert!(steps.iter().all(|step| (step - steps[0]).abs() < 0.002), "{steps:?}");
+            }
+        }
     }
 
     #[test]
-    fn a_held_sound_ends_without_news() {
-        let sound = Arc::new(decode_wav(&wav(44100, 1, &vec![8192; 22050])).unwrap());
-        let mut voices = vec![Voice::held(1, vec![sound], 48000, 1.0, Placement::default(), 7)];
+    fn someone_elses_short_stroke_is_as_strong_as_mine() {
+        let loudness = |known| {
+            let mut voice = Voice::rubbed(2, known, 48000, 1.0, Placement::default(), 7);
+            let sum: f32 = (0..7200).map(|_| { if known { PEN_MOTION.set([40.0, 30.0]); } voice.next_frame().unwrap().0.powi(2) }).sum();
+            10.0 * (sum / 7200.0).log10()
+        };
+        let (mine, theirs) = (loudness(true), loudness(false));
+        assert!((mine - theirs).abs() < 3.0, "{mine} {theirs}");
+    }
+
+    #[test]
+    fn a_shared_pen_follows_its_motion_to_the_end() {
+        let mut voice = Voice::rubbed(2, false, 48000, 1.0, Placement::default(), 7);
+        let lean = |voice: &Voice| { let Source::Rub(rub) = &voice.source else { panic!() }; rub.lean };
+        assert!(!voice.guide(3, &[[30.0, 30.0]]), "다른 사람의 움직임");
+        // 오른쪽 아래로 0.1초, 이어서 왼쪽 위로 0.2초
+        assert!(voice.guide(2, &[[30.0, 30.0]; 4]));
+        for _ in 0..4800 { voice.next_frame(); }
+        assert!(lean(&voice) > 0.8, "{}", lean(&voice));
+        assert!(voice.guide(2, &[[-30.0, -30.0]; 8]));
+        voice.release(2);
+        assert!(!voice.extend(2) && !voice.guide(2, &[[1.0, 1.0]]), "끝난 획은 다음 획과 잇지 않는다");
+        for _ in 0..9500 { assert!(voice.next_frame().is_some()); }
+        assert!(lean(&voice) < -0.8, "{}", lean(&voice));
+        assert!((0..7000).any(|_| voice.next_frame().is_none()));
+    }
+
+    #[test]
+    fn a_rubbed_sound_ends_without_news() {
+        let mut voices = vec![Voice::rubbed(1, false, 48000, 1.0, Placement::default(), 7)];
         let frames = (0..96000).take_while(|_| { mix_frame(&mut voices); !voices.is_empty() }).count();
         assert!((38000..40500).contains(&frames), "{frames}");
     }

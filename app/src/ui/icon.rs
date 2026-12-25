@@ -36,6 +36,8 @@ pub enum Icon {
     Speaker3,
     /// 빗금이 그어진 스피커.
     SpeakerMuted,
+    /// 도움말의 물음표 (viewBox 20, 선 2). 글꼴과 상관없이 원 가운데에 오게 도형으로 그린다.
+    Question,
 }
 
 /// 스피커 아이콘. group은 전체를, body는 몸통을 가로로 옮기는 양이고 extra는 물결이나 빗금이다 (main.js L853-869).
@@ -77,6 +79,7 @@ impl Icon {
             Self::Speaker2 => speaker_svg!("1.1", "0", r#"<path d="M14.6,9.2 C15.6,10.9 15.6,13.1 14.6,14.8"/><path d="M17.6,6.6 C19.8,9.9 19.8,14.1 17.6,17.4"/>"#),
             Self::Speaker3 => speaker_svg!("-1.4", "0", r#"<path d="M14.6,9.2 C15.6,10.9 15.6,13.1 14.6,14.8"/><path d="M17.6,6.6 C19.8,9.9 19.8,14.1 17.6,17.4"/><path d="M21.3,4.2 C24.3,8.8 24.3,15.2 21.3,19.8"/>"#),
             Self::SpeakerMuted => speaker_svg!("0", "2.5", r#"<path d="M5.7,4.6 L19.5,18.6"/>"#),
+            Self::Question => stroke_svg!("0 0 20 20", "2", r#"<path d="M7.3 7.6a2.7 2.7 0 1 1 4.3 2.175C10.5 10.6 10 11.1 10 12M10 15.1h.01"/>"#),
             Self::Close => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><path d="M12 12 24 24M24 12 12 24" fill="none" stroke="black" stroke-width="4.4"/></svg>"#,
             Self::DropletX => r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 49"><path d="M12 25 24 37M24 25 12 37" fill="none" stroke="black" stroke-width="4.4"/></svg>"#,
         }
@@ -137,7 +140,7 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn sources_are_single_svg_documents() {
-        for i in [Icon::Arrow, Icon::Search, Icon::Eye, Icon::EyeOff, Icon::Chevron, Icon::Droplet, Icon::DropletX, Icon::Close, Icon::Leave, Icon::Send, Icon::CalmTail, Icon::Speaker0, Icon::Speaker1, Icon::Speaker2, Icon::Speaker3, Icon::SpeakerMuted] {
+        for i in [Icon::Arrow, Icon::Search, Icon::Eye, Icon::EyeOff, Icon::Chevron, Icon::Droplet, Icon::DropletX, Icon::Close, Icon::Leave, Icon::Send, Icon::CalmTail, Icon::Speaker0, Icon::Speaker1, Icon::Speaker2, Icon::Speaker3, Icon::SpeakerMuted, Icon::Question] {
             let s = i.source();
             assert!(s.starts_with("<svg xmlns=") && s.ends_with("</svg>"), "{i:?}");
             assert_eq!(s.matches("<svg").count(), 1, "{i:?}");

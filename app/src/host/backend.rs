@@ -66,6 +66,7 @@ pub trait Backend {
     fn set_sound_state(&self, audio: &sounds::AudioSettings, room: &RoomState);
     fn set_split_clicks(&self, kinds: Vec<u8>);
     fn set_random_alpha_rows(&self, enabled: bool);
+    fn set_share_pen_motion(&self, enabled: bool);
 
     // ----- 시스템 -----
 
@@ -226,6 +227,10 @@ impl Backend for CoreBackend {
 
     fn set_random_alpha_rows(&self, enabled: bool) {
         core::set_random_alpha_rows(enabled);
+    }
+
+    fn set_share_pen_motion(&self, enabled: bool) {
+        core::set_share_pen_motion(enabled);
     }
 
     fn set_chat_alerts(&self, tray: bool, flash: bool) {

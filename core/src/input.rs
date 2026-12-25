@@ -1,5 +1,5 @@
 #[cfg(target_os = "macos")]
-use rdev::{Button, Event, EventType, Key};
+use rdev::{Button, Key};
 #[cfg(target_os = "linux")]
 use crate::linux_input::{Button, Event, EventType, Key, listen};
 use serde::Serialize;
@@ -7,7 +7,6 @@ use std::{collections::{HashMap, HashSet}, sync::{LazyLock, Mutex}};
 #[cfg(not(windows))]
 use std::{sync::Arc, time::{Duration, Instant}};
 use crate::shim::{AppHandle, Emitter};
-#[cfg(any(windows, target_os = "linux"))]
 use crate::soundcore::{PEN_STROKE, PEN_STROKE_END, PEN_STROKE_ON};
 #[cfg(not(windows))]
 use std::sync::mpsc;
@@ -15,7 +14,7 @@ use std::sync::mpsc;
 use std::sync::OnceLock;
 // rdev's macOS listener calls main-thread-only keyboard layout APIs off the main thread and aborts.
 #[cfg(target_os = "macos")]
-use crate::macos_input::listen;
+use crate::macos_input::{Event, EventType, listen};
 
 // 마우스 클릭 소리: 짧게 누르면 일반 클릭 소리 하나만, 이 시간 넘게 누르고 있으면 누름(hold)·뗌(release) 소리를 각각 낸다.
 const HOLD_AFTER_MS: u64 = 150;
@@ -78,11 +77,10 @@ struct PenDeviceState {
     app: AppHandle,
 }
 
-/// 펜이 닿은 뒤 이만큼(mm) 움직이면 긋기로 본다. 콕 찍을 때도 1mm쯤은 미끄러진다.
+/// 펜의 움직임을 재는 단위(mm). 속도는 이것을 1로 보고, 긋기로 볼 거리는 이것의 배수로 정한다.
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) const PEN_STROKE_MM: f64 = 2.0;
 /// 실제 크기를 모를 때는 좌표 범위의 이만큼(1/64)을 쓴다.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) const PEN_STROKE_PART: u32 = 64;
 
 /// 좌표 범위와 HID가 알리는 실제 길이(단위, 10의 지수)로 긋기로 볼 거리를 구한다.
@@ -94,18 +92,14 @@ fn stroke_distance(range: u32, physical: i32, units: u32, exponent: u32) -> u32 
 }
 
 /// 소식이 이만큼 끊긴 접촉은 끝난 것으로 본다. 닿아 있는 펜은 가만히 있어도 계속 보고한다.
-#[cfg(any(windows, target_os = "linux"))]
 const PEN_STALE: std::time::Duration = std::time::Duration::from_secs(1);
 /// 긋는 중이라고 알리는 간격과, 이만큼 움직이지 않으면 멈춘 것으로 보는 시간.
-#[cfg(any(windows, target_os = "linux"))]
 const PEN_TELL: std::time::Duration = std::time::Duration::from_millis(300);
-#[cfg(any(windows, target_os = "linux"))]
-const PEN_STOPPED: std::time::Duration = std::time::Duration::from_millis(120);
+/// 천천히 그으면 좌표가 드문드문 바뀌므로, 짧게 잡으면 다른 사람에게 소리가 끊겨 들린다.
+const PEN_STOPPED: std::time::Duration = std::time::Duration::from_millis(300);
 /// 마우스 모드의 펜에 붙이는 장치 번호.
-#[cfg(any(windows, target_os = "linux"))]
 const PEN_AS_MOUSE: usize = 0;
 
-#[cfg(any(windows, target_os = "linux"))]
 struct PenContact {
     device: usize,
     start: Option<(u32, u32)>,
@@ -116,18 +110,35 @@ struct PenContact {
     told: Option<std::time::Instant>,
 }
 
+/// 닿은 펜의 움직임. 긋기로 볼 거리(약 2mm)를 1로 본 초속을 0.04초쯤 고르게 해서 소리 엔진에 알린다.
+#[derive(Default)]
+struct PenMotion { last: Option<((u32, u32), std::time::Instant)>, velocity: [f32; 2] }
+
+impl PenMotion {
+    fn update(&mut self, position: Option<(u32, u32)>, stroke: [u32; 2], now: std::time::Instant) {
+        // 좌표를 모르면 보통 속도로 긋는 것으로 본다.
+        let Some(to) = position else { return crate::mixer::PEN_MOTION.set([25.0, 0.0]) };
+        if let Some((from, then)) = self.last.replace((to, now)) {
+            let passed = now.duration_since(then).as_secs_f32().max(0.0002);
+            let follow = 1.0 - (-passed / 0.04).exp();
+            let moved = [to.0 as f32 - from.0 as f32, to.1 as f32 - from.1 as f32];
+            for axis in 0..2 { self.velocity[axis] += (moved[axis] / stroke[axis].max(1) as f32 / passed - self.velocity[axis]) * follow; }
+        }
+        crate::mixer::PEN_MOTION.set(self.velocity);
+    }
+}
+
 /// 지금 닿아 있는 펜. 한 펜을 드라이버가 여러 장치로 알릴 수 있어서, 먼저 알린 장치만 따른다.
-#[cfg(any(windows, target_os = "linux"))]
 #[derive(Default)]
 pub(crate) struct Pens {
     contact: Option<PenContact>,
+    motion: PenMotion,
     // 펜 장치가 마지막으로 알린 때(띄운 상태 포함)
     reported: Option<std::time::Instant>,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 impl Pens {
-    /// 펜 상태 하나를 받아 낼 소리를 돌려준다. 닿을 때 32, 그 뒤 처음 `stroke`만큼 움직였을 때 33, 긋는 동안 34, 멈추거나 떼면 35.
+    /// 펜 상태 하나를 받아 낼 소리를 돌려준다. 닿을 때 32, 그 뒤 처음 `stroke`(약 2mm)의 1.25배를 움직였을 때 33, 긋는 동안 34, 멈추거나 떼면 35.
     pub(crate) fn update(&mut self, device: usize, touching: bool, position: Option<(u32, u32)>, stroke: [u32; 2], now: std::time::Instant) -> Option<u8> {
         // 펜 장치가 직접 알리는 동안에는 펜을 뗄 때 Windows가 덧붙이는 마우스 클릭을 무시한다.
         if device != PEN_AS_MOUSE {
@@ -138,6 +149,7 @@ impl Pens {
         // Linux는 펜이 가만히 있으면 알리지 않는다.
         self.contact.take_if(|contact| cfg!(windows) && now.duration_since(contact.seen) > PEN_STALE);
         let Some(contact) = &mut self.contact else {
+            self.motion = PenMotion { last: position.map(|position| (position, now)), ..Default::default() };
             self.contact = touching.then_some(PenContact { device, start: position, stroked: false, seen: now, moved: now, told: None });
             return touching.then_some(32);
         };
@@ -146,9 +158,12 @@ impl Pens {
             return self.contact.take().and_then(|contact| contact.told).map(|_| PEN_STROKE_END);
         }
         contact.seen = now;
+        // 맥은 가로세로 좌표의 실제 길이가 같다.
+        self.motion.update(position, if cfg!(target_os = "macos") { [stroke[0]; 2] } else { stroke }, now);
         contact.start = contact.start.or(position);
-        // 긋기로 본 뒤에는 조금만 움직여도 긋는 중이고, 기준점이 펜을 따라간다.
-        let stroke = if contact.stroked { stroke.map(|distance| (distance / 8).max(1)) } else { stroke };
+        // 콕 찍을 때도 2mm쯤은 미끄러져서 2.5mm부터 긋기로 본다. 긋는 중에는 조금만 움직여도 이어지고, 기준점이 펜을 따라간다.
+        // 멈춘 뒤에는 누르고 있는 손이 밀리거나 떼면서 미끄러져도 소리가 반복되지 않게 1mm부터 다시 긋기로 본다.
+        let stroke = stroke.map(|distance| if !contact.stroked { distance * 5 / 4 } else if contact.told.is_none() { distance / 2 } else { (distance / 8).max(1) });
         let moved = contact.start.zip(position).is_some_and(|(from, to)| from.0.abs_diff(to.0) >= stroke[0] || from.1.abs_diff(to.1) >= stroke[1]);
         if moved { (contact.start, contact.moved) = (position, now); }
         if !contact.stroked {
@@ -163,6 +178,9 @@ impl Pens {
             _ => { contact.told = Some(now); Some(PEN_STROKE_ON) }
         }
     }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn velocity(&self) -> [f32; 2] { self.motion.velocity }
 
     /// 펜이 마우스인 척 만든 클릭을 누르고 있는지.
     #[cfg(windows)]
@@ -248,6 +266,19 @@ pub unsafe fn register_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, app
     } else {
         crate::diagnostic_log("Windows Raw Input registered for keyboard, mouse, and digitizer pen with RIDEV_INPUTSINK");
     }
+}
+
+/// WM_INPUT으로 읽은 `read` 바이트에서 HID 보고들과 보고 하나의 크기를 꺼낸다.
+// RAWHID는 보고의 첫 바이트까지만 담는 구조체라, 복사하면 그 뒤가 잘린다. 읽어 온 버퍼에서 바로 꺼낸다.
+#[cfg(windows)]
+fn hid_reports(buffer: &[usize], read: usize) -> Option<(&[u8], usize)> {
+    use windows_sys::Win32::UI::Input::{RAWHID, RAWINPUT};
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(buffer).min(read)) };
+    let hid = bytes.get(std::mem::offset_of!(RAWINPUT, data)..)?;
+    let number = |at: usize| Some(u32::from_ne_bytes(hid.get(at..at + 4)?.try_into().ok()?) as usize);
+    let (size, count) = (number(std::mem::offset_of!(RAWHID, dwSizeHid))?, number(std::mem::offset_of!(RAWHID, dwCount))?);
+    let reports = hid.get(std::mem::offset_of!(RAWHID, bRawData)..)?.get(..size.checked_mul(count)?)?;
+    (!reports.is_empty()).then_some((reports, size))
 }
 
 #[cfg(windows)]
@@ -357,7 +388,8 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         // 마우스 모드의 펜. Huion은 장치 없이 MOUSE_VIRTUAL_DESKTOP을 붙여 보내고, 와콤은 타블렛에 딸린 마우스 장치가 절대 좌표(MOUSE_MOVE_ABSOLUTE)로 보낸다.
         let from_pen = if device_id == 0 { mouse.usFlags & 0x02 != 0 } else { mouse.usFlags & 0x01 != 0 && *state.pen_mice.entry(device_id).or_insert_with(|| is_pen_mouse(device_id)) };
         if from_pen && (flags & 0x0003 != 0 || state.pens.is_mouse_down()) {
-            let position = (mouse.usFlags & 0x01 != 0).then_some((mouse.lLastX as u32, mouse.lLastY as u32));
+            // 누르는 순간의 좌표는 커서가 있던 자리라서, 쓰면 새 자리를 콕 찍기만 해도 멀리 그은 것으로 보인다.
+            let position = (mouse.usFlags & 0x01 != 0 && flags & 0x0001 == 0).then_some((mouse.lLastX as u32, mouse.lLastY as u32));
             let kind = state.pens.update(PEN_AS_MOUSE, flags & 0x0002 == 0, position, [0x10000 / PEN_STROKE_PART; 2], std::time::Instant::now());
             let app = state.app.clone();
             drop(state);
@@ -390,10 +422,7 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
     if raw.header.dwType != RIM_TYPEHID {
         return;
     }
-    let hid = unsafe { raw.data.hid };
-    if hid.dwSizeHid == 0 || hid.dwCount == 0 {
-        return;
-    }
+    let Some((report_bytes, report_size)) = hid_reports(&aligned, read as usize) else { return };
     let mut state = match state_lock.lock() {
         Ok(state) => state,
         Err(_) => return,
@@ -431,13 +460,6 @@ pub unsafe fn handle_raw_input(lparam: windows_sys::Win32::Foundation::LPARAM) {
         Some((bytes, stroke)) => (bytes.as_ptr() as isize, *stroke),
         None => return,
     };
-    let report_bytes = unsafe {
-        std::slice::from_raw_parts(
-            std::ptr::addr_of!(hid.bRawData),
-            (hid.dwSizeHid as usize).saturating_mul(hid.dwCount as usize),
-        )
-    };
-    let report_size = hid.dwSizeHid as usize;
     let mut emitted_kinds = Vec::new();
     for report in report_bytes.chunks_exact(report_size) {
         let mut usages = [0u16; 64];
@@ -572,6 +594,9 @@ fn emit_input(app: &AppHandle, kind: u8) {
 #[cfg(not(windows))]
 enum HookOutput {
     Input(u8),
+    /// 소리 없이 입력이 있었다는 것만 알린다. (자리비움 판단)
+    #[cfg(target_os = "macos")]
+    Quiet,
     Log(String),
 }
 
@@ -595,6 +620,8 @@ pub fn start(app: AppHandle) {
             while let Ok(output) = output_rx.recv() {
                 match output {
                     HookOutput::Input(kind) => emit_input(&dispatch_app, kind),
+                    #[cfg(target_os = "macos")]
+                    HookOutput::Quiet => crate::soundcore::note_input(&dispatch_app),
                     HookOutput::Log(message) => crate::input_log(message),
                 }
             }
@@ -631,6 +658,8 @@ pub fn start(app: AppHandle) {
                             }
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    EventType::Scroll => { let _ = output_tx.send(HookOutput::Quiet); }
                     _ => {}
                 }
                 let defer_mouse_down = matches!(&event.event_type, EventType::ButtonPress(button)
@@ -712,10 +741,9 @@ fn classify(event: &EventType) -> Option<(Option<u8>, bool, Option<String>)> {
         EventType::ButtonPress(button) => (Some(mouse_down(*button)?), true),
         EventType::ButtonRelease(button) => (mouse_release(*button), false),
         EventType::Wheel { .. } => return Some((Some(2), true, None)),
-        #[cfg(target_os = "linux")]
         EventType::Pen(kind) => return Some((Some(*kind), true, None)),
         #[cfg(target_os = "macos")]
-        _ => return None,
+        EventType::Scroll => return None,
     };
     let id = match event {
         EventType::KeyPress(key) | EventType::KeyRelease(key) => Some(format!("key:{key:?}")),
@@ -863,6 +891,29 @@ mod pen_tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
+    fn hid_reports_are_read_whole() {
+        // 머리(24바이트) 뒤에 12바이트짜리 보고 두 개.
+        let mut bytes = vec![0u8; 24];
+        bytes.extend([12u32, 2].iter().flat_map(|number| number.to_ne_bytes()));
+        bytes.extend(1..=24u8);
+        let buffer: Vec<usize> = bytes.as_chunks::<8>().0.iter().map(|chunk| usize::from_ne_bytes(*chunk)).collect();
+        assert_eq!(hid_reports(&buffer, 56), Some((&(1..=24u8).collect::<Vec<_>>()[..], 12)));
+        // 덜 읽은 보고는 쓰지 않는다.
+        assert_eq!(hid_reports(&buffer, 55), None);
+        assert_eq!(hid_reports(&buffer, 24), None);
+    }
+
+    #[test]
+    fn pen_without_a_landing_position_measures_from_the_next_one() {
+        let (mut pens, now) = (Pens::default(), std::time::Instant::now());
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, None, [1024; 2], now), Some(32));
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, Some((40000, 30000)), [1024; 2], now), None);
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, Some((41000, 30000)), [1024; 2], now), None);
+        assert_eq!(pens.update(PEN_AS_MOUSE, true, Some((41280, 30000)), [1024; 2], now), Some(33));
+    }
+
+    #[test]
     fn stroke_distance_is_two_millimetres() {
         // 와콤 147.2x92mm, Huion 8x5인치, 크기를 알리지 않는 장치
         assert_eq!([stroke_distance(32767, 14720, 0x11, 13), stroke_distance(32767, 9200, 0x11, 13)], [445, 712]);
@@ -876,6 +927,7 @@ mod pen_tests {
         assert_eq!(pens.update(7, false, Some((500, 500)), [256; 2], now), None);
         assert_eq!(pens.update(7, true, Some((500, 500)), [256; 2], now), Some(32));
         assert_eq!(pens.update(7, true, Some((583, 366)), [256; 2], now), None);
+        assert_eq!(pens.update(7, true, Some((790, 220)), [256; 2], now), None);
         assert_eq!(pens.update(7, false, Some((583, 366)), [256; 2], now), None);
         // 긋기: 충분히 움직인 순간 한 번만 난다.
         assert_eq!(pens.update(7, true, Some((500, 500)), [256; 2], now), Some(32));
@@ -885,11 +937,12 @@ mod pen_tests {
         let at = |ms| now + std::time::Duration::from_millis(ms);
         assert_eq!(pens.update(7, true, Some((3000, 500)), [256; 2], at(290)), None);
         assert_eq!(pens.update(7, true, Some((3100, 500)), [256; 2], at(310)), Some(34));
-        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(400)), None);
-        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(440)), Some(35));
+        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(600)), None);
+        assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(620)), Some(35));
         assert_eq!(pens.update(7, true, Some((3101, 500)), [256; 2], at(700)), None);
-        assert_eq!(pens.update(7, true, Some((3200, 500)), [256; 2], at(710)), Some(34));
-        assert_eq!(pens.update(7, false, Some((3200, 500)), [256; 2], at(720)), Some(35));
+        assert_eq!(pens.update(7, true, Some((3200, 500)), [256; 2], at(705)), None);
+        assert_eq!(pens.update(7, true, Some((3300, 500)), [256; 2], at(710)), Some(34));
+        assert_eq!(pens.update(7, false, Some((3300, 500)), [256; 2], at(720)), Some(35));
     }
 
     #[test]

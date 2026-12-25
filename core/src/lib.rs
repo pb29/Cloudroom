@@ -38,8 +38,10 @@ pub(crate) fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 // 서버와 주고받는 입력 프레임 형식. 접속할 때 cloudroom-v2(세기 없는 형식)와 cloudroom-v1(옛 형식)을 함께 제안하고, 서버가 고른 쪽을 따른다.
 //  - v1: 보낼 때 [종류, 세기], 받을 때 [자리, 종류, 세기]
 //  - v2: 보낼 때 [종류], 받을 때 [자리, 종류]
+//  - v3: v2에 펜 움직임(보낼 때 [36, (가로, 세로)*], 받을 때 앞에 자리)이 더 있다.
 // 세기는 쓰이지 않는 값(항상 255)이다. 그 아래 소리·화면 코드는 계속 [자리, 종류, 세기]로 다루므로 연결 경계에서만 바꾼다.
 static COMPACT_EVENTS: AtomicBool = AtomicBool::new(false);
+static MOTION_EVENTS: AtomicBool = AtomicBool::new(false);
 const EVENT_VELOCITY: u8 = 255;
 
 // 서버가 v2로 보낸 [자리, 종류]들을 [자리, 종류, 세기]로 펼친다. (끝에 남는 한 바이트는 버린다)
@@ -331,6 +333,11 @@ pub fn set_random_alpha_rows(enabled: bool) {
     RANDOM_ALPHA_ROWS.store(enabled, Ordering::Relaxed);
 }
 
+/// 펜 움직임을 서버와 다른 사람에게 그대로 전송할지.
+pub fn set_share_pen_motion(enabled: bool) {
+    soundcore::SHARE_PEN_MOTION.store(enabled, Ordering::Relaxed);
+}
+
 pub fn set_input_logging(enabled: bool) {
     INPUT_LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
 }
@@ -518,9 +525,12 @@ pub fn load_settings() -> Preferences {
     let Some(settings) = settings_path().ok().and_then(read_json) else { return Preferences::default() };
     // 게스트 이모지를 따로 두기 전의 파일은 게스트가 고른 이모지가 emoji에 들어 있다. 게스트용으로 이어받는다.
     let had_guest_emoji = settings.get("emojiGuest").is_some();
+    // 타블렛을 지원하기 전(0.2.1까지)의 파일에 든 타블렛 음량은 고른 값이 아니라 옛 기본값이다.
+    let before_tablet = settings.get("sharePenMotion").is_none();
     // 형식이 틀린 키만 기본값으로 두고 나머지는 살린다.
     let mut prefs = Preferences::from_json(merge_session(settings, Some(cachefile::session_values()))).0;
     inherit_guest_emoji(had_guest_emoji, &mut prefs);
+    if before_tablet { prefs.tablet_volume = Preferences::default().tablet_volume; }
     // 로그인 토큰은 운영체제 보안 저장소에 둔다. 이전 버전이 설정 파일에 남긴 토큰은 저장소로 옮기고 파일에서는 지운다.
     let (token, move_out_of_file) = secrets::load(prefs.token.take(), prefs.username.as_deref());
     prefs.token = token;
@@ -614,8 +624,8 @@ pub async fn connect_session(
         let value = format!("Bearer {token}");
         request.headers_mut().insert(AUTHORIZATION, value.parse().map_err(|_| "invalid_token".to_owned())?);
     }
-    // 두 형식을 함께 제안한다. 옛 서버는 v1만 알아서 v1을 고르고, 새 서버는 v2를 고른다. (제안했는데 하나도 고르지 않으면 연결이 실패하므로 v1도 함께 넣는다)
-    request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, "cloudroom-v2, cloudroom-v1".parse().map_err(|_| "invalid_protocol".to_owned())?);
+    // 아는 형식을 모두 제안하면 서버가 아는 것 가운데 가장 새로운 것을 고른다. (제안했는데 하나도 고르지 않으면 연결이 실패하므로 v1도 함께 넣는다)
+    request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, "cloudroom-v3, cloudroom-v2, cloudroom-v1".parse().map_err(|_| "invalid_protocol".to_owned())?);
 
     let (stream, response) = tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async_with_config(request, None, true))
         .await.map_err(|_| "websocket_timeout".to_owned())?
@@ -624,7 +634,9 @@ pub async fn connect_session(
             other => format!("websocket_connect: {other}"),
         })?;
     // 서버가 고른 형식. v2를 골랐으면 입력 프레임에서 세기를 빼고 주고받는다.
-    let compact = response.headers().get(SEC_WEBSOCKET_PROTOCOL).is_some_and(|protocol| protocol.as_bytes() == b"cloudroom-v2");
+    let chose = |name: &[u8]| response.headers().get(SEC_WEBSOCKET_PROTOCOL).is_some_and(|protocol| protocol.as_bytes() == name);
+    let motion = chose(b"cloudroom-v3");
+    let compact = motion || chose(b"cloudroom-v2");
     let (mut writer, mut reader) = stream.split();
     // 이모지(자리비움 여부)와 소리 팩은 Rust의 상태로 정한다. 화면이 넘긴 값은 아직 Rust에 상태가 없을 때만 쓴다.
     let sounds = soundcore::current_sounds_message().unwrap_or_else(|| serde_json::json!({"t":"sounds", "key":params.key_sound, "mouse":params.mouse_sound, "pen":params.pen_sound, "emoji":params.emoji}).to_string());
@@ -668,6 +680,7 @@ pub async fn connect_session(
         }
         *guard = Some(writer);
         COMPACT_EVENTS.store(compact, Ordering::Relaxed);
+        MOTION_EVENTS.store(motion, Ordering::Relaxed);
     }
 
     let app_for_reader = app.clone();
@@ -685,6 +698,7 @@ pub async fn connect_session(
                     // 창이 숨겨져 있어도 바로 보낸다. 미뤄 두었다가 창이 보일 때 한꺼번에 내보내면 채팅이 몰려서 나타난다.
                     let _ = app_for_reader.emit("session-message", serde_json::json!({"connectionId":params.connection_id, "text":text.to_string(), "notified":notified, "toasted":toasted}));
                 }
+                Ok(Message::Binary(data)) if motion && soundcore::on_pen_motion(&app_for_reader, &data) => {}
                 Ok(Message::Binary(data)) => {
                     let data = if compact { expand_compact_events(&data) } else { data.to_vec() };
                     // 다른 참가자의 입력 소리는 Rust가 바로 재생하고, JS에는 화면 표시용으로만 알린다.
@@ -749,10 +763,19 @@ pub(crate) async fn send_text(app: &AppHandle, text: String) {
 
 // Rust가 직접 서버로 보내는 입력 이벤트. 연결되어 있지 않으면 조용히 무시한다.
 pub(crate) async fn send_binary(app: &AppHandle, data: Vec<u8>) {
+    send_frame(app, wire_client_events(data)).await;
+}
+
+/// 펜 움직임 프레임을 보낸다. 서버가 모르는 형식이면 보내지 않는다.
+pub(crate) async fn send_pen_motion(app: &AppHandle, frame: Vec<u8>) {
+    if MOTION_EVENTS.load(Ordering::Relaxed) { send_frame(app, frame).await; }
+}
+
+async fn send_frame(app: &AppHandle, frame: Vec<u8>) {
     let session = app.state::<SessionState>();
     let mut guard = session.writer.lock().await;
     if let Some(writer) = guard.as_mut() {
-        let _ = writer.send(Message::Binary(wire_client_events(data).into())).await;
+        let _ = writer.send(Message::Binary(frame.into())).await;
     }
 }
 
@@ -1166,6 +1189,7 @@ pub fn start(resources: PathBuf) -> (AppHandle, tokio::sync::mpsc::UnboundedRece
     set_chat_alerts(startup.chat_tray_notify, startup.chat_taskbar_flash);
     MINIMIZE_TO_TRAY.store(startup.minimize_to_tray, Ordering::Relaxed);
     set_random_alpha_rows(startup.random_alpha_rows);
+    set_share_pen_motion(startup.share_pen_motion);
     let (app, receiver) = shim::init(resources);
     app.manage(SessionState::default());
     app.manage(audio::AudioEngine::new());

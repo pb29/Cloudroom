@@ -119,8 +119,7 @@ const POPUP_SLIDE: f32 = 6.0;
 const MEMBER_PAD: (f32, f32) = (6.0, 12.0);
 const RING: f32 = 44.0;
 const MEMBER_EMOJI: f32 = 36.0;
-/// 말하는 중 표시가 켜져 있는 시간과 켜지고 꺼지는 시간 (main.js L772, css L107).
-const SPEAKING: Duration = Duration::from_millis(room::SPEAKING_MS as u64);
+/// 말하는 중 표시가 켜지고 꺼지는 시간 (css L107).
 const RING_MS: u64 = 100;
 /// 복사한 뒤 "클릭해 복사" 안내를 숨겨 두는 시간과 복사 알림이 보이는 시간 (main.js L1924-1927).
 const HINT_MUTED: Duration = Duration::from_secs(5);
@@ -439,15 +438,17 @@ impl SessionScreen {
         cx.notify();
     }
 
-    /// 참가자가 방금 입력했다. 말하는 중 표시를 켜고 160ms 뒤에 끈다 (flashSpeaking, main.js L774).
-    pub fn spoke(&mut self, slot: i64, cx: &mut Context<Self>) {
+    /// 참가자가 방금 입력했다. 말하는 중 표시를 켜고 160ms 뒤에 끈다 (flashSpeaking, main.js L774). 펜을 긋는 동안에는 계속 켜 둔다.
+    pub fn spoke(&mut self, slot: i64, kind: u8, cx: &mut Context<Self>) {
         let now = Instant::now();
         let ring = self.rings.entry(slot).or_insert_with(|| Ring { on: Transition::new(0.0, RING_MS, Easing::EASE), until: now });
         let was_on = ring.until > now;
-        ring.until = now + SPEAKING;
+        let until = now + Duration::from_millis(room::speaking_ms(kind) as u64);
+        // 긋는 중의 다른 입력은 표시를 일찍 끄지 않는다. 긋기가 끝나면(35) 꺼질 시각을 당기고 다시 기다린다.
+        if kind == 35 { (ring.until, self.ring_wake) = (until, None) } else { ring.until = ring.until.max(until) }
         ring.on.set(1.0, now);
         // 이미 켜져 있으면 그리는 중이라 끄는 시각만 미루면 된다.
-        if !was_on {
+        if !was_on || kind == 35 {
             cx.notify();
         }
     }
