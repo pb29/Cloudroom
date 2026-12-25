@@ -250,14 +250,15 @@ impl Render for Home {
         let find_notifying = find_notice.is_some() && self.notice_tip.visibility(now) > 0.0;
         let search_tip = (!find_notifying).then(|| tip(&self.search_tip, &hl_style, "공개된 구름 찾기", (92.0 * st.k, 80.0 * st.k), st.k, now).into_any_element());
         let droplet_tip = tip(&self.droplet_tip, &droplet_style, "설정", (35.0, 49.0), 1.0, now).into_any_element();
-        let heard = {
+        // 소리를 다듬을 때 쓰는 버튼이라 디버그 빌드에만 보인다.
+        let heard = cfg!(debug_assertions).then(|| {
             let style = TipStyle::surface(&t).place(Side::Above, Align::Start, 8.0);
             let text = if cloudroom_core::soundcore::listening() { "눌러서 바꿔 듣기" } else { "설정에서 내 입력 소리 듣기를 켜야 들립니다" };
             div().id("heard").absolute().left(px(18.0)).bottom(px(18.0))
                 .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.heard_tip))
                 .child(self.heard.clone())
                 .child(tip(&self.heard_tip, &style, text, HEARD, 1.0, now))
-        };
+        });
         // 코드 입력 상자 안의 점을 상자 가운데 기준으로 f배 한다.
         let (ecx, ecy) = (ENTRY.x + ENTRY.w / 2.0, ENTRY.y + ENTRY.h / 2.0);
         let ex = |x: f32| st.x(ecx + (ENTRY.x + x - ecx) * f);
@@ -304,6 +305,6 @@ impl Render for Home {
                 .on_hover(tip::on_hover(cx, |this: &mut Self| &mut this.droplet_tip))
                 .child(self.settings.clone())
                 .child(droplet_tip))
-            .child(heard)
+            .children(heard)
     }
 }

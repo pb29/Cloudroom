@@ -3,7 +3,7 @@
 //! 쓰는 법: `cx.new(|_| Help::new(Unit::Stage, theme, "설명"))`로 만들어 이름 옆에 자식으로 넣는다. 테마가 바뀌면 `set_theme`을 부른다.
 //! 팝업은 `deferred`로 그려서 스크롤 영역에 잘리지 않고, 버튼 가운데에 맞춰 위아래 가운데 넓은 쪽으로 열린다. 창 밖으로는 나가지 않는다. 버튼이 움직이면(스크롤, 창 크기) 닫는다.
 use crate::font::AppFont;
-use crate::theme::{box_shadow, Theme, ThemeId};
+use crate::theme::{box_shadow, Theme};
 use crate::ui::anim::{Easing, Transition};
 use crate::ui::icon::{icon, Icon};
 use crate::ui::style::{Layout, Unit};
@@ -12,9 +12,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-/// 물음표 원의 지름과, 커서를 올리지 않았을 때의 불투명도.
+/// 물음표 원의 지름.
 const SIZE: f32 = 20.0;
-const IDLE_OPACITY: f32 = 0.6;
 /// 커서를 올리면 원만 이만큼 커진다.
 const HOVER_SCALE: f32 = 1.15;
 /// 팝업의 폭, 안쪽 여백, 버튼과의 간격, 창 가장자리에서 띄우는 거리.
@@ -86,21 +85,19 @@ impl Render for Help {
         if self.popup.running(now) || self.hover.running(now) {
             window.request_animation_frame();
         }
-        // 원은 어느 테마에서나 파란색이고, 물음표는 바탕색이라 뚫린 것처럼 보인다.
-        let blue = if t.id == ThemeId::Pastel { Theme::get(ThemeId::Cloudroom).hl } else { t.hl };
         let hover = self.hover.value(now);
         let grown = SIZE * k * (HOVER_SCALE - 1.0) / 2.0 * hover;
         let (cell, me, watch) = (self.button.clone(), cx.entity(), self.open.then_some(self.opened_at));
         let button = div()
             .id("help-button")
             .size_full()
-            .opacity(IDLE_OPACITY + (1.0 - IDLE_OPACITY) * hover)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hover.set(f32::from(*hovered), Instant::now());
                 this.set_open(*hovered, cx);
                 cx.notify();
             }))
-            .child(div().absolute().left(px(-grown)).top(px(-grown)).size(px(SIZE * k + 2.0 * grown)).rounded_full().bg(blue))
+            // 원은 고른 설정 탭과 같은 색이고, 물음표는 바탕색이라 뚫린 것처럼 보인다.
+            .child(div().absolute().left(px(-grown)).top(px(-grown)).size(px(SIZE * k + 2.0 * grown)).rounded_full().bg(t.hl))
             .child(div().cover().child(icon(Icon::Question, SIZE * k, SIZE * k, t.surface)))
             .child(
                 canvas(
