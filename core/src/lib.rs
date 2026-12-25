@@ -853,6 +853,8 @@ pub async fn startup_update(app: &AppHandle) -> Option<updater::UpdateInfo> {
         emit_update_state(app, "error", &info, Some("update_failed"));
         return Some(info);
     }
+    // 켜자마자 암호를 묻지 않는다. 화면이 띄우는 업데이트 팝업에서 눌렀을 때 설치한다.
+    if updater::asks_password() { return Some(info); }
     diagnostic_log(format!("startup update: {}", info.version));
     emit_update_state(app, "downloading", &info, None);
     if let Err(error) = download_and_install(app, &info).await {
@@ -876,7 +878,9 @@ pub async fn download_and_install(app: &AppHandle, info: &updater::UpdateInfo) -
         diagnostic_log(format!("update download failed: {error}"));
         return Err(error);
     }
-    if let Err(error) = updater::run_installer(&staging) {
+    // 암호 창을 기다리는 동안 다른 일이 막히지 않게 따로 돌린다.
+    let installed = async_runtime::spawn_blocking(move || updater::run_installer(&staging)).await.map_err(|e| e.to_string())?;
+    if let Err(error) = installed {
         diagnostic_log(format!("update installer failed: {error}"));
         return Err(error);
     }

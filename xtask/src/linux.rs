@@ -20,7 +20,9 @@ const GPUI: &str = "vendor/gpui-Cloudroom";
 /// 가상 머신의 홈 아래 작업 폴더. 다음 빌드가 빨라지도록 소스와 target을 남겨 둔다.
 const REMOTE: &str = "cloudroom-release";
 /// 앱의 자동 업데이트와 서버가 쓰는 파일 이름.
-const UPLOAD: &str = "Cloudroom-linux-x64.tar.gz";
+const UPLOAD: &str = "Cloudroom-linux-x64";
+/// 만드는 파일의 종류.
+const KINDS: [&str; 3] = ["tar.gz", "deb", "rpm"];
 const UPLOAD_JSON: &str = "client-version-linux.json";
 /// 가상 머신이 켜져 접속될 때까지 기다리는 시간.
 const BOOT: Duration = Duration::from_secs(180);
@@ -64,8 +66,8 @@ fn package_version(cargo_toml: &str) -> Option<&str> {
     })
 }
 
-fn archive_name(version: &str) -> String {
-    format!("Cloudroom-{version}-linux-x86_64.tar.gz")
+fn file_name(version: &str, kind: &str) -> String {
+    format!("Cloudroom-{version}-linux-x86_64.{kind}")
 }
 
 /// vmx 파일에 적힌 첫 네트워크 카드의 MAC 주소.
@@ -209,7 +211,7 @@ pub fn run() -> Result<()> {
     let io = |e: std::io::Error| e.to_string();
     // 버전도 빌드할 커밋에서 읽는다.
     let manifest = output(git(&root()).args(["show", "HEAD:app/Cargo.toml"]))?;
-    let name = archive_name(package_version(&manifest).ok_or("app/Cargo.toml에서 version을 찾지 못했습니다.")?);
+    let version = package_version(&manifest).ok_or("app/Cargo.toml에서 version을 찾지 못했습니다.")?;
     let (work, out) = (root().join("target/xtask-linux"), root().join("dist/linux"));
     let upload = out.join("upload");
     fs::create_dir_all(&work).map_err(io)?;
@@ -219,13 +221,17 @@ pub fn run() -> Result<()> {
     output(&mut vm.ssh(&format!("mkdir -p {REMOTE}")))?;
     vm.scp(&work, &["source.tar", "gpui.tar"], "@")?;
     show(&mut vm.ssh(&format!("set -e; cd {REMOTE}; rm -rf incoming; mkdir incoming; for f in source gpui; do tar -xf $f.tar -C incoming; rm $f.tar; done; bash incoming/tools/linux-release/build.sh")), "빌드")?;
-    vm.scp(&work, &[&format!("@out/{UPLOAD}"), &format!("@out/{UPLOAD_JSON}")], ".")?;
+    vm.scp(&work, &["@out/*"], ".")?;
 
     fs::create_dir_all(&upload).map_err(io)?;
-    fs::copy(work.join(UPLOAD), out.join(&name)).map_err(io)?;
-    for file in [UPLOAD, UPLOAD_JSON] { fs::rename(work.join(file), upload.join(file)).map_err(io)?; }
+    for kind in KINDS {
+        let file = format!("{UPLOAD}.{kind}");
+        fs::copy(work.join(&file), out.join(file_name(version, kind))).map_err(io)?;
+        fs::rename(work.join(&file), upload.join(&file)).map_err(io)?;
+    }
+    fs::rename(work.join(UPLOAD_JSON), upload.join(UPLOAD_JSON)).map_err(io)?;
     let _ = fs::remove_dir_all(&work);
-    println!("배포 파일: {}\n서버에 올릴 파일: {}\n걸린 시간: {}초", out.join(&name).display(), upload.display(), start.elapsed().as_secs());
+    println!("배포 파일: {}\n서버에 올릴 파일: {}\n걸린 시간: {}초", out.join(file_name(version, "{tar.gz,deb,rpm}")).display(), upload.display(), start.elapsed().as_secs());
     Ok(())
 }
 
@@ -253,9 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn archive_is_named_after_the_app_version() {
+    fn files_are_named_after_the_app_version() {
         let toml = "[workspace]\nversion = \"9\"\n[package]\nname = \"x\"\nversion = \"0.1.10\"\n\n[dependencies]\nversion = \"3\"\n";
-        assert_eq!(package_version(toml).map(archive_name).as_deref(), Some("Cloudroom-0.1.10-linux-x86_64.tar.gz"));
+        assert_eq!(package_version(toml).map(|version| file_name(version, "deb")).as_deref(), Some("Cloudroom-0.1.10-linux-x86_64.deb"));
         assert_eq!(package_version("[package]\nname = \"x\"\n"), None);
     }
 }

@@ -93,10 +93,11 @@ fn info_plist(version: &str) -> String {
 }
 
 /// 버전 JSON (client-version.json, client-version-mac.json, client-version-linux.json). 키 순서와 들여쓰기는 옛 스크립트와 같다.
-fn version_json(version: &str, sha256: &str, file: &str, dmg: Option<&str>) -> String {
+/// `more`는 그 플랫폼에만 있는 항목(이름, JSON 값)이다.
+fn version_json(version: &str, sha256: &str, file: &str, more: &[(&str, String)]) -> String {
     let mut text = format!("{{\n  \"version\": {},\n  \"sha256\": {},\n  \"url\": {}", quoted(version), quoted(sha256), quoted(&format!("downloads/{file}")));
-    if let Some(dmg) = dmg {
-        text.push_str(&format!(",\n  \"dmg\": {}", quoted(&format!("downloads/{dmg}"))));
+    for (name, value) in more {
+        text.push_str(&format!(",\n  \"{name}\": {value}"));
     }
     text.push_str("\n}\n");
     text
@@ -205,7 +206,7 @@ fn mac(options: &Options) -> Result<()> {
     let archive = options.out.join(&archive_name);
     run(Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-czf").arg(&archive).arg("-C").arg(&stage).arg(format!("{APP_NAME}.app")))?;
     let archive_sha = sha256_hex(&fs::read(&archive).map_err(io)?);
-    fs::write(options.out.join("client-version-mac.json"), version_json(&version, &archive_sha, &archive_name, Some(&dmg_name))).map_err(io)?;
+    fs::write(options.out.join("client-version-mac.json"), version_json(&version, &archive_sha, &archive_name, &[("dmg", quoted(&format!("downloads/{dmg_name}")))])).map_err(io)?;
 
     println!("version : {version}");
     println!("app     : {}", app.display());
@@ -234,7 +235,7 @@ fn win(options: &Options) -> Result<()> {
     let name = "Cloudroom64Setup.exe";
     fs::write(options.out.join(name), &setup).map_err(io)?;
     let sha = sha256_hex(&setup);
-    fs::write(options.out.join("client-version.json"), version_json(&version, &sha, name, None)).map_err(io)?;
+    fs::write(options.out.join("client-version.json"), version_json(&version, &sha, name, &[])).map_err(io)?;
     println!("version : {version}");
     println!("setup   : {name}");
     println!("sha256  : {sha}");
@@ -263,9 +264,18 @@ fn linux(options: &Options) -> Result<()> {
     let archive = options.out.join(name);
     run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&stage).arg(APP_NAME))?;
     let sha = sha256_hex(&fs::read(&archive).map_err(io)?);
-    fs::write(options.out.join("client-version-linux.json"), version_json(&version, &sha, name, None)).map_err(io)?;
+    let base = "Cloudroom-linux-x64";
+    run(Command::new("bash").arg(root().join("tools/package/linux/pack.sh")).arg(&folder).arg(&version).arg(options.out.join(base)))?;
+    // 패키지로 설치한 앱은 같은 종류의 파일로 업데이트한다.
+    let mut packages = Vec::new();
+    for kind in ["deb", "rpm"] {
+        let file = format!("{base}.{kind}");
+        let sha = sha256_hex(&fs::read(options.out.join(&file)).map_err(io)?);
+        packages.push((kind, format!("{{ \"sha256\": {}, \"url\": {} }}", quoted(&sha), quoted(&format!("downloads/{file}")))));
+    }
+    fs::write(options.out.join("client-version-linux.json"), version_json(&version, &sha, name, &packages)).map_err(io)?;
     println!("version : {version}");
-    println!("archive : {name}");
+    println!("archive : {name}, {base}.deb, {base}.rpm");
     println!("sha256  : {sha}");
     println!("output  : {}", options.out.display());
     Ok(())
@@ -322,8 +332,8 @@ mod tests {
 
     #[test]
     fn version_json_keeps_the_old_shape() {
-        assert_eq!(version_json("0.1.10", "ab", "Cloudroom64Setup.exe", None), "{\n  \"version\": \"0.1.10\",\n  \"sha256\": \"ab\",\n  \"url\": \"downloads/Cloudroom64Setup.exe\"\n}\n");
-        let mac: serde_json::Value = serde_json::from_str(&version_json("0.1.10", "ab", "Cloudroom.app.tar.gz", Some("Cloudroom.dmg"))).unwrap();
+        assert_eq!(version_json("0.1.10", "ab", "Cloudroom64Setup.exe", &[]), "{\n  \"version\": \"0.1.10\",\n  \"sha256\": \"ab\",\n  \"url\": \"downloads/Cloudroom64Setup.exe\"\n}\n");
+        let mac: serde_json::Value = serde_json::from_str(&version_json("0.1.10", "ab", "Cloudroom.app.tar.gz", &[("dmg", quoted("downloads/Cloudroom.dmg"))])).unwrap();
         assert_eq!(mac["url"], "downloads/Cloudroom.app.tar.gz");
         assert_eq!(mac["dmg"], "downloads/Cloudroom.dmg");
     }

@@ -318,10 +318,12 @@ async fn main() {
         .route("/api/version", get(|State(state): State<AppState>| version_file(state, "client-version.json")))
         .route("/api/version-mac", get(|State(state): State<AppState>| version_file(state, "client-version-mac.json")))
         .route("/api/version-linux", get(|State(state): State<AppState>| version_file(state, "client-version-linux.json")))
-        .route("/download", get(|State(state): State<AppState>| download_redirect(state, "client-version.json", "url")))
+        .route("/download", get(|State(state): State<AppState>| download_redirect(state, "client-version.json", "/url")))
         // macOS 처음 설치용 dmg. url 항목은 자동 업데이트용 tar.gz라서 dmg 항목으로 보낸다.
-        .route("/download-mac", get(|State(state): State<AppState>| download_redirect(state, "client-version-mac.json", "dmg")))
-        .route("/download-linux", get(|State(state): State<AppState>| download_redirect(state, "client-version-linux.json", "url")))
+        .route("/download-mac", get(|State(state): State<AppState>| download_redirect(state, "client-version-mac.json", "/dmg")))
+        .route("/download-linux", get(|State(state): State<AppState>| download_redirect(state, "client-version-linux.json", "/url")))
+        .route("/download-linux-deb", get(|State(state): State<AppState>| download_redirect(state, "client-version-linux.json", "/deb/url")))
+        .route("/download-linux-rpm", get(|State(state): State<AppState>| download_redirect(state, "client-version-linux.json", "/rpm/url")))
         // 예전에 알려진 주소. /download로 보낸다.
         .route("/download-win", get(|| async { Redirect::temporary("/download") }))
         .route("/ws", get(ws_upgrade))
@@ -664,9 +666,10 @@ async fn version_file(state: AppState, name: &str) -> Response {
     }
 }
 
-async fn download_redirect(state: AppState, file: &str, field: &str) -> Response {
+/// 버전 JSON의 `pointer`(JSON 포인터) 자리에 적힌 파일로 보낸다.
+async fn download_redirect(state: AppState, file: &str, pointer: &str) -> Response {
     let Ok(bytes) = tokio::fs::read(state.0.data_dir.join(file)).await else { return StatusCode::NOT_FOUND.into_response(); };
-    let Some(url) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get(field).and_then(|u| u.as_str()).map(str::to_owned)) else { return StatusCode::NOT_FOUND.into_response(); };
+    let Some(url) = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.pointer(pointer).and_then(|u| u.as_str()).map(str::to_owned)) else { return StatusCode::NOT_FOUND.into_response(); };
     let path = url.trim().trim_start_matches('/');
     if !path.starts_with("downloads/") || path.contains("..") || path.contains('\\') { return StatusCode::NOT_FOUND.into_response(); }
     Redirect::temporary(&format!("/{path}")).into_response()

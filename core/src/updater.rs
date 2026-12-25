@@ -9,6 +9,50 @@ pub struct UpdateInfo {
     pub url: String,
 }
 
+/// 서버의 버전 정보. Linux에는 .deb와 .rpm도 있다.
+#[derive(Deserialize)]
+struct Remote {
+    version: String,
+    sha256: String,
+    url: String,
+    deb: Option<RemoteFile>,
+    rpm: Option<RemoteFile>,
+}
+
+#[derive(Deserialize)]
+struct RemoteFile {
+    sha256: String,
+    url: String,
+}
+
+impl Remote {
+    /// 이 앱이 설치된 방식에 맞는 파일. 서버에 그 종류가 없으면 None.
+    fn pick(self, package: Option<Package>) -> Option<UpdateInfo> {
+        let file = match package {
+            None => RemoteFile { sha256: self.sha256, url: self.url },
+            Some(Package::Deb) => self.deb?,
+            Some(Package::Rpm) => self.rpm?,
+        };
+        Some(UpdateInfo { version: self.version, sha256: file.sha256, url: file.url })
+    }
+}
+
+/// 앱을 설치한 Linux 패키지의 종류.
+#[derive(Clone, Copy)]
+enum Package { Deb, Rpm }
+
+/// .deb나 .rpm으로 설치한 앱인지. install.sh로 설치한 앱과 다른 운영체제에서는 None.
+fn installed_package() -> Option<Package> {
+    // 실행 중에 파일이 바뀌면 이름이 "cloudroom (deleted)"가 되므로 폴더만 본다.
+    let packaged = cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|exe| exe.parent() == Some(Path::new("/usr/bin")));
+    packaged.then(|| if Path::new("/var/lib/dpkg/info/cloudroom.list").exists() { Package::Deb } else { Package::Rpm })
+}
+
+/// 업데이트할 때 관리자 암호를 물어야 하는지.
+pub fn asks_password() -> bool {
+    installed_package().is_some()
+}
+
 // Windows는 client-version.json, macOS는 client-version-mac.json, Linux는 client-version-linux.json을 받는다.
 const VERSION_ENDPOINT: &str = if cfg!(windows) { "api/version" } else if cfg!(target_os = "macos") { "api/version-mac" } else { "api/version-linux" };
 
@@ -101,7 +145,7 @@ pub async fn check(server_url: &str, current: &str) -> Result<Option<UpdateInfo>
     if !response.status().is_success() {
         return Err(format!("http_{}", response.status().as_u16()));
     }
-    let remote: UpdateInfo = response.json().await.map_err(|e| e.to_string())?;
+    let Some(remote) = response.json::<Remote>().await.map_err(|e| e.to_string())?.pick(installed_package()) else { return Ok(None) };
     if !valid_sha256(&remote.sha256) {
         return Err("invalid_sha256".into());
     }
@@ -156,7 +200,9 @@ pub async fn download(info: &UpdateInfo, destination: &Path, progress: impl Fn(u
 }
 
 fn staging_directory() -> PathBuf {
-    // Linux는 실행 파일을 rename으로 바꾸므로 같은 파일 시스템인 프로그램 폴더 안에 받는다.
+    #[cfg(target_os = "linux")]
+    if installed_package().is_some() && let Some(dirs) = directories::BaseDirs::new() { return dirs.cache_dir().join("Cloudroom-update"); }
+    // install.sh로 설치한 앱은 실행 파일을 rename으로 바꾸므로 같은 파일 시스템인 프로그램 폴더 안에 받는다.
     #[cfg(target_os = "linux")]
     if let Ok(exe) = std::env::current_exe() { return exe.with_file_name(".update"); }
     std::env::temp_dir().join("Cloudroom-update")
@@ -212,6 +258,7 @@ fn relaunch(open: &str) -> Result<(), String> {
 // Linux: 받은 tar.gz의 실행 파일로 실행 중인 파일을 덮고(실행 중이어도 rename으로는 덮을 수 있다), 이 프로세스가 끝나면 새 앱을 연다.
 #[cfg(target_os = "linux")]
 pub fn run_installer(archive: &Path) -> Result<(), String> {
+    if let Some(package) = installed_package() { return install_package(package, archive); }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // 개발 빌드(cloudroom-app)이거나, 실행 중에 파일이 바뀌어 경로가 "cloudroom (deleted)"인 경우를 거른다.
     if !exe.ends_with("cloudroom") {
@@ -224,6 +271,24 @@ pub fn run_installer(archive: &Path) -> Result<(), String> {
     }
     fs::rename(&fresh, &exe).map_err(|e| format!("install_failed: {e}"))?;
     relaunch(&format!("exec {}", shell_quote(&exe)))
+}
+
+/// 관리자 암호를 묻고 받은 패키지를 설치한 뒤, 이 프로세스가 끝나면 새 앱을 연다.
+#[cfg(target_os = "linux")]
+fn install_package(package: Package, file: &Path) -> Result<(), String> {
+    let sha = to_hex(&Sha256::digest(fs::read(file).map_err(|e| e.to_string())?));
+    let (name, install) = match package {
+        Package::Deb => ("cloudroom.deb", r#"DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 "$f""#),
+        Package::Rpm => ("cloudroom.rpm", r#"if command -v dnf; then dnf install -y "$f"; elif command -v zypper; then zypper --non-interactive install --allow-unsigned-rpm "$f"; else rpm -U --replacepkgs "$f"; fi"#),
+    };
+    // 암호를 묻는 사이에 파일이 바뀌었을 수 있어, 관리자만 쓸 수 있는 폴더로 옮긴 뒤 해시를 다시 확인한다.
+    let script = format!(r#"set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; f=$d/{name}; cp "$1" "$f"; echo "$2  $f" | sha256sum -c --quiet; {install}"#);
+    let output = Command::new("pkexec").args(["sh", "-c", &script, "sh"]).arg(file).arg(sha).output().map_err(|e| format!("install_failed: {e}"))?;
+    match output.status.code() {
+        Some(0) => relaunch("exec /usr/bin/cloudroom"),
+        Some(126) => Err("암호 입력을 취소해 업데이트하지 않았습니다.".into()),
+        _ => Err(format!("install_failed: {}", String::from_utf8_lossy(&output.stderr).trim())),
+    }
 }
 
 // macOS: 받은 .app.tar.gz를 풀어 실행 중인 .app 번들과 바꾸고, 이 프로세스가 끝나면 새 앱을 연다.
@@ -287,6 +352,20 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn packaged_apps_get_their_own_kind_of_file() {
+        let remote = |text: &str| serde_json::from_str::<Remote>(text).unwrap();
+        let old = r#"{"version":"1.0","sha256":"a","url":"x.tar.gz"}"#;
+        let new = r#"{"version":"1.0","sha256":"a","url":"x.tar.gz","deb":{"sha256":"b","url":"x.deb"},"rpm":{"sha256":"c","url":"x.rpm"}}"#;
+        let picked = |text, package| remote(text).pick(package).map(|info| (info.sha256, info.url));
+        let pair = |sha: &str, url: &str| Some((sha.to_owned(), url.to_owned()));
+        assert_eq!(picked(new, None), pair("a", "x.tar.gz"));
+        assert_eq!(picked(new, Some(Package::Deb)), pair("b", "x.deb"));
+        assert_eq!(picked(new, Some(Package::Rpm)), pair("c", "x.rpm"));
+        assert_eq!(picked(old, None), pair("a", "x.tar.gz"));
+        assert_eq!(picked(old, Some(Package::Deb)), None);
     }
 
     #[test]

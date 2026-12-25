@@ -4,4 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
     libasound2-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev && rm -rf /var/lib/apt/lists/*
 ENV CARGO_HOME=/cargo RUSTUP_HOME=/rustup PATH=/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+# .rpm을 만드는 rpmbuild.
+RUN apt-get update && apt-get install -y --no-install-recommends rpm && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
