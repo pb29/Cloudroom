@@ -1,0 +1,6 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+description = "개발 PC에서 쓰는 명령 모음 (cargo xtask <명령>)"
+publish = false

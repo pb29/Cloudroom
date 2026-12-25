@@ -1,5 +1,5 @@
 [workspace]
-members = ["server", "app", "core", "logic", "tools/package", "tools/clean"]
+members = ["server", "app", "core", "logic", "tools/package", "tools/clean", "xtask"]
 # 서브모듈 트리(crate들이 포크 루트 workspace에서 edition 등을 상속)는 Cloudroom 워크스페이스 멤버가
 # 아니다 — exclude로 배제해야 cargo가 조상을 포크 자체 루트(vendor/gpui-Cloudroom/Cargo.toml)에서 푼다.
 exclude = ["vendor/gpui-Cloudroom"]

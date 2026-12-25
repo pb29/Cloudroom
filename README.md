@@ -105,12 +105,21 @@ cargo run -p cloudroom-package -- linux --out release # Linux
 - 앱은 brotli 품질 9로 압축해 설치 프로그램 뒤에 붙입니다. 앱이 실행 파일 하나라 변경분만 받는 업데이트는 하지 않고 늘 전체를 받습니다.
 - macOS는 ad-hoc 서명(또는 `CLOUDROOM_SIGN_APP_IDENTITY`와 `CLOUDROOM_NOTARY_PROFILE`로 개발자 서명·공증)으로 `Cloudroom.dmg`, `Cloudroom.app.tar.gz`, `client-version-mac.json`을 만듭니다. 전역 입력 감지를 위해 **시스템 설정 > 개인정보 보호 및 보안**의 **손쉬운 사용**(또는 **입력 모니터링**) 허용이 필요합니다.
 - 결과물(Linux, x86_64): `Cloudroom-linux-x64.tar.gz`(설치와 자동 업데이트에 함께 씀), `client-version-linux.json`. Linux에서 만들어야 합니다.
-- Linux 실행 파일은 빌드한 배포판보다 glibc가 오래된 배포판에서 켜지지 않습니다. 배포할 파일은 Ubuntu 22.04 컨테이너에서 만듭니다(glibc 2.35 이상에서 켜짐). `podman` 대신 `docker`도 됩니다.
+- Linux 실행 파일은 빌드한 배포판보다 glibc가 오래된 배포판에서 켜지지 않습니다. 배포할 파일은 Ubuntu 22.04 컨테이너에서 만듭니다(glibc 2.35 이상에서 켜짐).
+
+### Windows에서 Linux 배포 파일 만들기
 
 ```sh
-podman build -t rust-ubuntu2204 tools/package/linux
-podman run --rm -v .:/src -v cargo-registry:/cargo/registry -v cargo-git:/cargo/git rust-ubuntu2204 cargo run -p cloudroom-package -- linux --out release
+cargo xtask linux
 ```
+
+- 마지막 커밋을 VMware 가상 머신으로 보내 컨테이너에서 빌드하고 `dist/linux`로 가져옵니다. **커밋하지 않은 변경은 들어가지 않습니다.**
+- 결과물: `Cloudroom-<버전>-linux-x86_64.tar.gz`, 서버에 올릴 이름으로 둔 `upload/Cloudroom-linux-x64.tar.gz`와 `upload/client-version-linux.json`.
+- 가상 머신이 꺼져 있으면 켜고, 끝나면(실패해도) 다시 끕니다. 원래 켜져 있었으면 그대로 둡니다. 도중에 Ctrl+C로 멈추면 끄지 못합니다.
+- 가상 머신에는 `podman`과 `rsync`, SSH 키로 하는 접속이 필요합니다. 위치는 환경 변수 `CLOUDROOM_VM`(vmx 파일), `CLOUDROOM_VM_USER`, `CLOUDROOM_VM_KEY`(SSH 키), `CLOUDROOM_VMRUN`(vmrun.exe)으로 바꿉니다.
+- 가상 머신의 `~/cloudroom-release`에 소스와 빌드 폴더를 남겨 다음 빌드를 빠르게 합니다.
+
+Linux PC에서 바로 만들려면 저장소에서 `bash tools/linux-release/build.sh`를 실행합니다. 결과는 `~/cloudroom-release/out`에 생깁니다.
 
 ### 설치와 제거 (Windows)
 
